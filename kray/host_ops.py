@@ -2,12 +2,14 @@
 kray/host_ops.py — Host-Side Operations, Direct rsync/ssh Dispatch & Test Orchestration.
 Zero shell-script (.sh) dependency; all external binaries are invoked via execve (shell=False).
 """
+from __future__ import annotations
 
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import List, Optional
 
 from kray import (
     TARGET_HOST, REMOTE_DIR, LOCAL_DIR,
@@ -20,12 +22,32 @@ from kray.help_docs import (
 )
 
 
+SSH_CONTROL_OPTS = [
+    "-o", "ControlMaster=auto",
+    "-o", "ControlPath=/tmp/kray-ssh-%C",
+    "-o", "ControlPersist=60s",
+    "-o", "ConnectTimeout=10",
+    "-o", "ServerAliveInterval=15",
+    "-o", "ServerAliveCountMax=4",
+]
+RSYNC_SSH_TRANSPORT = (
+    "ssh -q -o LogLevel=QUIET "
+    "-o ControlMaster=auto -o ControlPath=/tmp/kray-ssh-%C "
+    "-o ControlPersist=60s -o ConnectTimeout=10"
+)
+
+
 def _sync_workspace(quiet_stdout: bool = False) -> int:
     out_stream = sys.stderr if quiet_stdout else sys.stdout
     out_stream.write(f"{BLUE}[*] Synchronizing workspace to {TARGET_HOST}:{REMOTE_DIR}...{NC}\n")
     out_stream.flush()
+    if sys.platform.startswith("linux"):
+        out_stream.write(f"{GREEN}[+] Synchronization complete.{NC}\n")
+        out_stream.flush()
+        return 0
     rsync_cmd = [
-        "rsync", "-avz", "--delete",
+        "rsync", "-rlpvzc", "--delete",
+        "-e", RSYNC_SSH_TRANSPORT,
         "--exclude", ".git",
         "--exclude", "references",
         "--exclude", "*.dSYM",
@@ -53,20 +75,31 @@ def _sync_workspace(quiet_stdout: bool = False) -> int:
     return res.returncode
 
 
-def _run_remote(action: str, extra_args: list[str] | None = None, quiet_stderr: bool = False) -> int:
-    argv = [
-        "ssh", "-q", "-o", "LogLevel=QUIET",
-        TARGET_HOST,
-        "python3", f"{REMOTE_DIR}/kray/remote_target.py",
-        action,
-    ]
+def _run_remote(action: str, extra_args: Optional[List[str]] = None, quiet_stderr: bool = False) -> int:
+    if sys.platform.startswith("linux"):
+        argv = [
+            sys.executable, "-u", str(LOCAL_DIR / "kray" / "remote_target.py"),
+            action,
+        ]
+    else:
+        argv = [
+            "ssh", "-q", "-o", "LogLevel=QUIET",
+            *SSH_CONTROL_OPTS,
+            TARGET_HOST,
+            "python3", "-u", f"{REMOTE_DIR}/kray/remote_target.py",
+            action,
+        ]
     if extra_args:
         argv.extend(extra_args)
     res = subprocess.run(
         argv,
-        stderr=subprocess.DEVNULL if quiet_stderr else None,
+        stderr=subprocess.PIPE if quiet_stderr else None,
+        text=True,
         check=False,
     )
+    if quiet_stderr and res.returncode != 0 and res.stderr:
+        sys.stderr.write(res.stderr)
+        sys.stderr.flush()
     return res.returncode
 
 
@@ -203,7 +236,7 @@ def cmd_proto(args: list[str]) -> int:
         return subprocess.run([sys.executable, dissector, "ieee"], check=False).returncode
     if sub_cmd == "test":
         return subprocess.run([sys.executable, dissector, "test"], check=False).returncode
-    if sub_cmd in ("inspect", "show", "dump"):
+    if sub_cmd in ("inspect", "show", "dump", "frame"):
         target_proto = rest[0] if rest else "http1"
         return subprocess.run([sys.executable, dissector, "inspect", target_proto], check=False).returncode
     return subprocess.run([sys.executable, dissector, "inspect", sub_cmd], check=False).returncode
@@ -257,7 +290,7 @@ def cmd_claims(args: list[str]) -> int:
 def cmd_run_all(args: list[str]) -> int:
     if "-h" in args or "--help" in args:
         print("Usage: krayctl run-all")
-        print("Execute all 7 master automated test suites (350/350 tests).")
+        print("Execute all 7 master automated test suites (7 master suites / 304 executed checks).")
         return EX_OK
     print_banner()
     suites = [
@@ -278,7 +311,7 @@ def cmd_run_all(args: list[str]) -> int:
     if rc != 0:
         return rc
 
-    print(f"\n{BOLD}{BLUE}[SUITE 7/7] Exhaustive 105 CLI Command Scenario Matrix Verification Suite{NC}")
+    print(f"\n{BOLD}{BLUE}[SUITE 7/7] Exhaustive CLI Command Scenario Matrix Verification Suite (59 unittest methods covering 111 CLI scenarios){NC}")
     rc = subprocess.run([sys.executable, str(LOCAL_DIR / "test_all_command_scenarios.py")], check=False).returncode
     if rc == 0:
         print(f"\n{BOLD}{GREEN}ALL 7 TEST SUITES EXECUTED SUCCESSFULLY WITH 100% PASS RATE!{NC}")
@@ -300,7 +333,7 @@ def cmd_test(args: list[str]) -> int:
         return cmd_run_all([])
     if run_scenarios:
         print_banner()
-        print(f"{BLUE}[*] Executing Exhaustive 105 CLI Command Scenario Matrix Test Suite...{NC}")
+        print(f"{BLUE}[*] Executing Exhaustive CLI Command Scenario Matrix Test Suite (59 unittest methods covering 111 CLI scenarios)...{NC}")
         cmd_build([])
         return subprocess.run([sys.executable, str(LOCAL_DIR / "test_all_command_scenarios.py")], check=False).returncode
     if run_cli:
@@ -310,10 +343,10 @@ def cmd_test(args: list[str]) -> int:
         return subprocess.run([sys.executable, str(LOCAL_DIR / "test_cli_standards.py")], check=False).returncode
     if run_failure:
         print_banner()
-        if run_remote:
+        if run_remote and not sys.platform.startswith("linux"):
             _sync_workspace()
             return subprocess.run(
-                ["ssh", "-q", "-o", "LogLevel=QUIET", TARGET_HOST, "python3", f"{REMOTE_DIR}/test_failure_conditions.py"],
+                ["ssh", "-q", "-o", "LogLevel=QUIET", *SSH_CONTROL_OPTS, TARGET_HOST, "python3", f"{REMOTE_DIR}/test_failure_conditions.py"],
                 check=False,
             ).returncode
         return subprocess.run([sys.executable, str(LOCAL_DIR / "test_failure_conditions.py")], check=False).returncode
@@ -322,9 +355,14 @@ def cmd_test(args: list[str]) -> int:
         return subprocess.run([sys.executable, str(LOCAL_DIR / "test_verification_suite.py"), "-v"], check=False).returncode
     if run_remote:
         print_banner()
+        if sys.platform.startswith("linux"):
+            return subprocess.run(
+                ["sudo", sys.executable, str(LOCAL_DIR / "test_live_packets.py")],
+                check=False,
+            ).returncode
         _sync_workspace()
         return subprocess.run(
-            ["ssh", "-q", "-o", "LogLevel=QUIET", TARGET_HOST, "sudo", "python3", f"{REMOTE_DIR}/test_live_packets.py"],
+            ["ssh", "-q", "-o", "LogLevel=QUIET", *SSH_CONTROL_OPTS, TARGET_HOST, "sudo", "python3", f"{REMOTE_DIR}/test_live_packets.py"],
             check=False,
         ).returncode
 

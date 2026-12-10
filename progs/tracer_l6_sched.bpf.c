@@ -4,10 +4,10 @@
  * progs/tracer_l6_sched.bpf.c — Layer 6 Scheduler & Futex PreCompute Gate
  * ==============================================================================
  * Upstream References & Performance Standards:
- *   - BCC Libbpf Tools: [runqlat.bpf.c](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/bcc-libbpf-tools/libbpf-tools/runqlat.bpf.c), [wakeuptime.bpf.c](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/bcc-libbpf-tools/libbpf-tools/wakeuptime.bpf.c)
+ *   - BCC Libbpf Tools: [runqlat.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/bcc-libbpf-tools/libbpf-tools/runqlat.bpf.c), [wakeuptime.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/bcc-libbpf-tools/libbpf-tools/wakeuptime.bpf.c)
  *   - Brendan Gregg, "BPF Performance Tools", Chapter 6 (CPUs / Scheduler Latency & Wakeups)
- *   - Kernel Scheduler Subsystem: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/kernel/sched/core.c](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
- *   - 8-Slot Lock-Free FIFO Ring Handoff: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/README.md)
+ *   - Kernel Scheduler Subsystem: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/kernel/sched/core.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
+ *   - 64-Slot Lock-Free FIFO Ring Handoff (HANDOFF_RING_SIZE = 64): [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
  * ==============================================================================
  */
 
@@ -48,11 +48,15 @@ TRACEPOINT_PROBE(syscalls, sys_enter_futex)
             tctx->futex_enter_ts = now;
     } else if (cmd == 1 || cmd == 10 || cmd == 3 || cmd == 4 || cmd == 5 || cmd == 7 || cmd == 12) {
         struct tid_ctx_t *wctx = active_ctx_map.lookup(&tid);
-        if (wctx && wctx->req_id != 0) {
-            publish_handoff_slot(
-                tgid, wctx->req_id, now, tid,
+        if (wctx && wctx->req_id != 0 && wctx->call_depth == 0 && wctx->parent_tid == 0 && wctx->handoff_state == 0) {
+            publish_handoff_slot_ex(
+                tgid, wctx->req_id, now,
+                wctx->req_start_ts ? wctx->req_start_ts : now,
+                tid,
                 wctx->saddr, wctx->daddr, wctx->sport, wctx->dport,
-                (u8)bpf_get_smp_processor_id());
+                (u8)bpf_get_smp_processor_id(),
+                wctx->flow_proto, wctx->flow_family);
+            wctx->handoff_state = 1;
         }
     }
     return 0;
@@ -63,6 +67,9 @@ TRACEPOINT_PROBE(syscalls, sys_exit_futex)
     u64 pid_tgid = bpf_get_current_pid_tgid();
     u32 tgid = (u32)(pid_tgid >> 32);
     u32 tid  = (u32)pid_tgid;
+    u32 target_pid = get_target_pid();
+    if (target_pid != 0 && tgid != target_pid)
+        return 0;
 
     struct tid_ctx_t *tctx = active_ctx_map.lookup(&tid);
     if (args->ret < 0 && args->ret != -11) {
@@ -71,20 +78,13 @@ TRACEPOINT_PROBE(syscalls, sys_exit_futex)
         return 0;
     }
 
-    if (tctx && tctx->req_id != 0)
+    if (tctx && tctx->req_id != 0 && tctx->in_target_sendmsg != 2)
         return 0;
 
     u64 saved_futex_ts = tctx ? tctx->futex_enter_ts : 0;
-
-    struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
-    if (!ring)
-        return 0;
-
-    u32 r_idx = ring->read_idx & 7;
-    if (ring->slots[r_idx].req_id != 0 && ring->slots[r_idx].claimed == 0 && ring->slots[r_idx].waker_tid != tid) {
-        ring->slots[r_idx].claimed = 1;
-        ring->read_idx++;
-
+    u64 now = bpf_ktime_get_ns();
+    struct handoff_slot_t claimed = {};
+    if (claim_handoff_slot(tgid, tid, now, false, &claimed)) {
         u32 zero_idx = 0;
         struct tid_ctx_t *zero_template = zero_ctx_map.lookup(&zero_idx);
         if (!zero_template)
@@ -92,17 +92,26 @@ TRACEPOINT_PROBE(syscalls, sys_exit_futex)
         active_ctx_map.update(&tid, zero_template);
         tctx = active_ctx_map.lookup(&tid);
         if (tctx) {
-            tctx->req_id         = ring->slots[r_idx].req_id;
+            u64 req_t0 = claimed.req_start_ts;
+            if (saved_futex_ts != 0 && req_t0 != 0 && saved_futex_ts < req_t0)
+                saved_futex_ts = 0;
+            tctx->req_id         = claimed.req_id;
+            tctx->req_start_ts   = req_t0 ? req_t0 : now;
             tctx->futex_enter_ts = saved_futex_ts;
-            tctx->wakeup_ts      = ring->slots[r_idx].wakeup_ts;
+            tctx->wakeup_ts      = claimed.wakeup_ts;
             tctx->pid            = tgid;
             tctx->tid            = tid;
-            tctx->parent_tid     = ring->slots[r_idx].waker_tid;
-            tctx->saddr          = ring->slots[r_idx].saddr;
-            tctx->daddr          = ring->slots[r_idx].daddr;
-            tctx->sport          = ring->slots[r_idx].sport;
-            tctx->dport          = ring->slots[r_idx].dport;
-            tctx->prev_cpu_id    = ring->slots[r_idx].prev_cpu_id;
+            tctx->parent_tid     = claimed.waker_tid;
+            tctx->origin_tid     = claimed.waker_tid;
+            tctx->saddr          = claimed.saddr;
+            tctx->daddr          = claimed.daddr;
+            tctx->sport          = claimed.sport;
+            tctx->dport          = claimed.dport;
+            tctx->prev_cpu_id    = claimed.prev_cpu_id;
+            tctx->flow_proto     = claimed.flow_proto;
+            tctx->flow_family    = claimed.flow_family;
+            tctx->handoff_state  = 2;
+            tctx->handoff_unconfirmed = 1;
             tctx->flags         |= FLAG_THREAD_HANDOFF;
         }
     }
@@ -126,15 +135,19 @@ TRACEPOINT_PROBE(sched, sched_process_fork)
     active_ctx_map.update(&child_tid, zero_template);
     struct tid_ctx_t *cctx = active_ctx_map.lookup(&child_tid);
     if (cctx) {
-        cctx->req_id     = pctx->req_id;
-        cctx->pid        = pctx->pid;
-        cctx->tid        = child_tid;
-        cctx->parent_tid = parent_tid;
-        cctx->saddr      = pctx->saddr;
-        cctx->daddr      = pctx->daddr;
-        cctx->sport      = pctx->sport;
-        cctx->dport      = pctx->dport;
-        cctx->flags      = pctx->flags | FLAG_THREAD_HANDOFF;
+        cctx->req_id       = pctx->req_id;
+        cctx->req_start_ts = pctx->req_start_ts;
+        cctx->pid          = pctx->pid;
+        cctx->tid          = child_tid;
+        cctx->parent_tid   = parent_tid;
+        cctx->origin_tid   = pctx->origin_tid ? pctx->origin_tid : parent_tid;
+        cctx->saddr        = pctx->saddr;
+        cctx->daddr        = pctx->daddr;
+        cctx->sport        = pctx->sport;
+        cctx->dport        = pctx->dport;
+        cctx->flow_proto   = pctx->flow_proto;
+        cctx->flow_family  = pctx->flow_family;
+        cctx->flags        = pctx->flags | FLAG_THREAD_HANDOFF;
     }
     return 0;
 }
@@ -147,11 +160,69 @@ TRACEPOINT_PROBE(sched, sched_waking)
     u32 target_tid = (u32)args->pid;
 
     struct tid_ctx_t *wctx = active_ctx_map.lookup(&waker_tid);
-    if (!wctx || wctx->req_id == 0 || waker_tid == target_tid)
+    if (!wctx || wctx->req_id == 0 || waker_tid == target_tid ||
+        wctx->in_target_sendmsg != 0 || wctx->call_depth != 0 || wctx->parent_tid != 0)
         return 0;
 
     struct tid_ctx_t *existing_tctx = active_ctx_map.lookup(&target_tid);
+    if (existing_tctx && existing_tctx->req_id != 0 && existing_tctx->in_target_sendmsg != 2)
+        return 0;
+    char waker_comm[16] = {};
+    bpf_get_current_comm(&waker_comm, sizeof(waker_comm));
+    if (!(existing_tctx && existing_tctx->pid == wctx->pid) &&
+        !(waker_comm[0] != 0 && waker_comm[0] == args->comm[0] &&
+          waker_comm[1] == args->comm[1] && waker_comm[2] == args->comm[2] &&
+          waker_comm[3] == args->comm[3]))
+        return 0;
     u64 saved_futex_ts = existing_tctx ? existing_tctx->futex_enter_ts : 0;
+
+    u64 now = bpf_ktime_get_ns();
+    u64 handoff_req_id = wctx->req_id;
+    u64 handoff_req_t0 = wctx->req_start_ts;
+    u32 handoff_saddr  = wctx->saddr;
+    u32 handoff_daddr  = wctx->daddr;
+    u16 handoff_sport  = wctx->sport;
+    u16 handoff_dport  = wctx->dport;
+    u8  handoff_cpu    = (u8)bpf_get_smp_processor_id();
+    u8  handoff_proto  = wctx->flow_proto;
+    u8  handoff_family = wctx->flow_family;
+    u64 cmp_start_ts   = handoff_req_t0 ? handoff_req_t0 : wctx->copy_enter_ts;
+
+    /* Dequeue oldest unclaimed request in FIFO order via bounded scan of
+     * pending_handoff_map BEFORE modifying target_tid context so a mutex wake
+     * never duplicates an already-dispatched request onto another thread. */
+    struct handoff_slot_t claimed = {};
+    if (claim_handoff_slot(tgid, target_tid, now, true, &claimed)) {
+        handoff_req_id = claimed.req_id;
+        if (claimed.req_start_ts != 0) {
+            handoff_req_t0 = claimed.req_start_ts;
+            cmp_start_ts   = claimed.req_start_ts;
+        }
+        handoff_saddr  = claimed.saddr;
+        handoff_daddr  = claimed.daddr;
+        handoff_sport  = claimed.sport;
+        handoff_dport  = claimed.dport;
+        handoff_cpu    = claimed.prev_cpu_id;
+        if (claimed.flow_proto != 0)
+            handoff_proto = claimed.flow_proto;
+        if (claimed.flow_family != 0)
+            handoff_family = claimed.flow_family;
+        if (claimed.req_id == wctx->req_id) {
+            wctx->req_id           = 0;
+            wctx->handoff_state    = 2;
+            wctx->wakeup_ts        = 0;
+            wctx->off_cpu_enter_ts = 0;
+            wctx->futex_enter_ts   = 0;
+        }
+    } else if (wctx->handoff_state == 2) {
+        return 0;
+    } else {
+        wctx->req_id           = 0;
+        wctx->handoff_state    = 2;
+        wctx->wakeup_ts        = 0;
+        wctx->off_cpu_enter_ts = 0;
+        wctx->futex_enter_ts   = 0;
+    }
 
     u32 zero_idx = 0;
     struct tid_ctx_t *zero_template = zero_ctx_map.lookup(&zero_idx);
@@ -161,28 +232,27 @@ TRACEPOINT_PROBE(sched, sched_waking)
     active_ctx_map.update(&target_tid, zero_template);
     struct tid_ctx_t *tctx = active_ctx_map.lookup(&target_tid);
     if (tctx) {
-        u64 now = bpf_ktime_get_ns();
-        tctx->req_id         = wctx->req_id;
+        if (saved_futex_ts != 0 && cmp_start_ts != 0 && saved_futex_ts < cmp_start_ts)
+            saved_futex_ts = 0;
+
+        tctx->req_id         = handoff_req_id;
+        tctx->req_start_ts   = handoff_req_t0 ? handoff_req_t0 : now;
         tctx->futex_enter_ts = saved_futex_ts;
         tctx->wakeup_ts      = now;
         tctx->pid            = tgid;
         tctx->tid            = target_tid;
         tctx->parent_tid     = waker_tid;
-        tctx->saddr          = wctx->saddr;
-        tctx->daddr          = wctx->daddr;
-        tctx->sport          = wctx->sport;
-        tctx->dport          = wctx->dport;
-        tctx->prev_cpu_id    = (u8)bpf_get_smp_processor_id();
+        tctx->origin_tid     = wctx->origin_tid ? wctx->origin_tid : waker_tid;
+        tctx->saddr          = handoff_saddr;
+        tctx->daddr          = handoff_daddr;
+        tctx->sport          = handoff_sport;
+        tctx->dport          = handoff_dport;
+        tctx->prev_cpu_id    = handoff_cpu;
+        tctx->flow_proto     = handoff_proto;
+        tctx->flow_family    = handoff_family;
+        tctx->handoff_state  = 2;
+        tctx->handoff_unconfirmed = 1;
         tctx->flags          = FLAG_THREAD_HANDOFF;
-
-        struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
-        if (ring) {
-            u32 r_idx = ring->read_idx & 7;
-            if (ring->slots[r_idx].req_id == wctx->req_id && ring->slots[r_idx].claimed == 0) {
-                ring->slots[r_idx].claimed = 1;
-                ring->read_idx++;
-            }
-        }
     }
     return 0;
 }
@@ -209,13 +279,15 @@ TRACEPOINT_PROBE(sched, sched_switch)
     }
 
     struct tid_ctx_t *nctx = active_ctx_map.lookup(&next_tid);
-    if (nctx && nctx->req_id != 0 && (nctx->wakeup_ts != 0 || nctx->off_cpu_enter_ts != 0)) {
+    if (nctx && nctx->req_id != 0 && !(nctx->in_target_sendmsg != 0 && nctx->call_depth == 0) &&
+        (nctx->wakeup_ts != 0 || nctx->off_cpu_enter_ts != 0)) {
         u8 cur_cpu = (u8)bpf_get_smp_processor_id();
         nctx->target_cpu_id = cur_cpu;
 
         u64 runq_ns = nctx->wakeup_ts ? (now - nctx->wakeup_ts) : 0;
         u64 total_off_cpu_ns = nctx->off_cpu_enter_ts ? (now - nctx->off_cpu_enter_ts) : runq_ns;
-        u64 lock_wait_ns = (nctx->futex_enter_ts && nctx->wakeup_ts > nctx->futex_enter_ts)
+        u64 lock_wait_ns = (nctx->futex_enter_ts && nctx->wakeup_ts > nctx->futex_enter_ts &&
+                            (nctx->req_start_ts == 0 || nctx->futex_enter_ts >= nctx->req_start_ts))
                                ? (nctx->wakeup_ts - nctx->futex_enter_ts)
                                : 0;
 

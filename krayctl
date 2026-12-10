@@ -4,13 +4,15 @@
 krayctl — eBPF-WireToCode-Tracer Human Operator CLI Tool (Pure Python 3)
 ================================================================================
 Modular Package Structure (kray/*):
-  - [kray/__init__.py](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/kray/__init__.py): Constants, ANSI colors & BSD <sysexits.h> codes
-  - [kray/help_docs.py](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/kray/help_docs.py): Manual pages, synopses & operator cheatsheet
-  - [kray/verify_scenarios.py](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/kray/verify_scenarios.py): 5 Real-World I/O & Kernel Verification Scenarios
-  - [kray/host_ops.py](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/kray/host_ops.py): Host-side direct execve (shell=False) runners
-  - [kray/remote_target.py](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/kray/remote_target.py): Target VM native executor (zero .sh scripts)
+  - [kray/__init__.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/__init__.py): Constants, ANSI colors & BSD <sysexits.h> codes
+  - [kray/help_docs.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/help_docs.py): Manual pages, synopses & operator cheatsheet
+  - [kray/verify_scenarios.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/verify_scenarios.py): 5 Real-World I/O & Kernel Verification Scenarios
+  - [kray/host_ops.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/host_ops.py): Host-side direct execve (shell=False) runners
+  - [kray/remote_target.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/remote_target.py): Target VM native executor (zero .sh scripts)
 ================================================================================
 """
+
+from __future__ import annotations
 
 import sys
 from pathlib import Path

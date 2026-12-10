@@ -22,9 +22,14 @@ void sim_reset_all(void)
     memset(__sim_store_egress_flow_map, 0, sizeof(__sim_store_egress_flow_map));
     memset(__sim_store_skb_egress_map, 0, sizeof(__sim_store_skb_egress_map));
     memset(__sim_store_inflight_bio_map, 0, sizeof(__sim_store_inflight_bio_map));
+    memset(__sim_store_ipv6_addr_map, 0, sizeof(__sim_store_ipv6_addr_map));
+    memset(__sim_store_req_meta_map, 0, sizeof(__sim_store_req_meta_map));
+    memset(__sim_store_flow_meta_map, 0, sizeof(__sim_store_flow_meta_map));
+    memset(__sim_store_sock_req_map, 0, sizeof(__sim_store_sock_req_map));
+    memset(__sim_store_sock_role_map, 0, sizeof(__sim_store_sock_role_map));
     memset(__sim_rb_buf_events, 0, sizeof(__sim_rb_buf_events));
     memset(__sim_arr_drop_cnt_map, 0, sizeof(__sim_arr_drop_cnt_map));
-    memset(__sim_percpu_arr_uprobe_rate_limit_map, 0, sizeof(__sim_percpu_arr_uprobe_rate_limit_map));
+    memset(__sim_arr_uprobe_rate_limit_map, 0, sizeof(__sim_arr_uprobe_rate_limit_map));
     memset(__sim_percpu_arr_kprobe_recursion_guard, 0, sizeof(__sim_percpu_arr_kprobe_recursion_guard));
 
     __sim_cap_ingress_flow_map    = 8192;
@@ -33,6 +38,7 @@ void sim_reset_all(void)
     __sim_cap_egress_flow_map     = 8192;
     __sim_cap_skb_egress_map      = 8192;
     __sim_cap_inflight_bio_map    = 4096;
+    __sim_cap_sock_role_map       = 8192;
 
     __sim_is_lru_ingress_flow_map    = 1;
     __sim_is_lru_active_ctx_map      = 1;
@@ -40,6 +46,7 @@ void sim_reset_all(void)
     __sim_is_lru_egress_flow_map     = 1;
     __sim_is_lru_skb_egress_map      = 1;
     __sim_is_lru_inflight_bio_map    = 1;
+    __sim_is_lru_sock_role_map       = 1;
 
     __sim_rb_write_events = 0;
     __sim_rb_read_events  = 0;
@@ -563,8 +570,8 @@ int sim_run_full_wire_to_code_pipeline(
         5, req_payload_len, 0, 1, 1, 0,
         &net_off, &trans_off, &total_len);
 
-    /* 1. L2 Ingress: xdp_ingress_filter + netif_receive_skb (deduplicated) on CPU 0 */
-    sim_set_context(tgid, acceptor_tid, 0);
+    /* 1. L2 Ingress: xdp_ingress_filter (t=0) -> netif_receive_skb (+42us) in SoftIRQ Context (PID=0, TID=0) on CPU 0 */
+    sim_set_context(0, 0, 0);
     sim_set_clock_ns(t_cur);
     sim_run_xdp_raw_frame(pkt, total_len);
 
@@ -574,11 +581,14 @@ int sim_run_full_wire_to_code_pipeline(
     rx_skb.network_header   = net_off;
     rx_skb.transport_header = trans_off;
     rx_skb.len              = total_len - net_off;
+    rx_skb.protocol         = bpf_htons(ETH_P_IP_HOST);
 
+    t_cur += 42000ULL;
+    sim_set_clock_ns(t_cur);
     tp_args_net_netif_receive_skb_t netif_args = { .skbaddr = &rx_skb, .len = rx_skb.len };
     tracepoint__net__netif_receive_skb(&netif_args);
 
-    /* 2. L3 Ingress: kprobe__ip_rcv (+38us) */
+    /* 2. L3 Ingress: kprobe__ip_rcv (+38us) in SoftIRQ Context */
     t_cur += 38000ULL;
     sim_set_clock_ns(t_cur);
     struct pt_regs regs = {};
@@ -586,14 +596,18 @@ int sim_run_full_wire_to_code_pipeline(
     kprobe__ip_rcv(&regs, &rx_skb);
     rx_skb.transport_header = trans_off;
 
-    /* 3. L4 Ingress: kprobe__tcp_v4_rcv (+65us) */
+    /* 3. L4 Ingress: kprobe__tcp_v4_rcv (+65us) in SoftIRQ Context */
     t_cur += 65000ULL;
     sim_set_clock_ns(t_cur);
     kprobe__tcp_v4_rcv(&regs, &rx_skb);
 
-    /* 4. L4.5 Socket Ingress: kprobe__tcp_recvmsg + kretprobe__tcp_recvmsg (+195us dwell) */
+    /* 4. L4.5/L5 Socket & Syscall Ingress (Process Context via sock_common reverse-lookup): sys_enter_read -> kprobe__tcp_recvmsg -> skb_copy_datagram_iovec -> kretprobe__skb_copy_datagram_iter -> kretprobe__tcp_recvmsg */
+    sim_set_context(tgid, acceptor_tid, 0);
     t_cur += 195000ULL;
     sim_set_clock_ns(t_cur);
+    tp_args_syscalls_sys_enter_read_t r_args = {};
+    tracepoint__syscalls__sys_enter_read(&r_args);
+
     struct sock sk = {};
     sk.__sk_common.skc_family    = AF_INET;
     sk.__sk_common.skc_num       = server_port;
@@ -601,19 +615,17 @@ int sim_run_full_wire_to_code_pipeline(
     sk.__sk_common.skc_daddr     = client_ip;
     sk.__sk_common.skc_rcv_saddr = server_ip;
     struct msghdr msg = {};
-    kprobe__tcp_recvmsg(&regs, &sk, &msg, req_payload_len);
-    regs.regs[0] = req_payload_len;
-    kretprobe__tcp_recvmsg(&regs);
-
-    /* 5. L5 Syscall & SKB Copy to User (+25us) */
     sim_set_clock_ns(t_cur);
-    tp_args_syscalls_sys_enter_read_t r_args = {};
-    tracepoint__syscalls__sys_enter_read(&r_args);
+    kprobe__tcp_recvmsg(&regs, &sk, &msg, req_payload_len);
+
     tp_args_skb_skb_copy_datagram_iovec_t c_args = { .skbaddr = &rx_skb, .len = req_payload_len };
     tracepoint__skb__skb_copy_datagram_iovec(&c_args);
     t_cur += 25000ULL;
     sim_set_clock_ns(t_cur);
     kretprobe__skb_copy_datagram_iter(&regs);
+
+    regs.regs[0] = req_payload_len;
+    kretprobe__tcp_recvmsg(&regs);
 
     /* 6. L7 Acceptor Thread Functions: parse_http_request, validate_auth_header, stripped libcrypto */
     u64 trampoline_ip = 0x7FFFFFFFE000ULL;
@@ -689,20 +701,17 @@ int sim_run_full_wire_to_code_pipeline(
         t_cur += 280000ULL;
     }
 
-    /* 9. L5 Syscall Write (+22us) -> L4.5 Socket Egress kprobe__tcp_sendmsg (+66us) */
+    /* 9. L5 Syscall Write (+22us) -> L4.5 Socket Egress kprobe__tcp_sendmsg -> kretprobe__tcp_sendmsg (+66us) */
     sim_set_context(tgid, worker_tid, 2);
     sim_set_clock_ns(t_cur);
     tp_args_syscalls_sys_enter_write_t ew = {};
     tracepoint__syscalls__sys_enter_write(&ew);
 
-    t_cur += 66000ULL;
+    t_cur += 22000ULL;
     sim_set_clock_ns(t_cur);
     kprobe__tcp_sendmsg(&regs, &sk, &msg, resp_payload_len);
 
-    tp_args_syscalls_sys_exit_write_t xw = {};
-    tracepoint__syscalls__sys_exit_write(&xw);
-
-    /* 10. L4 Egress (__tcp_transmit_skb +40us) -> L3 Egress (ip_output +32us) -> L2 Qdisc/Xmit (+70us, qdisc=18us) */
+    /* 10. L4 Egress (__tcp_transmit_skb +40us) -> L3 Egress (ip_output +32us) -> L2 Qdisc/Xmit (+52us/+18us) -> kretprobe__tcp_sendmsg (+66us) */
     struct sk_buff tx_skb = {};
     regs.regs[0] = (u64)(uintptr_t)&sk;
     regs.regs[1] = (u64)(uintptr_t)&tx_skb;
@@ -730,7 +739,12 @@ int sim_run_full_wire_to_code_pipeline(
     tp_args_net_net_dev_xmit_t x_args = { .skbaddr = &tx_skb, .len = resp_payload_len, .rc = 0 };
     tracepoint__net__net_dev_xmit(&x_args);
 
+    t_cur += 66000ULL;
+    sim_set_clock_ns(t_cur);
     kretprobe__tcp_sendmsg(&regs);
+
+    tp_args_syscalls_sys_exit_write_t xw = {};
+    tracepoint__syscalls__sys_exit_write(&xw);
     return (int)sim_pending_events_count();
 }
 
@@ -821,6 +835,7 @@ int sim_icmp_rcv_test(u32 saddr, u32 daddr, u8 icmp_type, u8 icmp_code, u16 echo
     struct iphdr *iph = (struct iphdr *)(buf + net_off);
     iph->version  = 4;
     iph->ihl      = 5;
+    iph->ttl      = 64;
     iph->protocol = IPPROTO_ICMP;
     iph->tot_len  = bpf_htons(sizeof(struct iphdr) + sizeof(struct icmphdr));
     iph->saddr    = saddr;
@@ -849,6 +864,7 @@ int sim_udp_unconnected_pipeline(u32 client_ip, u32 server_ip, u16 client_port, 
     struct iphdr *iph = (struct iphdr *)(buf + net_off);
     iph->version  = 4;
     iph->ihl      = 5;
+    iph->ttl      = 64;
     iph->protocol = IPPROTO_UDP;
     iph->saddr    = client_ip;
     iph->daddr    = server_ip;
@@ -928,7 +944,8 @@ int sim_unix_stream_pipeline(u64 client_sk_addr, u64 server_sk_addr)
     (void)client_sk_addr;
     (void)server_sk_addr;
 
-    kprobe__unix_stream_sendmsg(&regs, &c_sock);
+    regs.regs[2] = 128;
+    kprobe__unix_stream_sendmsg(&regs, &c_sock, NULL, 128);
     return kprobe__unix_stream_recvmsg(&regs, &s_sock);
 }
 
@@ -1067,9 +1084,35 @@ int sim_tcp_v4_rst_packet(u32 saddr, u32 daddr, u16 sport, u16 dport)
     return kprobe__tcp_v4_rcv(&regs, &skb);
 }
 
+int sim_xdp_rst_packet(u32 saddr, u32 daddr, u16 sport, u16 dport)
+{
+    u8 pkt[512];
+    u16 net_off = 0, trans_off = 0, total_len = 0;
+    build_ipv4_tcp_buf(pkt, saddr, daddr, sport, dport, 5, 0, 0, 0, 0, 0, &net_off, &trans_off, &total_len);
+    struct tcphdr *tcph = (struct tcphdr *)(pkt + trans_off);
+    tcph->rst = 1;
+    return sim_run_xdp_raw_frame(pkt, total_len);
+}
+
+int sim_inet_sock_set_state_test(u16 sport, u16 dport, int oldstate, int newstate)
+{
+    tp_args_sock_inet_sock_set_state_t args = {};
+    args.oldstate = oldstate;
+    args.newstate = newstate;
+    args.sport    = sport;
+    args.dport    = dport;
+    args.family   = AF_INET;
+    args.protocol = IPPROTO_TCP;
+    u32 saddr = 0x0100007f;
+    u32 daddr = 0x0100007f;
+    memcpy(args.saddr, &saddr, 4);
+    memcpy(args.daddr, &daddr, 4);
+    return tracepoint__sock__inet_sock_set_state(&args);
+}
+
 int sim_get_uprobe_rate_limit_throttled(void)
 {
     u32 zero = 0;
-    struct uprobe_rate_limiter_t *limiter = __sim_percpu_lookup_uprobe_rate_limit_map(&zero);
+    struct uprobe_rate_limiter_t *limiter = uprobe_rate_limit_map.lookup(&zero);
     return limiter ? limiter->throttle_active : 0;
 }

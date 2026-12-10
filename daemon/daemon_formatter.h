@@ -62,6 +62,120 @@ static const char *layer_name(uint8_t layer, uint8_t osi_sublayer, uint8_t is_re
     }
 }
 
+static void resolve_flow_meta(const struct kray_event_t *ev, uint8_t *out_family, uint8_t *out_proto)
+{
+    uint8_t fam = 0;
+    uint8_t proto = 0;
+
+    if (ev->req_id != 0 && s_req_meta_map_fd >= 0) {
+        struct kray_flow_meta_t meta = {};
+        uint64_t rid = ev->req_id;
+        if (bpf_map_lookup_elem(s_req_meta_map_fd, &rid, &meta) == 0) {
+            fam = meta.family;
+            proto = meta.proto;
+        }
+    }
+    if ((fam == 0 || proto == 0) && s_flow_meta_map_fd >= 0 &&
+        (ev->src_ip != 0 || ev->dst_ip != 0 || ev->src_port != 0 || ev->dst_port != 0)) {
+        struct kray_flow_tuple_t fkey = {
+            .src_ip = ev->src_ip,
+            .dst_ip = ev->dst_ip,
+            .src_port = ev->src_port,
+            .dst_port = ev->dst_port,
+            .pad = 0,
+        };
+        struct kray_flow_meta_t meta = {};
+        if (bpf_map_lookup_elem(s_flow_meta_map_fd, &fkey, &meta) == 0) {
+            if (fam == 0) fam = meta.family;
+            if (proto == 0) proto = meta.proto;
+        } else {
+            fkey.src_ip = ev->dst_ip;
+            fkey.dst_ip = ev->src_ip;
+            fkey.src_port = ev->dst_port;
+            fkey.dst_port = ev->src_port;
+            if (bpf_map_lookup_elem(s_flow_meta_map_fd, &fkey, &meta) == 0) {
+                if (fam == 0) fam = meta.family;
+                if (proto == 0) proto = meta.proto;
+            }
+        }
+    }
+
+    if (fam == 0) {
+        if ((ev->layer_type == 2 || ev->layer_type == 6) && ((ev->ip >> 16) & 0xff) == 40)
+            fam = KRAY_AF_INET6;
+        else if (ev->src_ip == 0 && ev->dst_ip == 0 && ev->src_port == 0 && ev->dst_port == 0 &&
+                 (ev->layer_type == 3 || ev->layer_type == 4 || ev->layer_type == 5))
+            fam = 0;
+        else
+            fam = KRAY_AF_INET;
+    }
+
+    if (proto == 0) {
+        if (ev->layer_type == 1 && ev->call_depth == 2 && ev->src_port == 0 && ev->dst_port == 0 &&
+            ev->src_ip != 0 && ev->dst_ip != 0)
+            proto = 0xFE; /* ARP */
+        else if (ev->layer_type == 3 && ev->call_depth == 8 && ev->src_ip == 0 && ev->dst_ip == 0 &&
+                 ev->src_port == 0 && ev->dst_port == 0)
+            proto = 0; /* Unbound SCHED */
+        else
+            proto = IPPROTO_TCP;
+    }
+
+    *out_family = fam;
+    *out_proto  = proto;
+}
+
+static void format_kray_ip(uint32_t raw_ip, uint8_t family, char *out, size_t out_sz)
+{
+    if (family == KRAY_AF_UNIX) {
+        if (raw_ip == 0)
+            snprintf(out, out_sz, "0.0.0.0");
+        else
+            snprintf(out, out_sz, "unix:0x%x", raw_ip);
+        return;
+    }
+    if (family == KRAY_AF_INET6) {
+        if (raw_ip == 0) {
+            snprintf(out, out_sz, "::");
+            return;
+        }
+        if (s_ipv6_addr_map_fd >= 0) {
+            struct kray_ipv6_addr_t v6 = {};
+            if (bpf_map_lookup_elem(s_ipv6_addr_map_fd, &raw_ip, &v6) == 0) {
+                if (inet_ntop(AF_INET6, v6.addr, out, (socklen_t)out_sz) != NULL)
+                    return;
+            }
+        }
+        snprintf(out, out_sz, "v6:0x%08x", raw_ip);
+        return;
+    }
+    struct in_addr addr = { .s_addr = raw_ip };
+    if (inet_ntop(AF_INET, &addr, out, (socklen_t)out_sz) == NULL)
+        snprintf(out, out_sz, "0.0.0.0");
+}
+
+static const char *format_kray_proto(const struct kray_event_t *ev, uint8_t family, uint8_t proto, bool is_conn_lifecycle)
+{
+    if (proto == 0xFE)
+        return "ARP";
+    if (proto == IPPROTO_ICMP)
+        return "ICMP";
+    if (proto == IPPROTO_ICMPV6)
+        return "ICMPv6";
+    if (proto == IPPROTO_UDP)
+        return "UDP";
+    if (proto == PROTO_UNIX_TAG || family == KRAY_AF_UNIX)
+        return "UNIX";
+    if (proto == IPPROTO_TCP) {
+        if (!is_conn_lifecycle && (ev->dst_port == 8080 || ev->src_port == 8080))
+            return "HTTP";
+        return "TCP";
+    }
+    if (ev->layer_type == 3 && ev->call_depth == 8)
+        return "SCHED";
+    return "TCP";
+}
+
 static int handle_event(void *ctx, void *data, size_t data_sz)
 {
     (void)ctx;
@@ -110,10 +224,13 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
     if (config.filter_layer != 0 && osi != config.filter_layer)
         return 0;
 
+    if (config.target_pid != 0 && ev->pid != 0 && ev->pid != config.target_pid)
+        return 0;
+
     /* Surgical Tail-Latency Spike Filter (-m / --min-latency-us):
      * Suppress fast normal telemetry events unless they exceed the latency threshold
-     * or carry critical anomaly flags (SKB Drop 0x08 / TCP Retransmit or RST 0x04) */
-    if (config.min_latency_ns > 0 && ev->duration_ns < config.min_latency_ns && (ev->flags & (0x08 | 0x04)) == 0)
+     * or carry critical anomaly flags (SKB Drop 0x08 / TCP Retransmit 0x04 / TCP RST 0x02) */
+    if (config.min_latency_ns > 0 && ev->duration_ns < config.min_latency_ns && (ev->flags & (0x08 | 0x04 | 0x02)) == 0)
         return 0;
 
     if (config.max_events > 0 && s_emitted_event_count >= config.max_events) {
@@ -121,7 +238,10 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
         return 0;
     }
 
-    if (osi >= 2 && osi <= 7) {
+    bool is_tcp_state_transition = (ev->layer_type == 2 && ev->call_depth == 4 && ((ev->ip >> 32) & 0xffff) != 0);
+    bool is_conn_lifecycle = is_tcp_state_transition || (ev->req_id == 0 && (ev->flags & (0x10 | 0x80)) != 0 && (ev->flags & 0x40) == 0);
+
+    if (!is_tcp_state_transition && osi >= 2 && osi <= 7 && !(osi == 7 && ev->is_return == 0)) {
         s_layer_stats[osi].count++;
         s_layer_stats[osi].sum_ns += ev->duration_ns;
         if (ev->duration_ns > s_layer_stats[osi].max_ns) {
@@ -131,24 +251,35 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
     }
     if (ev->flags & 0x08)
         s_skb_drop_events++;
-    if ((ev->flags & 0x04) && ev->layer_type > 2)
+    if (ev->flags & 0x04)
         s_tcp_retrans_events++;
 
     s_emitted_event_count++;
     if (config.max_events > 0 && s_emitted_event_count >= config.max_events)
         exiting = true;
 
-    char s_ip[INET_ADDRSTRLEN] = "0.0.0.0";
-    char d_ip[INET_ADDRSTRLEN] = "0.0.0.0";
-    struct in_addr sa = { .s_addr = ev->src_ip };
-    struct in_addr da = { .s_addr = ev->dst_ip };
-    inet_ntop(AF_INET, &sa, s_ip, sizeof(s_ip));
-    inet_ntop(AF_INET, &da, d_ip, sizeof(d_ip));
+    uint8_t ev_family = 0;
+    uint8_t ev_proto = 0;
+    resolve_flow_meta(ev, &ev_family, &ev_proto);
+
+    char s_ip[INET6_ADDRSTRLEN] = "0.0.0.0";
+    char d_ip[INET6_ADDRSTRLEN] = "0.0.0.0";
+    format_kray_ip(ev->src_ip, ev_family, s_ip, sizeof(s_ip));
+    format_kray_ip(ev->dst_ip, ev_family, d_ip, sizeof(d_ip));
+    const char *proto_str = format_kray_proto(ev, ev_family, ev_proto, is_conn_lifecycle);
 
     uint32_t traffic_bytes = 0;
-    if (ev->layer_type == 1 || ev->layer_type == 6) {
+    if (is_conn_lifecycle) {
+        traffic_bytes = 0;
+    } else if (ev->layer_type == 1) {
+        uint32_t l7_bytes = (uint32_t)((ev->ip >> 48) & 0xffff);
+        traffic_bytes = (l7_bytes > 0) ? l7_bytes : (uint32_t)(ev->ip & 0xffff);
+    } else if (ev->layer_type == 6) {
         traffic_bytes = (uint32_t)(ev->ip & 0xffff);
-    } else if ((ev->layer_type == 3 && ev->call_depth == 5) || ev->layer_type == 5) {
+    } else if (ev->layer_type == 2 && (ev->flags & (0x08 | 0x04)) == 0) {
+        uint32_t l7_bytes = (uint32_t)((ev->ip >> 48) & 0xffff);
+        traffic_bytes = (l7_bytes > 0) ? l7_bytes : (uint32_t)(ev->ip & 0xffff);
+    } else if ((ev->layer_type == 3 && (ev->call_depth == 5 || ev->call_depth == 6)) || ev->layer_type == 5) {
         traffic_bytes = (uint32_t)(ev->ip & 0xffffffff);
     }
 
@@ -168,13 +299,15 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
     }
 
     if (config.json_output) {
-        printf("{\"req_id\":\"0x%llx\",\"ts\":%llu,\"duration_ns\":%llu,\"layer\":%u,\"osi\":%u,\"is_ret\":%u,"
+        printf("{\"req_id\":\"0x%llx\",\"ts\":%llu,\"duration_ns\":%llu,\"layer\":%u,\"layer_type\":%u,\"osi\":%u,\"call_depth\":%u,\"is_ret\":%u,"
                "\"pid\":%u,\"tid\":%u,\"parent_tid\":%u,\"src_ip\":\"%s\",\"dst_ip\":\"%s\",\"src_port\":%u,\"dst_port\":%u,"
-               "\"payload_bytes\":%u,\"proto\":\"%s\",\"ip\":\"0x%llx\",\"flags\":%u,\"drops\":%u}\n",
+               "\"payload_bytes\":%u,\"proto\":\"%s\",\"ip\":\"0x%llx\",\"flags\":%u,\"drops\":%u",
                (unsigned long long)ev->req_id,
                (unsigned long long)ev->timestamp,
                (unsigned long long)ev->duration_ns,
                ev->layer_type,
+               ev->layer_type,
+               osi,
                ev->call_depth,
                ev->is_return,
                ev->pid,
@@ -183,10 +316,16 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
                s_ip, d_ip,
                ev->src_port, ev->dst_port,
                traffic_bytes,
-               (ev->dst_port == 8080 || ev->src_port == 8080) ? "HTTP" : "TCP",
+               proto_str,
                (unsigned long long)ev->ip,
                ev->flags,
                ev_drop_count);
+        if (is_tcp_state_transition) {
+            printf(",\"old_tcp_state\":%u,\"new_tcp_state\":%u",
+                   (unsigned int)((ev->ip >> 40) & 0xff),
+                   (unsigned int)((ev->ip >> 32) & 0xff));
+        }
+        printf("}\n");
         fflush(stdout);
         return 0;
     }
@@ -217,30 +356,45 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
            s_ip, ev->src_port,
            d_ip, ev->dst_port);
 
+    if (ev->duration_ns == 0 && ev->layer_type != 4) printf(" [point-in-time]");
     if (ev->flags & 0x10) printf(" [SYN]");
     if (ev->flags & 0x20) printf(" [ACK]");
     if (ev->flags & 0x40) printf(" [PSH]");
     if (ev->flags & 0x80) printf(" [FIN]");
     if (ev->flags & 0x01) printf(" [HANDOFF waker:%u]", ev->parent_tid);
     if (ev->flags & 0x08) printf(" [DROP reason:%llu]", (unsigned long long)ev->ip);
-    if (ev->flags & 0x04) {
-        if (ev->layer_type == 1 || ev->layer_type == 2)
-            printf(" [RST]");
-        else
-            printf(" [RETRANS count:%llu]", (unsigned long long)ev->ip);
-    }
+    if ((ev->flags & 0x02) && (ev->layer_type == 1 || ev->layer_type == 2 || ev->layer_type == 6))
+        printf(" [RST]");
+    if ((ev->flags & 0x02) && ev->layer_type == 4)
+        printf(" [STRIPPED]");
+    if (ev->layer_type == 2 && ev->call_depth == 4 && ((ev->ip >> 32) & 0xffff) != 0)
+        printf(" [TCP_STATE %u->%u]", (unsigned int)((ev->ip >> 40) & 0xff), (unsigned int)((ev->ip >> 32) & 0xff));
+    if (ev->flags & 0x04)
+        printf(" [RETRANS count:%llu]", (unsigned long long)ev->ip);
 
     if (traffic_bytes > 0) {
-        if (ev->dst_port == 8080 || ev->dst_port == 80) {
+        if (strcmp(proto_str, "HTTP") == 0 && (ev->dst_port == 8080 || ev->dst_port == 80)) {
             printf(" [HTTP Req: %u B]", traffic_bytes);
-        } else if (ev->src_port == 8080 || ev->src_port == 80) {
+        } else if (strcmp(proto_str, "HTTP") == 0 && (ev->src_port == 8080 || ev->src_port == 80)) {
             printf(" [HTTP Resp: %u B]", traffic_bytes);
         } else {
-            printf(" [%u B]", traffic_bytes);
+            printf(" [%s %u B]", proto_str, traffic_bytes);
         }
     }
 
-    if (ev->layer_type == 4) {
+    if (ev->layer_type == 3 && ev->call_depth == 6) {
+        uint32_t pf = (uint32_t)(ev->ip >> 32);
+        uint32_t cp = (uint32_t)(ev->ip & 0xffffffff);
+        printf(" [copied:%uB pf:%u]", cp, pf);
+    } else if (ev->layer_type == 3 && ev->call_depth == 8) {
+        uint64_t lock_wait_ns = ev->ip >> 16;
+        uint8_t prev_cpu = (uint8_t)((ev->ip >> 8) & 0xff);
+        uint8_t target_cpu = (uint8_t)(ev->ip & 0xff);
+        printf(" [futex:%.1fus cpu:%u->%u%s]",
+               (double)lock_wait_ns / 1000.0,
+               prev_cpu, target_cpu,
+               (prev_cpu != target_cpu) ? " MIGRATED" : "");
+    } else if (ev->layer_type == 4) {
         printf(" [depth:%u fn:0x%llx]", ev->call_depth, (unsigned long long)ev->ip);
     }
     printf("\n");
@@ -292,7 +446,7 @@ static void print_production_diagnostic_summary(void)
                 (unsigned long long)s_layer_stats[osi].count,
                 avg_us,
                 max_us);
-        if (s_layer_stats[osi].max_ns > bottleneck_max_ns) {
+        if (bottleneck_osi == 0 || s_layer_stats[osi].max_ns > bottleneck_max_ns) {
             bottleneck_max_ns = s_layer_stats[osi].max_ns;
             bottleneck_osi = osi;
             bottleneck_req_id = s_layer_stats[osi].max_req_id;

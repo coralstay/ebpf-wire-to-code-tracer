@@ -9,10 +9,18 @@
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -35,8 +43,48 @@ struct RequestTask {
 static std::mutex g_queue_mtx;
 static std::condition_variable g_queue_cv;
 static std::queue<RequestTask> g_task_queue;
+static pthread_mutex_t g_handoff_futex_mtx = PTHREAD_MUTEX_INITIALIZER;
+static std::atomic<int> g_next_recv_stall_ms{0};
 static bool g_shutdown = false;
 static VerifyTokenFn g_verify_fn = nullptr;
+
+static void pin_current_thread_to_cpu(int cpu_id) {
+#ifdef __linux__
+    long num_cpus = ::sysconf(_SC_NPROCESSORS_ONLN);
+    if (num_cpus > 1) {
+        cpu_set_t cpuset;
+        CPU_ZERO(&cpuset);
+        CPU_SET(cpu_id % static_cast<int>(num_cpus), &cpuset);
+        (void)::pthread_setaffinity_np(::pthread_self(), sizeof(cpu_set_t), &cpuset);
+    }
+#else
+    (void)cpu_id;
+#endif
+}
+
+static void perform_sync_wal_block_io(uint64_t seed) {
+    void *aligned_buf = nullptr;
+    if (::posix_memalign(&aligned_buf, 4096, 4096) != 0 || !aligned_buf) {
+        return;
+    }
+    std::memset(aligned_buf, static_cast<int>(seed & 0xff), 4096);
+    int flags = O_CREAT | O_RDWR | O_SYNC;
+#ifdef O_DIRECT
+    int fd = ::open("./.kray_wal_sync.bin", flags | O_DIRECT, 0644);
+    if (fd < 0) {
+        fd = ::open("./.kray_wal_sync.bin", flags, 0644);
+    }
+#else
+    int fd = ::open("./.kray_wal_sync.bin", flags, 0644);
+#endif
+    if (fd >= 0) {
+        off_t offset = static_cast<off_t>((seed & 0x0f) * 4096);
+        (void)::pwrite(fd, aligned_buf, 4096, offset);
+        (void)::fsync(fd);
+        ::close(fd);
+    }
+    std::free(aligned_buf);
+}
 
 __attribute__((noinline)) std::string parse_http_request(const char *buf, size_t len) {
     if (!buf || len == 0) {
@@ -64,20 +112,51 @@ __attribute__((noinline)) bool validate_auth_header(const std::string &req) {
 
 __attribute__((noinline)) std::string execute_storage_query(const std::string &query_key, bool fast_storage) {
     /*
-     * PRIMARY BOTTLENECK SUSPECT (Baseline ~18.0ms vs Fast Mode ~1.2ms)
-     * Combines simulated storage Block I/O wait + CPU scan so DWARF addr2line
-     * pinpoints this exact function and source line in mock_server.cpp.
+     * PRIMARY BOTTLENECK SUSPECT (Baseline ~12.0ms vs Fast Mode ~1.2ms)
+     * Supports workload-specific kernel modes via query_key:
+     *   - "fsync" / "disk" / "storage_io_sync": real O_DIRECT|O_SYNC block I/O
+     *   - "mid_fn_preempt": voluntary off-CPU sleep + sched_yield inside L7 function
+     *   - default / "redos" / "pure_alu": deterministic On-CPU ALU loop
      */
-    if (fast_storage) {
-        std::this_thread::sleep_for(std::chrono::microseconds(1200));
-    } else {
-        std::this_thread::sleep_for(std::chrono::milliseconds(18));
-    }
+    const bool need_disk_io = (query_key.find("fsync") != std::string::npos ||
+                               query_key.find("disk") != std::string::npos ||
+                               query_key.find("storage_io_sync") != std::string::npos);
+    const bool need_preempt = (query_key.find("mid_fn_preempt") != std::string::npos);
+
     volatile uint64_t rows_scanned = 0;
-    for (int i = 0; i < 4096; ++i) {
-        rows_scanned += (static_cast<uint64_t>(i) ^ query_key.size());
+    if (need_disk_io) {
+        perform_sync_wal_block_io(static_cast<uint64_t>(query_key.size()) ^ 0x5a5aULL);
     }
-    return "{\"status\":\"ok\",\"rows\":" + std::to_string(rows_scanned & 0xff) + "}";
+    if (need_preempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(12));
+        ::sched_yield();
+    }
+    if (query_key.find("core_migrat") != std::string::npos) {
+        pin_current_thread_to_cpu(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        pin_current_thread_to_cpu(2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        pin_current_thread_to_cpu(1);
+    }
+
+    uint64_t alu_iters = (query_key.find("normal") != std::string::npos)
+                             ? 5000ULL
+                             : (fast_storage ? 400000ULL : 5500000ULL);
+    for (uint64_t i = 0; i < alu_iters; ++i) {
+        rows_scanned ^= (i * 0x100000001B3ULL) + query_key.size();
+        rows_scanned = (rows_scanned << 7) | (rows_scanned >> 57);
+    }
+
+    std::string payload = "{\"status\":\"ok\",\"rows\":" + std::to_string(rows_scanned & 0xff);
+    if (query_key.find("large_mtu") != std::string::npos ||
+        query_key.find("skb_copy") != std::string::npos) {
+        payload += ",\"blob\":\"" + std::string(32768, 'X') + "\"";
+    } else if (query_key.find("slow_consumer") != std::string::npos ||
+               query_key.find("sndbuf") != std::string::npos) {
+        payload += ",\"blob\":\"" + std::string(524288, 'S') + "\"";
+    }
+    payload += "}";
+    return payload;
 }
 
 __attribute__((noinline)) std::string format_http_response(const std::string &payload) {
@@ -91,6 +170,7 @@ __attribute__((noinline)) std::string format_http_response(const std::string &pa
 }
 
 static void worker_thread_loop() {
+    pin_current_thread_to_cpu(1);
     while (true) {
         RequestTask task{-1, "", false};
         {
@@ -103,13 +183,60 @@ static void worker_thread_loop() {
             g_task_queue.pop();
         }
 
+        /* Acquire and release contended futex lock so sys_enter_futex(FUTEX_WAIT)
+         * and waker->worker handoff lock_wait_ns are authentically recorded in L6. */
+        ::pthread_mutex_lock(&g_handoff_futex_mtx);
+        ::pthread_mutex_unlock(&g_handoff_futex_mtx);
+
         std::string db_result = execute_storage_query(task.raw_request, task.fast_storage);
         std::string http_resp = format_http_response(db_result);
         if (task.client_fd >= 0) {
-            (void)::send(task.client_fd, http_resp.data(), http_resp.size(), 0);
+            if (task.raw_request.find("nagle") != std::string::npos ||
+                task.raw_request.find("cork") != std::string::npos) {
+#ifdef TCP_CORK
+                int one = 1;
+                int zero = 0;
+                ::setsockopt(task.client_fd, IPPROTO_TCP, TCP_CORK, &one, sizeof(one));
+                (void)::write(task.client_fd, http_resp.data(), http_resp.size());
+                ::usleep(12000);
+                ::setsockopt(task.client_fd, IPPROTO_TCP, TCP_CORK, &zero, sizeof(zero));
+#else
+                (void)::write(task.client_fd, http_resp.data(), http_resp.size());
+#endif
+            } else if (task.raw_request.find("slow_consumer") != std::string::npos ||
+                       task.raw_request.find("sndbuf") != std::string::npos) {
+                /* Shrink SO_SNDBUF to minimum (4096B) and perform a real blocking
+                 * 512KB send() so the kernel fills sk_sndbuf and blocks inside
+                 * tcp_sendmsg_locked -> sk_stream_wait_memory() until the slow
+                 * consumer drains its receive window. */
+                int sndbuf = 4096;
+                ::setsockopt(task.client_fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+                (void)::send(task.client_fd, http_resp.data(), http_resp.size(), 0);
+            } else {
+                (void)::write(task.client_fd, http_resp.data(), http_resp.size());
+            }
             ::close(task.client_fd);
         }
     }
+}
+
+static void trigger_loopback_followup(int port) {
+    std::thread([port]() {
+        ::usleep(5000);
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return;
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(static_cast<uint16_t>(port));
+        if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0) {
+            const char *req = "GET /compute?input=rcvbuf_followup HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+            (void)::send(fd, req, std::strlen(req), 0);
+            char rbuf[512];
+            (void)::recv(fd, rbuf, sizeof(rbuf), 0);
+        }
+        ::close(fd);
+    }).detach();
 }
 
 int main(int argc, char **argv) {
@@ -125,8 +252,15 @@ int main(int argc, char **argv) {
             fast_storage = true;
         } else if (arg == "--once") {
             run_once = true;
+        } else if (!arg.empty() && arg[0] >= '0' && arg[0] <= '9') {
+            int parsed_port = std::atoi(arg.c_str());
+            if (parsed_port > 0 && parsed_port <= 65535) {
+                port = parsed_port;
+            }
         }
     }
+
+    pin_current_thread_to_cpu(0);
 
     void *lib_handle = ::dlopen("./libcrypto_mock.so", RTLD_NOW);
     if (!lib_handle && argc > 0 && argv[0]) {
@@ -160,7 +294,7 @@ int main(int argc, char **argv) {
         ::close(srv_fd);
         return 1;
     }
-    if (::listen(srv_fd, 16) < 0) {
+    if (::listen(srv_fd, 64) < 0) {
         std::perror("listen");
         ::close(srv_fd);
         return 1;
@@ -176,27 +310,96 @@ int main(int argc, char **argv) {
             break;
         }
 
-        char buf[4096];
-        ssize_t n = ::recv(cli_fd, buf, sizeof(buf) - 1, 0);
+        /* Wait until ingress payload arrives in sk_receive_queue (tcp_v4_rcv complete),
+         * then peek at the URI via MSG_PEEK so fault injection is strictly conditional
+         * on the query parameter while /compute?input=normal runs a clean Fast Path. */
+        struct pollfd pfd{};
+        pfd.fd = cli_fd;
+        pfd.events = POLLIN;
+        (void)::poll(&pfd, 1, 50);
+
+        char peek_buf[512] = {};
+        ssize_t peek_n = ::recv(cli_fd, peek_buf, sizeof(peek_buf) - 1, MSG_PEEK);
+        std::string peek_uri(peek_buf, (peek_n > 0) ? static_cast<size_t>(peek_n) : 0);
+
+        const bool is_normal_fast = (peek_uri.find("normal") != std::string::npos || fast_storage);
+        const bool is_rcvbuf_stall = (peek_uri.find("rcvbuf_stall") != std::string::npos ||
+                                      peek_uri.find("gc_pause") != std::string::npos);
+        const bool is_page_fault = (peek_uri.find("page_fault") != std::string::npos ||
+                                    peek_uri.find("fsync_disk_mm") != std::string::npos ||
+                                    peek_uri.find("mm_fault") != std::string::npos);
+
+        int queued_stall_ms = g_next_recv_stall_ms.exchange(0);
+        int stall_us = is_rcvbuf_stall ? 20000
+                                       : (queued_stall_ms > 0 ? queued_stall_ms * 1000
+                                                              : (is_normal_fast ? 0 : 1000));
+        if (stall_us > 0) {
+            ::usleep(static_cast<useconds_t>(stall_us));
+        }
+
+        /* Only allocate an un-faulted demand-zero anonymous page when page_fault /
+         * fsync_disk_mm is requested; normal requests use the pre-faulted stack buffer (pf:0). */
+        size_t mmap_sz = 65536;
+        char *mmap_buf = static_cast<char *>(MAP_FAILED);
+        if (is_page_fault) {
+            mmap_buf = static_cast<char *>(
+                ::mmap(nullptr, mmap_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        }
+        char fallback_buf[4096];
+        char *read_target = (mmap_buf != MAP_FAILED) ? mmap_buf : fallback_buf;
+
+        ssize_t n = ::read(cli_fd, read_target, 4095);
         if (n > 0) {
-            buf[n] = '\0';
-            std::string parsed = parse_http_request(buf, static_cast<size_t>(n));
+            read_target[n] = '\0';
+            std::string parsed = parse_http_request(read_target, static_cast<size_t>(n));
+            if (mmap_buf != MAP_FAILED) {
+                ::munmap(mmap_buf, mmap_sz);
+                mmap_buf = static_cast<char *>(MAP_FAILED);
+            }
+
+            if (parsed.find("gc_pause") != std::string::npos ||
+                parsed.find("rcvbuf_stall") != std::string::npos) {
+                g_next_recv_stall_ms.store(20);
+                if (!run_once) {
+                    trigger_loopback_followup(port);
+                }
+            }
+
             bool auth_ok = validate_auth_header(parsed);
             if (auth_ok) {
+                const bool zero_futex = (parsed.find("normal") != std::string::npos ||
+                                         parsed.find("redos") != std::string::npos ||
+                                         parsed.find("pure_alu") != std::string::npos ||
+                                         fast_storage);
+                const bool heavy_futex = (parsed.find("futex") != std::string::npos ||
+                                          parsed.find("convoy") != std::string::npos ||
+                                          parsed.find("thundering_herd") != std::string::npos);
+                int futex_hold_us = zero_futex ? 0 : (heavy_futex ? 8000 : 2500);
+
+                if (futex_hold_us > 0) {
+                    ::pthread_mutex_lock(&g_handoff_futex_mtx);
+                }
                 {
                     std::lock_guard<std::mutex> lk(g_queue_mtx);
                     g_task_queue.push(RequestTask{cli_fd, parsed, fast_storage});
                 }
                 g_queue_cv.notify_one();
+                if (futex_hold_us > 0) {
+                    ::usleep(static_cast<useconds_t>(futex_hold_us));
+                    ::pthread_mutex_unlock(&g_handoff_futex_mtx);
+                }
             } else {
                 ::close(cli_fd);
             }
         } else {
+            if (mmap_buf != MAP_FAILED) {
+                ::munmap(mmap_buf, mmap_sz);
+            }
             ::close(cli_fd);
         }
 
         if (run_once) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
             {
                 std::lock_guard<std::mutex> lk(g_queue_mtx);
                 g_shutdown = true;

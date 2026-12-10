@@ -4,11 +4,11 @@
 test_verification_suite.py — 24-Suite Master Integration & Architectural Verifier
 ================================================================================
 Authoritative References & Standards:
-  - Rocky Linux 9.8 aarch64 Kernel BTF: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
-  - Upstream BPF Selftests: [selftests/bpf](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/upstream-kernel-bpf-docs/selftests/)
-  - Libbpf CO-RE Templates: [libbpf-bootstrap](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/libbpf-bootstrap/examples/c/)
-  - Production Incident Hardening: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/README.md)
-  - Unified Technical Specification: [README.md](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/README.md)
+  - Rocky Linux 9.8 aarch64 Kernel BTF: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
+  - Upstream BPF Selftests: [selftests/bpf](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/upstream-kernel-bpf-docs/selftests/)
+  - Libbpf CO-RE Templates: [libbpf-bootstrap](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/libbpf-bootstrap/examples/c/)
+  - Production Incident Hardening: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+  - Unified Technical Specification: [README.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
 
 Strictly validates TEST-01 through TEST-24 and all 45 Pre-Implementation Design Audit Invariants
 specified against Rocky Linux 9.8 (5.14.0-687.10.1.el9_8.0.1.aarch64) references.
@@ -103,6 +103,17 @@ def _import_tracer_agent():
     return importlib.reload(tracer_agent)
 
 
+def _read_kernel_c_full_source() -> str:
+    """Read tracer_kernel.c and expand #include \"progs/...\" Single-Source-of-Truth modules."""
+    raw = KERNEL_C_PATH.read_text(encoding="utf-8")
+    chunks = [raw]
+    for m in re.finditer(r'^\s*#include\s+"(progs/[^"]+)"', raw, re.MULTILINE):
+        inc_p = ROOT_DIR / m.group(1)
+        if inc_p.exists():
+            chunks.append(inc_p.read_text(encoding="utf-8"))
+    return "\n".join(chunks)
+
+
 # ==============================================================================
 # TEST-01: C <-> Python 64B kray_event_t & 16B kray_runtime_cfg_t ABI Match
 # ==============================================================================
@@ -115,7 +126,7 @@ def test_01_abi_struct_layout_and_offsets(tmp_path: Path):
     assert KERNEL_C_PATH.exists(), "tracer_kernel.c must exist"
     tracer_agent = _import_tracer_agent()
 
-    kernel_src = KERNEL_C_PATH.read_text(encoding="utf-8")
+    kernel_src = _read_kernel_c_full_source()
     ev_match = re.search(
         r"struct\s+__attribute__\(\(packed\)\)\s+kray_event_t\s*\{.*?\};",
         kernel_src,
@@ -218,7 +229,7 @@ def test_02_ebpf_kernel_c_rocky98_symbols_and_core_safety():
     Verifier bounds checks, and the 45 Pre-Implementation Design Audit fixes.
     """
     assert KERNEL_C_PATH.exists(), "tracer_kernel.c must exist"
-    src = KERNEL_C_PATH.read_text(encoding="utf-8")
+    src = _read_kernel_c_full_source()
 
     # 1. Architecture & CO-RE guards
     assert "__TARGET_ARCH_arm64" in src
@@ -1081,11 +1092,20 @@ def test_12_seven_layer_precompute_matrix_and_multiproto_port_discovery(tmp_path
     assert tracer_agent.parse_port_spec("all") == [0]
     assert tracer_agent.parse_port_spec("0") == [0]
 
-    # Verify port discovery across 0..65535 and multi-protocol matrix
-    inventory = tracer_agent.discover_ports_and_protocols()
+    # Verify port discovery across 0..65535 and multi-protocol matrix using real OS sockets
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reg_sock:
+        reg_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            reg_sock.bind(("127.0.0.1", 18080))
+            reg_sock.listen(1)
+        except OSError:
+            pass
+        inventory = tracer_agent.discover_ports_and_protocols()
     assert "port_protocol_inventory" in inventory
     inv = inventory["port_protocol_inventory"]
     assert "port_ranges" in inv
+    for p_entry in inv["active_endpoints"]:
+        assert p_entry.get("source") == "live_os", f"Non-live port source found: {p_entry}"
     for range_key in ["wildcard_0", "well_known_1_1023", "registered_1024_49151", "ephemeral_32768_65535"]:
         assert range_key in inv["port_ranges"]
         assert len(inv["port_ranges"][range_key]) >= 1
@@ -1097,6 +1117,14 @@ def test_12_seven_layer_precompute_matrix_and_multiproto_port_discovery(tmp_path
     # Verify 22-Protocol Data Frame Dissector & Real Packet Wire Transmission Suite
     import kray_proto_dissector
     assert kray_proto_dissector.run_all_15_protocols_test() is True, "22-protocol frame dissector verification failed"
+    for http_raw in (
+        b"GET /compute?input=normal HTTP/1.1\r\nHost: localhost:8080\r\n\r\n",
+        b"HEAD /healthz HTTP/1.1\r\nHost: localhost:8080\r\n\r\n",
+        b"DELETE /api/v1/resource/42 HTTP/1.1\r\nHost: localhost:8080\r\n\r\n",
+        b"OPTIONS /api/v1 HTTP/1.1\r\nHost: localhost:8080\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK",
+    ):
+        assert kray_proto_dissector.detect_protocol(http_raw, port_hint=0) == "http1", f"HTTP payload misclassified: {http_raw}"
 
     import test_live_packets
     assert test_live_packets.run_all_real_packet_tests() is True, "23-real packet wire transmission suite failed"
@@ -1315,6 +1343,14 @@ def _get_kernel_sim_lib():
     lib.sim_claim_handoff_via_futex_exit.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8]
     lib.sim_claim_handoff_via_futex_exit.restype = ctypes.c_int
 
+    lib.sim_xdp_rst_packet.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint16]
+    lib.sim_xdp_rst_packet.restype = ctypes.c_int
+
+    lib.sim_inet_sock_set_state_test.argtypes = [
+        ctypes.c_uint16, ctypes.c_uint16, ctypes.c_int, ctypes.c_int,
+    ]
+    lib.sim_inet_sock_set_state_test.restype = ctypes.c_int
+
     _SIM_LIB_INSTANCE = lib
     return lib
 
@@ -1385,6 +1421,9 @@ def test_adv_01_native_c_kernel_hook_emulation():
     lib.sim_set_context(5000, 5000, 0)
     lib.sim_tcp_recvmsg_call(saddr, daddr, sport, dport, 128, 0)
     assert lib.sim_get_tid_req_id(5000) == orig_req_id
+    # 3b. Second recv() on the same socket before tcp_sendmsg (multi-recv header+body / -EAGAIN) must preserve req_id!
+    lib.sim_tcp_recvmsg_call(saddr, daddr, sport, dport, 64, 0)
+    assert lib.sim_get_tid_req_id(5000) == orig_req_id, "Multi-recv() call wiped active req_id!"
 
     # 4. Verify sk_wait_data() delayed binding on a second connection (sport=52101)
     #    where tcp_recvmsg is entered BEFORE the packet arrives!
@@ -1403,17 +1442,19 @@ def test_adv_01_native_c_kernel_hook_emulation():
     assert lib.sim_get_tid_req_id(5010) == orig_req_id
 
     # 7. Nested uprobe/uretprobe on worker (tid=5010) with [uprobes] trampoline IP corruption (0x7fffffffe000)
+    #    AND tcp_sendmsg called INSIDE outer uprobe (depth 0) before outer uretprobe returns!
     lib.sim_set_context(5000, 5010, 3)
     lib.sim_uprobe_call(0x401140, 0x7FFFFFFFE000, 50000, 1, 0)  # depth 0 entry
     lib.sim_uprobe_call(0x401280, 0x7FFFFFFFE000, 30000, 1, 1)  # depth 1 entry + return
     # Trigger Block I/O completing on IRQ thread (tid=9999) while worker is in depth 0
     lib.sim_block_io_lifecycle(259, 4096, 8, 5000, 80000, 9999)
-    lib.sim_uprobe_call(0x401140, 0x7FFFFFFFE000, 10000, 0, 1)  # depth 0 return
 
-    # 8. Egress pipeline (testing PT_REGS_PARM2 fallback in kprobe__ip_output + kretprobe__tcp_sendmsg cleanup)
+    # 8. Egress pipeline inside depth 0 function, followed by outer uretprobe return + deferred context cleanup
     assert lib.sim_has_active_ctx(5010) == 1
     lib.sim_tcp_egress_pipeline(daddr, saddr, dport, sport, 64, 1)
-    assert lib.sim_has_active_ctx(5010) == 0, "kretprobe__tcp_sendmsg must clean up active_ctx_map[&tid]"
+    assert lib.sim_has_active_ctx(5010) == 1, "kretprobe__tcp_sendmsg must defer active_ctx_map deletion while call_depth > 0"
+    lib.sim_uprobe_call(0x401140, 0x7FFFFFFFE000, 10000, 0, 1)  # depth 0 return triggers deferred cleanup!
+    assert lib.sim_has_active_ctx(5010) == 0, "Outermost trace_uprobe_return must clean up deferred active_ctx_map[&tid]"
 
     # Verify zero_ctx_map and zero_ring_map templates are 100% zero across all CPUs after hook execution
     assert lib.sim_verify_zero_templates_untouched() == 1, "zero_ctx_map or zero_ring_map was mutated in-place!"
@@ -1442,6 +1483,21 @@ def test_adv_01_native_c_kernel_hook_emulation():
     uret_evs = [e for e in req1_evs if e.layer_type == 4 and e.is_return == 1]
     assert len(uret_evs) == 2
     assert {e.ip for e in uret_evs} == {0x401140, 0x401280}
+
+    # 8b. Verify 0-byte SYN followed 50ms later by PSH,ACK data packet does NOT drop XDP/L3 or inflate L4 by SYN RTT
+    syn_sport = 52199
+    lib.sim_set_clock_ns(2_000_000_000)
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, syn_sport, dport, 5, 0, 1, 0, 0, 0, 1, 0, 1, 1)
+    syn_evs = _drain_sim_events(lib, tracer_agent)
+    assert len(syn_evs) == 3
+    syn_req_id = syn_evs[0].req_id
+    # 50ms later (RTT = 50,000,000 ns), PSH+ACK data packet arrives
+    lib.sim_set_clock_ns(2_050_000_000)
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, syn_sport, dport, 5, 128, 0, 1, 1, 0, 1, 0, 1, 1)
+    data_evs = _drain_sim_events(lib, tracer_agent)
+    assert len(data_evs) == 3, f"Expected all 3 L2/L3/L4 events for PSH+ACK after SYN, got {len(data_evs)}"
+    assert data_evs[0].req_id != syn_req_id, "PSH+ACK after 0-byte SYN reused SYN req_id!"
+    assert data_evs[2].duration_ns < 1_000_000, f"L4 duration inflated by SYN RTT: {data_evs[2].duration_ns}"
 
     # 9. Focus Area 3: Verify Unified End-to-End Wire-to-Code C Pipeline -> RequestCorrelator -> Symbolicator
     e2e_res = tracer_agent.run_c_harness_wire_to_code_pipeline(
@@ -1547,7 +1603,7 @@ def test_adv_03_ebpf_verifier_stack_512b_loop_and_null_guards(tmp_path: Path):
     res = subprocess.run(cmd, capture_output=True, text=True)
     assert res.returncode == 0, f"BPF Stack Frame > 320B limit violated:\n{res.stderr}"
 
-    src = (ROOT_DIR / "tracer_kernel.c").read_text(encoding="utf-8")
+    src = _read_kernel_c_full_source()
     # Ensure no stack instances of tid_ctx_t or handoff_ring_t exist
     assert not re.search(r"struct\s+tid_ctx_t\s+\w+\s*=", src), "Stack allocation of struct tid_ctx_t detected!"
     assert not re.search(r"struct\s+handoff_ring_t\s+\w+\s*=", src), "Stack allocation of struct handoff_ring_t detected!"
@@ -1616,6 +1672,16 @@ def test_adv_04_synthetic_raw_packet_vlan_ipv6_arp_and_malformed_fuzzing():
     assert qinq_meta["vlan_id"] == 200, f"Expected inner 802.1Q VLAN ID 200, got {qinq_meta['vlan_id']}"
 
     # 3. Execute C hooks for ARP, ICMP, Unconnected UDP, IPv6, Dual-Stack ::ffff:, AF_UNIX, and kfree_skb
+    # First prove port-filtered mode (target_port=8080, target_pid=0) drops unrelated ARP, ICMP (id!=8080), and background AF_UNIX!
+    lib.sim_arp_rcv_test(0x0101A8C0, 0xFE01A8C0)
+    assert len(_drain_sim_events(lib, tracer_agent)) == 0, "Port-filtered mode must suppress ARP noise"
+    lib.sim_icmp_rcv_test(0x0100007F, 0x0100007F, 8, 0, 0x4321)
+    assert len(_drain_sim_events(lib, tracer_agent)) == 0, "Port-filtered mode must suppress non-matching ICMP echo_id"
+    lib.sim_unix_stream_pipeline(0x1000, 0x2000)
+    assert len(_drain_sim_events(lib, tracer_agent)) == 0, "Port-filtered mode without target_pid must suppress background OS AF_UNIX sockets"
+
+    # Now test wildcard port=0 mode for ARP, ICMP, and AF_UNIX
+    lib.sim_configure_runtime(0, 0, 1, 1)
     lib.sim_arp_rcv_test(0x0101A8C0, 0xFE01A8C0)
     arp_ev = _drain_sim_events(lib, tracer_agent)[0]
     assert arp_ev.src_ip == 0x0101A8C0 and arp_ev.dst_ip == 0xFE01A8C0
@@ -1623,6 +1689,14 @@ def test_adv_04_synthetic_raw_packet_vlan_ipv6_arp_and_malformed_fuzzing():
     lib.sim_icmp_rcv_test(0x0100007F, 0x0100007F, 8, 0, 0x4321)
     icmp_ev = _drain_sim_events(lib, tracer_agent)[0]
     assert icmp_ev.src_port == (8 << 8) and icmp_ev.dst_port == 0x4321
+
+    # AF_UNIX sendmsg -> recvmsg pointer correlation (wildcard port=0)
+    lib.sim_unix_stream_pipeline(0x1000, 0x2000)
+    unix_evs = _drain_sim_events(lib, tracer_agent)
+    assert len(unix_evs) == 1 and unix_evs[0].req_id != 0
+
+    # Restore target_port=8080 for UDP / IPv6 / TCP assertions
+    lib.sim_configure_runtime(0, 8080, 1, 1)
 
     lib.sim_set_context(6000, 6000, 1)
     lib.sim_udp_unconnected_pipeline(0x0200007F, 0x0100007F, 55111, 8080, 48)
@@ -1664,11 +1738,6 @@ def test_adv_04_synthetic_raw_packet_vlan_ipv6_arp_and_malformed_fuzzing():
     assert v6_loop_key.family == 10, f"Expected AF_INET6 (10) for Pure IPv6 with LOOPBACK4_IPV6, got {v6_loop_key.family}"
     assert v6_loop_key.saddr == (0x20010DB8 ^ 1) and v6_loop_key.daddr == (0x20010DB8 ^ 2)
 
-    # AF_UNIX sendmsg -> recvmsg pointer correlation
-    lib.sim_unix_stream_pipeline(0x1000, 0x2000)
-    unix_evs = _drain_sim_events(lib, tracer_agent)
-    assert len(unix_evs) == 1 and unix_evs[0].req_id != 0
-
     # Verify tcp_retransmit_skb (Finding 7) and kfree_skb Stages 1, 2, and 3
     lib.sim_tcp_v4_ingress_pipeline(0x0100007F, 0x0100007F, 58000, 8080, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
     _drain_sim_events(lib, tracer_agent)
@@ -1687,6 +1756,31 @@ def test_adv_04_synthetic_raw_packet_vlan_ipv6_arp_and_malformed_fuzzing():
     assert len(drop_evs) == 3
     assert all((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in drop_evs)
     assert [tracer_agent.decode_event_metadata(e)["skb_drop_reason"] for e in drop_evs] == [4, 5, 7]
+
+    # Verify 0-byte TCP RST eviction in xdp_ingress_filter (FLAG_TCP_RST = 0x02) & inet_sock_set_state TCP_CLOSE cleanup
+    lib.sim_tcp_v4_ingress_pipeline(0x0100007F, 0x0100007F, 58100, 8080, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
+    _drain_sim_events(lib, tracer_agent)
+    lib.sim_xdp_rst_packet(0x0100007F, 0x0100007F, 58100, 8080)
+    rst_evs = _drain_sim_events(lib, tracer_agent)
+    assert len(rst_evs) == 1 and (rst_evs[0].flags & tracer_agent.FLAG_TCP_RST) != 0
+    rst_meta = tracer_agent.decode_event_metadata(rst_evs[0])
+    assert rst_meta["pkt_len"] == 54
+
+    # Verify standalone TCP state transitions (e.g. ESTABLISHED -> FIN_WAIT1) work without prior map state
+    lib.sim_inet_sock_set_state_test(54321, 8080, 1, 4)
+    fw_evs = _drain_sim_events(lib, tracer_agent)
+    assert len(fw_evs) == 1 and (fw_evs[0].flags & tracer_agent.FLAG_TCP_FIN) != 0
+    fw_meta = tracer_agent.decode_event_metadata(fw_evs[0])
+    assert fw_meta["old_tcp_state"] == 1 and fw_meta["new_tcp_state"] == 4 and fw_meta["pkt_len"] == 0
+
+    lib.sim_tcp_v4_ingress_pipeline(0x0100007F, 0x0100007F, 58101, 8080, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
+    _drain_sim_events(lib, tracer_agent)
+    lib.sim_inet_sock_set_state_test(58101, 8080, 1, 7)  # TCP_ESTABLISHED -> TCP_CLOSE
+    close_evs = _drain_sim_events(lib, tracer_agent)
+    assert len(close_evs) == 1 and (close_evs[0].flags & tracer_agent.FLAG_TCP_FIN) != 0
+    close_meta = tracer_agent.decode_event_metadata(close_evs[0])
+    assert close_meta["ttl"] == 64 and close_meta["ihl_bytes"] == 20 and close_meta["pkt_len"] == 0
+    assert close_meta["old_tcp_state"] == 1 and close_meta["new_tcp_state"] == 7
 
 
 # ==============================================================================
@@ -1768,13 +1862,14 @@ def test_adv_05_state_machine_chaos_and_property_based_fuzzing():
 
 
 # ==============================================================================
-# ADV-TEST-06: 8-Slot Handoff Ring Contention & Wraparound Simulation
+# ADV-TEST-06: 64-Slot Handoff Ring Contention & Multi-Batch FIFO Simulation
 # ==============================================================================
 def test_adv_06_eight_slot_handoff_ring_contention_and_wraparound():
     """
-    ADV-TEST-06: Exercise the 8-slot per-TGID handoff_ring_t in tracer_kernel.c
-    across 24 consecutive requests (3 full ring wraparounds of write_idx & 7 and
-    read_idx & 7) and verify strict FIFO worker assignment and self-claim protection.
+    ADV-TEST-06: Exercise the 64-slot (HANDOFF_RING_SIZE=64) per-TGID
+    handoff_ring_t in progs/kray_common.h (via tracer_kernel.c) across
+    3x8=24 consecutive burst handoff requests and verify strict FIFO worker
+    assignment and self-claim protection.
     """
     tracer_agent = _import_tracer_agent()
     lib = _get_kernel_sim_lib()
@@ -1785,7 +1880,7 @@ def test_adv_06_eight_slot_handoff_ring_contention_and_wraparound():
     waker_tid = 7000
     claimed_req_ids = []
 
-    # Run 3 batches of 8 concurrent handoffs (24 total -> wraps 8-slot ring 3 times)
+    # Run 3 batches of 8 concurrent handoffs (3x8=24 total on the 64-slot ring)
     for batch in range(3):
         batch_expected = []
         for slot in range(8):
@@ -1809,7 +1904,7 @@ def test_adv_06_eight_slot_handoff_ring_contention_and_wraparound():
             claimed_req_ids.append(got_req)
 
         assert claimed_req_ids[-8:] == batch_expected, (
-            f"Batch {batch} 8-slot ring FIFO mismatch: {claimed_req_ids[-8:]} != {batch_expected}"
+            f"Batch {batch} 64-slot ring FIFO mismatch: {claimed_req_ids[-8:]} != {batch_expected}"
         )
 
     assert len(claimed_req_ids) == 24
@@ -2253,7 +2348,7 @@ def test_adv_12_target_kernel_live_verifier_and_loopback_readiness(tmp_path: Pat
         btf_inc = REF_BASE_DIR / "rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1" / "btf-and-headers"
         subprocess.run(
             [
-                "clang", "-target", "bpf", "-D__TARGET_ARCH_arm64", "-DKRAY_BPF_CORE",
+                "clang", "-target", "bpf", "-mcpu=v3", "-D__TARGET_ARCH_arm64", "-DKRAY_BPF_CORE",
                 "-O2", "-g", f"-I{ROOT_DIR}", f"-I{btf_inc}",
                 "-c", str(ROOT_DIR / "tracer_kernel.c"), "-o", str(bpf_obj),
             ],

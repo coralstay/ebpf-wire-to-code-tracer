@@ -220,8 +220,16 @@ struct pt_regs {
 #define PT_REGS_PARM1(ctx) ((ctx)->regs[0])
 #define PT_REGS_PARM2(ctx) ((ctx)->regs[1])
 #define PT_REGS_PARM3(ctx) ((ctx)->regs[2])
+#define PT_REGS_PARM4(ctx) ((ctx)->regs[3])
+#define PT_REGS_PARM5(ctx) ((ctx)->regs[4])
 #define PT_REGS_RC(ctx)    ((ctx)->regs[0])
 #define PT_REGS_IP(ctx)    ((ctx)->pc)
+#define PT_REGS_SP(ctx)    ((ctx)->sp)
+
+static inline u64 bpf_get_attach_cookie(void *ctx) {
+    (void)ctx;
+    return 0ULL;
+}
 
 /* ============================================================================
  * Tracepoint Argument Structs
@@ -242,6 +250,19 @@ typedef struct {
     u8  daddr_v6[16];
 } tp_args_tcp_tcp_retransmit_skb_t;
 typedef struct {
+    const void *skaddr;
+    int oldstate;
+    int newstate;
+    u16 sport;
+    u16 dport;
+    u16 family;
+    u16 protocol;
+    u8  saddr[4];
+    u8  daddr[4];
+    u8  saddr_v6[16];
+    u8  daddr_v6[16];
+} tp_args_sock_inet_sock_set_state_t;
+typedef struct {
     void *skbaddr;
     void *location;
     void *rx_sk;
@@ -259,8 +280,8 @@ typedef struct { union { int nr; long id; }; long ret; } tp_args_syscalls_sys_ex
 typedef struct { union { int nr; long id; }; unsigned long op; unsigned long args[6]; } tp_args_syscalls_sys_enter_epoll_wait_t;
 typedef struct { union { int nr; long id; }; long ret; } tp_args_syscalls_sys_exit_epoll_wait_t;
 typedef struct { int parent_pid; int child_pid; } tp_args_sched_sched_process_fork_t;
-typedef struct { int pid; int prio; int target_cpu; } tp_args_sched_sched_waking_t;
-typedef struct { int pid; int prio; int target_cpu; } tp_args_sched_sched_wakeup_t;
+typedef struct { char comm[16]; int pid; int prio; int target_cpu; } tp_args_sched_sched_waking_t;
+typedef struct { char comm[16]; int pid; int prio; int target_cpu; } tp_args_sched_sched_wakeup_t;
 typedef struct { int prev_pid; int next_pid; long prev_state; } tp_args_sched_sched_switch_t;
 typedef struct { u32 dev; u64 sector; u32 nr_sector; u32 bytes; } tp_args_block_block_rq_insert_t;
 typedef struct { u32 dev; u64 sector; u32 nr_sector; u32 bytes; } tp_args_block_block_rq_issue_t;
@@ -292,6 +313,15 @@ static inline u64 bpf_get_current_pid_tgid(void) {
 
 static inline u32 bpf_get_smp_processor_id(void) {
     return g_sim_cpu_id % KRAY_SIM_MAX_CPUS;
+}
+
+static inline int bpf_get_current_comm(void *buf, u32 size) {
+    if (!buf || size == 0)
+        return -1;
+    memset(buf, 0, size);
+    if (size >= 5)
+        memcpy(buf, "mock", 5);
+    return 0;
 }
 
 static inline int bpf_probe_read_kernel(void *dst, u32 size, const void *unsafe_ptr) {

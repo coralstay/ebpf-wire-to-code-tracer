@@ -7,7 +7,7 @@ Authoritative References:
   - Michael Kerrisk, "The Linux Programming Interface", Chapter 56, 63, Appendix B
   - POSIX IEEE Std 1003.1-2017 Utility Guidelines 1..13
   - BSD <sysexits.h> Process Status Standards (EX_OK, EX_USAGE, EX_NOPERM)
-  - Specification Document: [cli-argument-standards-and-conventions.md](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/README.md)
+  - Specification Document: [cli-argument-standards-and-conventions.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
 Target Architecture: Rocky Linux 9.8 aarch64 (5.14.0-687.10.1.el9_8.0.1.aarch64)
 ================================================================================
 """
@@ -29,11 +29,42 @@ SSH_TARGET = os.getenv("KRAY_HOST", "ebpf-vm")
 REMOTE_DIR = os.getenv("KRAY_DIR", "ebpf-wire-to-code-tracer")
 
 
+DAEMON_TIMEOUT_S = 20.0
+
+
+def _drop_to_invoking_user(bin_path: str) -> None:
+    """When run as root/sudo, drop to SUDO_UID/SUDO_GID or binary owner (non-root) so preflight EX_NOPERM is tested."""
+    uid = int(os.environ.get("SUDO_UID") or 0)
+    gid = int(os.environ.get("SUDO_GID") or 0)
+    if uid <= 0:
+        st = os.stat(bin_path)
+        uid = st.st_uid if st.st_uid > 0 else 65534
+        gid = st.st_gid if st.st_gid > 0 else 65534
+    os.setgroups([])
+    os.setgid(gid)
+    os.setuid(uid)
+
+
 def run_daemon_remote(args_str: str) -> subprocess.CompletedProcess:
-    """Execute tracer_daemon on remote target VM without a shell and capture stdout/stderr."""
-    remote_bin = f"{REMOTE_DIR}/tracer_daemon"
-    cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", SSH_TARGET, remote_bin, *shlex.split(args_str)]
-    res = subprocess.run(cmd, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    """Execute tracer_daemon locally on Linux or on remote target VM without a shell and capture stdout/stderr."""
+    local_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tracer_daemon")
+    preexec = None
+    if sys.platform.startswith("linux") and os.path.exists(local_bin):
+        cmd = [local_bin, *shlex.split(args_str)]
+        if os.geteuid() == 0:
+            preexec = lambda: _drop_to_invoking_user(local_bin)
+    else:
+        remote_bin = f"{REMOTE_DIR}/tracer_daemon"
+        cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", SSH_TARGET, remote_bin, *shlex.split(args_str)]
+    res = subprocess.run(
+        cmd,
+        shell=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        preexec_fn=preexec,
+        timeout=DAEMON_TIMEOUT_S,
+    )
     # Filter any SSH transport warnings if present
     clean_stderr = "\n".join(
         line for line in res.stderr.splitlines()

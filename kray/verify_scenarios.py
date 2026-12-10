@@ -1,32 +1,116 @@
 """
-kray/verify_scenarios.py — The 5 Real-World Architectural Verification Scenarios.
-Demonstrates why kernel eBPF wire-to-code tracing exists despite Java/Go/Node.js I/O APIs.
+kray/verify_scenarios.py — 100 Real-World Production Single-VM Hands-On Lab Scenarios.
+Unifies:
+  - 1..5     : 5 Core Architectural Verification Scenarios (Beyond Java/Go/Rust I/O APIs)
+  - 6..11    : 6 Extended Single-VM Utilization Labs (.dynsym, FinOps, Security, DB, CI/CD, AIOps)
+  - 12..31   : Top 20 Real-World Production Outage Incidents (inc1..inc20 / p1..p20)
+  - 32..100  : 69 Deep-Dive Production Labs across L2-L7 Kernel, Wire Protocols, FinOps, Security & Chaos
 """
 
+from __future__ import annotations
+
+import subprocess
 import sys
-from kray import RED, GREEN, BOLD, NC, EX_OK, EX_CLI_INVALID_CMD
+from typing import Any, Dict, Optional
+from kray import LOCAL_DIR, REMOTE_DIR, TARGET_HOST, RED, GREEN, YELLOW, CYAN, BOLD, NC, EX_OK, EX_CLI_INVALID_CMD
+from kray.catalog_100 import SCENARIOS_100
 from kray.help_docs import print_banner, help_verify
+from kray.host_ops import _sync_workspace, _run_remote, cmd_selftest, cmd_proto, cmd_status, cmd_claims
+
+
+def _lookup_scenario(token: str) -> Optional[Dict[str, Any]]:
+    t = token.lower()
+    for item in SCENARIOS_100:
+        if t == str(item["id"]) or t in [a.lower() for a in item.get("aliases", [])]:
+            return item
+    return None
+
+
+def _print_scenario_detail(item: dict) -> None:
+    sid = item["id"]
+    layer = item["layer"]
+    title = item["title"]
+    inc_no = item.get("inc")
+
+    if 1 <= sid <= 5:
+        print(f"{BOLD}[VERIFICATION SCENARIO {sid}] [{layer}] {title}{NC}")
+    elif inc_no is not None:
+        print(f"{BOLD}[REAL-WORLD PRODUCTION INCIDENT #{inc_no:02d}] (Lab #{sid:03d}) [{layer}] {title}{NC}")
+    else:
+        print(f"{BOLD}[HANDS-ON LAB #{sid:03d}/100] [{layer}] {title}{NC}")
+
+    print(f"  * Domain       : {item['domain']}")
+    print(f"  * Prod Symptom : {item['symptom']}")
+    print(f"  * Kernel/Probe : {item['probe']}")
+    print(f"  * Step 1 (Info): ./krayctl verify {sid}")
+    print(f"  * Step 2 (Live): ./krayctl verify {sid} --live")
+    print(f"  * Step 3 (Raw) : {item['manual_cmd']}")
+
+
+def _execute_single_scenario(item: dict, run_live: bool, trace_callback) -> int:
+    _print_scenario_detail(item)
+    if not run_live:
+        return EX_OK
+
+    kind = item["kind"]
+    if kind == "trace":
+        return trace_callback(list(item["args"]))
+    if kind == "proto_trace":
+        subprocess.run([sys.executable, str(LOCAL_DIR / "kray_proto_dissector.py"), "inspect", item["proto"]], check=False)
+        return trace_callback(list(item["args"]))
+    if kind == "proto":
+        return cmd_proto(list(item["proto_args"]))
+    if kind == "selftest":
+        return cmd_selftest([item["selftest_arg"]])
+    if kind == "agent":
+        agent_args = list(item["agent_args"])
+        if run_live and "--mode" in agent_args:
+            m_idx = agent_args.index("--mode")
+            if m_idx + 1 < len(agent_args):
+                agent_args[m_idx + 1] = "live"
+        res = subprocess.run([sys.executable, str(LOCAL_DIR / "tracer_agent.py"), *agent_args], check=False)
+        return res.returncode
+    if kind == "remote_action":
+        act = item["remote_action"]
+        if act == "status":
+            return cmd_status([])
+        if act == "claims":
+            return cmd_claims([])
+        _sync_workspace(quiet_stdout=True)
+        return _run_remote(act)
+    return EX_OK
+
+
+def _run_batch(start_id: int, end_id: int, run_live: bool, label: str) -> int:
+    selected = [s for s in SCENARIOS_100 if start_id <= s["id"] <= end_id]
+    for item in selected:
+        _print_scenario_detail(item)
+    if run_live:
+        print(f"\n{CYAN}[*] Executing live batch ({start_id}..{end_id}) directly on Target VM ({TARGET_HOST})...{NC}")
+        rc_sync = _sync_workspace(quiet_stdout=True)
+        if rc_sync != 0:
+            return rc_sync
+        rc = _run_remote("verify-batch", [str(start_id), str(end_id)])
+        if rc != 0:
+            return rc
+        print(f"\n{GREEN}{BOLD}[+] VERIFIED ALL {len(selected)}/{len(selected)} {label} PASSED.{NC}")
+    else:
+        print(f"\n{YELLOW}[*] CATALOG SPECIFICATION ONLY (NOT EXECUTED): Listed {len(selected)}/{len(selected)} {label} (pass '--live' to execute on {TARGET_HOST} kernel).{NC}")
+    return EX_OK
 
 
 def run_verify(args: list[str], trace_callback) -> int:
     scenario = "list"
     run_live = False
 
-    valid_scenarios = {
-        "list", "all",
-        "1", "ingress", "dwell",
-        "2", "handoff", "sched",
-        "3", "offcpu", "alu",
-        "4", "mm", "copy",
-        "5", "drops", "egress",
-    }
+    batch_modes = {"list", "all", "all-11", "all-20", "all-100", "incidents", "catalog"}
 
     for arg in args:
         if arg in ("-h", "--help", "help"):
             return help_verify()
         if arg in ("-l", "--live"):
             run_live = True
-        elif arg in valid_scenarios:
+        elif arg in batch_modes or _lookup_scenario(arg) is not None:
             scenario = arg
         else:
             sys.stderr.write(f"{RED}Error: Unknown verification scenario '{arg}'{NC}\n")
@@ -34,85 +118,71 @@ def run_verify(args: list[str], trace_callback) -> int:
             return EX_CLI_INVALID_CMD
 
     print_banner()
-    if scenario in ("list", "all"):
-        print(f"{BOLD}WHY THIS PROJECT EXISTS (BEYOND JAVA NIO/NETTY, GO NETPOLL, RUST TOKIO):{NC}")
-        print("  High-level language I/O APIs only start their clock AFTER epoll_wait() wakes up")
-        print("  and read()/recvmsg() is invoked, and stop their clock as soon as write()/sendmsg()")
-        print("  copies bytes into the kernel socket buffer. They are structurally blind to:")
-        print("    [Blind Spot 1] Ingress Socket Queue Dwell (sk_rcvbuf stall during GC / loop saturation)")
-        print("    [Blind Spot 2] Inter-Thread Futex Lock Contention & OS CPU Runqueue Delay (runqlat)")
-        print("    [Blind Spot 3] Off-CPU Preemption, Page Faults & Disk I/O inside User Functions")
-        print("    [Blind Spot 4] Egress Socket Queueing, Qdisc Delay, kfree_skb Drops & TCP Retransmits")
-        print("")
-        print(f"{BOLD}5 REAL-WORLD ARCHITECTURAL VERIFICATION SCENARIOS:{NC}")
-        print(f"  {GREEN}[Scenario 1] Ingress Socket Buffer Dwell Time (sk_rcvbuf vs App GC/EventLoop){NC}")
-        print("    - Inspects: kprobe:tcp_v4_rcv -> kprobe:tcp_recvmsg (dwell_ns = t_recvmsg - t_tcp_rcv)")
-        print("    - Command : krayctl verify 1 [--live]   (krayctl trace -L 5 -d 3)")
-        print("")
-        print(f"  {GREEN}[Scenario 2] Reactor/Epoll to Worker Thread Pool Handoff Tax (Futex & Runqueue){NC}")
-        print("    - Inspects: sys_enter_futex -> 8-Slot Handoff Ring -> sched_wakeup -> sched_switch")
-        print("    - Command : krayctl verify 2 [--live]   (krayctl trace -L 6 -d 3)")
-        print("")
-        print(f"  {GREEN}[Scenario 3] Pure On-CPU ALU Execution vs Off-CPU Scheduler Preemption{NC}")
-        print("    - Inspects: ELF .symtab/.dynsym auto-resolution (-s) + 16-Slot Shadow Stack & Off-CPU subtraction")
-        print("    - Command : krayctl verify 3 [--live]   (krayctl trace -L 7 -b ./mock_server -s execute_storage_query -d 3)")
-        print("")
-        print(f"  {GREEN}[Scenario 4] Kernel-to-User Buffer Copy, Page Faults & Block I/O Correlation{NC}")
-        print("    - Inspects: skb_copy_datagram_iter + handle_mm_fault + tail-latency filter (-m)")
-        print("    - Command : krayctl verify 4 [--live]   (krayctl trace -L 5 -m 1 -d 3)")
-        print("")
-        print(f"  {GREEN}[Scenario 5] Egress Blindness, Per-Request kfree_skb Drop Reason & Retransmits{NC}")
-        print("    - Inspects: tcp_sendmsg -> __tcp_transmit_skb -> kfree_skb (reason) + event cap (-c)")
-        print("    - Command : krayctl verify 5 [--live]   (krayctl trace -L 4 -c 10 -d 3)")
+
+    if scenario == "all-11":
+        return _run_batch(1, 11, run_live, "CORE UTILIZATION & ARCHITECTURAL SCENARIOS")
+
+    if scenario == "all-20":
+        return _run_batch(12, 31, run_live, "REAL-WORLD PRODUCTION INCIDENT SCENARIOS")
+
+    if scenario in ("all-100", "catalog"):
+        return _run_batch(1, 100, run_live, "REAL-WORLD SINGLE-VM PRODUCTION LAB SCENARIOS (1..100)")
+
+    if scenario == "incidents":
+        print(f"{BOLD}TOP 20 REAL-WORLD PRODUCTION INCIDENTS (SINGLE-VM REPRODUCIBLE LABS):{NC}")
+        for item in SCENARIOS_100:
+            if "inc" in item:
+                inc_no = item["inc"]
+                sid = item["id"]
+                print(f"  {YELLOW}[inc{inc_no:02d} / Lab #{sid:02d}]{NC} [{item['layer']:10s}] {BOLD}{item['title']}{NC}")
+                print(f"    - Symptom : {item['symptom']}")
+                print(f"    - Command : ./krayctl verify inc{inc_no} --live   (or ./krayctl verify {sid} --live)")
+        if run_live:
+            return _run_batch(12, 31, True, "REAL-WORLD PRODUCTION INCIDENT SCENARIOS")
         return EX_OK
 
-    if scenario in ("1", "ingress", "dwell"):
-        print(f"{BOLD}[VERIFICATION SCENARIO 1] Socket Receive Buffer (sk_rcvbuf) Dwell vs App Delay{NC}")
-        print("  * Problem   : Client reports 100ms tail latency, but Java/Go server logs 2ms processing time.")
-        print("  * Language  : Selector.select() / epoll_wait() only timestamps when userspace reads the socket.")
-        print("  * Kernel eBPF: Measures exact dwell_ns = kprobe:tcp_recvmsg(now) - kprobe:tcp_v4_rcv(tcp_rcv_ts)")
-        print("                inside progs/tracer_l5_syscall.bpf.c via ingress_flow_map[4-tuple].")
-        print("  * Run Live  : krayctl trace -L 5 -d 3")
-        return trace_callback(["-L", "5", "-d", "3"]) if run_live else EX_OK
+    matched = _lookup_scenario(scenario)
+    if matched is not None:
+        return _execute_single_scenario(matched, run_live, trace_callback)
 
-    if scenario in ("2", "handoff", "sched"):
-        print(f"{BOLD}[VERIFICATION SCENARIO 2] Reactor/Epoll -> Worker Pool Futex & Runqueue Handoff Tax{NC}")
-        print("  * Problem   : Passing a request from Netty EventLoop to ExecutorService worker pool adds hidden latency.")
-        print("  * Language  : CompletableFuture / channel handoff looks instantaneous in application code.")
-        print("  * Kernel eBPF: Correlates epoll listener TID -> worker TID via 8-slot lock-free pending_handoff_map,")
-        print("                measuring futex lock wait + OS runqueue latency (runqlat = t_switch - t_wakeup)")
-        print("                and cross-core CPU migration (prev_cpu_id -> target_cpu_id) in progs/tracer_l6_sched.bpf.c.")
-        print("  * Run Live  : krayctl trace -L 6 -d 3")
-        return trace_callback(["-L", "6", "-d", "3"]) if run_live else EX_OK
+    # Default: 'list' or 'all'
+    print(f"{BOLD}WHY THIS PROJECT EXISTS (BEYOND JAVA NIO/NETTY, GO NETPOLL, RUST TOKIO):{NC}")
+    print("  High-level language I/O APIs only start their clock AFTER epoll_wait() wakes up")
+    print("  and read()/recvmsg() is invoked, and stop their clock as soon as write()/sendmsg()")
+    print("  copies bytes into the kernel socket buffer. They are structurally blind to:")
+    print("    [Blind Spot 1] Ingress Socket Queue Dwell (sk_rcvbuf stall during GC / loop saturation)")
+    print("    [Blind Spot 2] Inter-Thread Futex Lock Contention & OS CPU Runqueue Delay (runqlat)")
+    print("    [Blind Spot 3] Off-CPU Preemption, Page Faults & Disk I/O inside User Functions")
+    print("    [Blind Spot 4] Egress Socket Queueing, Qdisc Delay, kfree_skb Drops & TCP Retransmits")
+    print("")
+    print(f"{BOLD}5 REAL-WORLD ARCHITECTURAL VERIFICATION SCENARIOS:{NC}")
+    for item in SCENARIOS_100[:5]:
+        sid = item["id"]
+        print(f"  {GREEN}[Scenario {sid}] {item['title']}{NC}")
+        print(f"    - Inspects: {item['probe']}")
+        print(f"    - Command : ./krayctl verify {sid} [--live]   ({item['manual_cmd']})")
+    print("")
+    print(f"{BOLD}6 EXTENDED SINGLE-VM HANDS-ON APPLICATION LABS (6..11):{NC}")
+    for item in SCENARIOS_100[5:11]:
+        sid = item["id"]
+        print(f"  {CYAN}[Lab {sid:02d}] {item['title']}{NC}  ->  ./krayctl verify {sid} [--live]")
+    print("")
+    print(f"{BOLD}TOP 20 REAL-WORLD PRODUCTION INCIDENT SCENARIOS (12..31 / inc1..inc20):{NC}")
+    for item in SCENARIOS_100[11:31]:
+        inc_no = item["inc"]
+        sid = item["id"]
+        print(f"  {YELLOW}[inc{inc_no:02d} / #{sid:02d}]{NC} [{item['layer']:10s}] {item['title']}  ->  ./krayctl verify inc{inc_no} [--live]")
+    print("")
+    print(f"{BOLD}69 DEEP-DIVE PRODUCTION LAB SCENARIOS (32..100 ACROSS DOMAINS 4..10):{NC}")
+    for item in SCENARIOS_100[31:]:
+        sid = item["id"]
+        print(f"  {CYAN}[Lab #{sid:03d}]{NC} [{item['layer']:12s}] {item['title']}  ->  ./krayctl verify {sid} [--live]")
+    print("")
+    print(f"{BOLD}BATCH EXECUTION COMMANDS:{NC}")
+    print("  ./krayctl verify all-11 --live    (Run all 11 core utilization labs live on Target VM)")
+    print("  ./krayctl verify all-20 --live    (Run Top 20 production incident labs live on Target VM)")
+    print("  ./krayctl verify all-100 --live   (Run all 100 real-world production labs live on Target VM)")
 
-    if scenario in ("3", "offcpu", "alu"):
-        print(f"{BOLD}[VERIFICATION SCENARIO 3] Pure On-CPU ALU Compute vs Off-CPU Preemption Separation{NC}")
-        print("  * Problem   : A business method takes 30ms wall-clock time; developers blame slow algorithm.")
-        print("  * Language  : Wall-clock timers conflate CPU execution with OS thread preemption and lock sleeps.")
-        print("  * Kernel eBPF: Auto-resolves ELF symbol (-s execute_storage_query) from .symtab/.dynsym and tracks")
-        print("                16-depth ALU Shadow Stack in progs/tracer_l7_uprobe.bpf.c alongside sched_switch")
-        print("                off-CPU accumulation (acc_off_cpu_ns), separating pure CPU ALU time from preemption.")
-        print("  * Run Live  : krayctl trace -L 7 -b ./mock_server -s execute_storage_query -d 3")
-        return trace_callback(["-L", "7", "-b", "./mock_server", "-s", "execute_storage_query", "-d", "3"]) if run_live else EX_OK
-
-    if scenario in ("4", "mm", "copy"):
-        print(f"{BOLD}[VERIFICATION SCENARIO 4] Kernel-to-User Memory Copy, Page Faults & Block I/O Attribution{NC}")
-        print("  * Problem   : Large payload read() stalls sporadically without obvious GC or CPU spikes.")
-        print("  * Language  : InputStream.read() / ByteBuf allocation hides kernel virtual memory faults.")
-        print("  * Kernel eBPF: Hooks skb_copy_datagram_iovec / skb_copy_datagram_iter, kprobe:handle_mm_fault,")
-        print("                and block_rq_issue -> block_rq_complete in progs/tracer_l5_syscall.bpf.c, encoding")
-        print("                ((page_faults << 32) | copied_bytes) directly into the request's L5:SYSCALL_MEM event.")
-        print("  * Run Live  : krayctl trace -L 5 -m 1 -d 3")
-        return trace_callback(["-L", "5", "-m", "1", "-d", "3"]) if run_live else EX_OK
-
-    if scenario in ("5", "drops", "egress"):
-        print(f"{BOLD}[VERIFICATION SCENARIO 5] Egress Blindness, Per-Request kfree_skb Drop Reason & Retransmits{NC}")
-        print("  * Problem   : writeAndFlush() / send() returns in 0.1ms, yet client experiences timeouts.")
-        print("  * Language  : Socket write APIs return as soon as data is queued in kernel sk_sndbuf.")
-        print("  * Kernel eBPF: Tracks tcp_sendmsg -> __tcp_transmit_skb -> ip_output -> net_dev_xmit, and hooks")
-        print("                tracepoint:skb:kfree_skb (reason > 2) & tracepoint:tcp:tcp_retransmit_skb in")
-        print("                progs/tracer_l4_tcp.bpf.c to attribute exact kernel drop reasons to req_id & TID.")
-        print("  * Run Live  : krayctl trace -L 4 -c 10 -d 3")
-        return trace_callback(["-L", "4", "-c", "10", "-d", "3"]) if run_live else EX_OK
-
+    if scenario == "all" and run_live:
+        return _run_batch(1, 100, True, "REAL-WORLD SINGLE-VM PRODUCTION LAB SCENARIOS (1..100)")
     return EX_OK

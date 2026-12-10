@@ -14,6 +14,7 @@
 #define tp_args_net_net_dev_queue_t            struct trace_event_raw_net_dev_template
 #define tp_args_net_net_dev_xmit_t             struct trace_event_raw_net_dev_xmit
 #define tp_args_tcp_tcp_retransmit_skb_t       struct trace_event_raw_tcp_event_sk_skb
+#define tp_args_sock_inet_sock_set_state_t     struct trace_event_raw_inet_sock_set_state
 #define tp_args_skb_kfree_skb_t                struct trace_event_raw_kfree_skb
 #define tp_args_skb_skb_copy_datagram_iovec_t  struct trace_event_raw_skb_copy_datagram_iovec
 #define tp_args_syscalls_sys_enter_read_t      struct syscall_trace_enter
@@ -43,7 +44,7 @@
         __uint(max_entries, max_ent); \
         __type(key, key_t); \
         __type(value, val_t); \
-    } __bpf_map_##name SEC(".maps"); \
+    } __bpf_map_##name SEC(".maps") __attribute__((weak)); \
     static __always_inline val_t *__kray_lookup_##name(const key_t *k) { \
         return (val_t *)bpf_map_lookup_elem(&__bpf_map_##name, k); \
     } \
@@ -77,7 +78,7 @@
     struct { \
         __uint(type, BPF_MAP_TYPE_RINGBUF); \
         __uint(max_entries, (pages) * 4096); \
-    } __bpf_rb_##name SEC(".maps"); \
+    } __bpf_rb_##name SEC(".maps") __attribute__((weak)); \
     static __always_inline void *__kray_rb_reserve_##name(u64 size) { \
         return bpf_ringbuf_reserve(&__bpf_rb_##name, size, 0); \
     } \
@@ -93,7 +94,7 @@
         .ringbuf_submit  = __kray_rb_submit_##name, \
     }
 
-char LICENSE[] SEC("license") = "GPL";
+char LICENSE[] SEC("license") __attribute__((weak)) = "GPL";
 
 /* Forward declarations with libbpf SEC() annotations for all 22 kprobe/kretprobe/uprobe/xdp hooks */
 SEC("xdp") int xdp_ingress_filter(struct xdp_md *ctx);
@@ -104,6 +105,7 @@ SEC("kretprobe/tcp_recvmsg") int kretprobe__tcp_recvmsg(struct pt_regs *ctx);
 SEC("kretprobe/skb_copy_datagram_iter") int kretprobe__skb_copy_datagram_iter(struct pt_regs *ctx);
 SEC("kprobe/handle_mm_fault") int kprobe__handle_mm_fault(struct pt_regs *ctx);
 SEC("uprobe") int trace_uprobe_entry(struct pt_regs *ctx);
+SEC("uprobe") int trace_uprobe_ret_insn(struct pt_regs *ctx);
 SEC("uretprobe") int trace_uprobe_return(struct pt_regs *ctx);
 SEC("kprobe/tcp_sendmsg") int kprobe__tcp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg, size_t size);
 SEC("kretprobe/tcp_sendmsg") int kretprobe__tcp_sendmsg(struct pt_regs *ctx);
@@ -116,9 +118,15 @@ SEC("kprobe/udp_rcv") int kprobe__udp_rcv(struct pt_regs *ctx, struct sk_buff *s
 SEC("kprobe/udp_recvmsg") int kprobe__udp_recvmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg, size_t len);
 SEC("kretprobe/udp_recvmsg") int kretprobe__udp_recvmsg(struct pt_regs *ctx);
 SEC("kprobe/udp_sendmsg") int kprobe__udp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg, size_t len);
+SEC("kretprobe/udp_sendmsg") int kretprobe__udp_sendmsg(struct pt_regs *ctx);
+SEC("kprobe/udpv6_rcv") int kprobe__udpv6_rcv(struct pt_regs *ctx, struct sk_buff *skb);
+SEC("kprobe/udpv6_recvmsg") int kprobe__udpv6_recvmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg, size_t len);
+SEC("kretprobe/udpv6_recvmsg") int kretprobe__udpv6_recvmsg(struct pt_regs *ctx);
+SEC("kprobe/udpv6_sendmsg") int kprobe__udpv6_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg, size_t len);
+SEC("kretprobe/udpv6_sendmsg") int kretprobe__udpv6_sendmsg(struct pt_regs *ctx);
 SEC("kprobe/icmp_rcv") int kprobe__icmp_rcv(struct pt_regs *ctx, struct sk_buff *skb);
 SEC("kprobe/arp_rcv") int kprobe__arp_rcv(struct pt_regs *ctx, struct sk_buff *skb);
 SEC("kprobe/unix_stream_recvmsg") int kprobe__unix_stream_recvmsg(struct pt_regs *ctx, struct socket *sock);
-SEC("kprobe/unix_stream_sendmsg") int kprobe__unix_stream_sendmsg(struct pt_regs *ctx, struct socket *sock);
+SEC("kprobe/unix_stream_sendmsg") int kprobe__unix_stream_sendmsg(struct pt_regs *ctx, struct socket *sock, struct msghdr *msg, size_t len);
 
 #endif /* KRAY_BPF_CORE_COMPAT_H */

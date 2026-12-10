@@ -34,9 +34,6 @@
 #ifndef XDP_FLAGS_SKB_MODE
 #define XDP_FLAGS_SKB_MODE (1U << 1)
 #endif
-#ifndef FLAG_TCP_RST
-#define FLAG_TCP_RST 0x04
-#endif
 
 #define KRAY_USER_DAEMON
 #include "../progs/kray_common.h"
@@ -53,6 +50,9 @@ static uint32_t s_uprobe_rate_calls = 0;
 static time_t s_uprobe_rate_alert_ts = 0;
 static uint64_t s_skb_drop_events = 0;
 static uint64_t s_tcp_retrans_events = 0;
+static int s_ipv6_addr_map_fd = -1;
+static int s_req_meta_map_fd  = -1;
+static int s_flow_meta_map_fd = -1;
 
 struct layer_stats_t {
     uint64_t count;
@@ -70,6 +70,8 @@ struct daemon_cfg {
     const char *binary_path;
     const char *symbol_name;
     uint64_t uprobe_offset;
+    uint64_t uprobe_offsets[64];
+    size_t uprobe_offset_cnt;
     uint64_t min_latency_ns;
     uint32_t duration_sec;
     uint64_t max_events;
@@ -85,6 +87,8 @@ static struct daemon_cfg config = {
     .binary_path = NULL,
     .symbol_name = NULL,
     .uprobe_offset = 0,
+    .uprobe_offsets = {0},
+    .uprobe_offset_cnt = 0,
     .min_latency_ns = 0,
     .duration_sec = 0,
     .max_events = 0,

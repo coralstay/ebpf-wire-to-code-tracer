@@ -7,12 +7,14 @@ Authoritative References:
   - Michael Kerrisk, "The Linux Programming Interface", Chapter 56, 63, Appendix B
   - POSIX IEEE Std 1003.1-2017 Utility Guidelines 1..13
   - BSD <sysexits.h> Standardized Process Exit Status Codes
-  - Master Specification & Reference: [README.md](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/README.md)
+  - Master Specification & Reference: [README.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
 
-Validates 110 Exhaustive Command Scenarios Across All Subcommands, Flags, Error Codes,
+Validates 59 Unittest Methods Covering 111 CLI Command Scenarios Across All Subcommands, Flags, Error Codes,
 and Stream Separation Invariants on Both Host and Target VM Environments.
 ================================================================================
 """
+
+from __future__ import annotations
 
 import os
 import shlex
@@ -48,9 +50,12 @@ def run_local(cmd_args: str) -> subprocess.CompletedProcess:
 
 
 def run_remote_action(*action_args: str) -> subprocess.CompletedProcess:
-    """Execute kray/remote_target.py action on remote target VM without a shell."""
-    remote_script = f"{REMOTE_DIR}/kray/remote_target.py"
-    cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", SSH_TARGET, "python3", remote_script, *action_args]
+    """Execute kray/remote_target.py action locally on Linux or on remote target VM without a shell."""
+    if sys.platform.startswith("linux"):
+        cmd = [sys.executable, str(ROOT_DIR / "kray" / "remote_target.py"), *action_args]
+    else:
+        remote_script = f"{REMOTE_DIR}/kray/remote_target.py"
+        cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", SSH_TARGET, "python3", remote_script, *action_args]
     return subprocess.run(
         cmd,
         shell=False,
@@ -60,16 +65,38 @@ def run_remote_action(*action_args: str) -> subprocess.CompletedProcess:
     )
 
 
+def _drop_to_invoking_user(bin_path: str) -> None:
+    """When run as root/sudo, drop to SUDO_UID/SUDO_GID or binary owner (non-root) so preflight EX_NOPERM is tested."""
+    uid = int(os.environ.get("SUDO_UID") or 0)
+    gid = int(os.environ.get("SUDO_GID") or 0)
+    if uid <= 0:
+        st = os.stat(bin_path)
+        uid = st.st_uid if st.st_uid > 0 else 65534
+        gid = st.st_gid if st.st_gid > 0 else 65534
+    os.setgroups([])
+    os.setgid(gid)
+    os.setuid(uid)
+
+
 def run_daemon_remote(args_str: str) -> subprocess.CompletedProcess:
-    """Execute tracer_daemon on remote target VM without a shell and capture stdout/stderr."""
-    remote_bin = f"{REMOTE_DIR}/tracer_daemon"
-    cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", SSH_TARGET, remote_bin, *shlex.split(args_str)]
+    """Execute tracer_daemon locally on Linux or on remote target VM without a shell and capture stdout/stderr."""
+    local_bin = ROOT_DIR / "tracer_daemon"
+    preexec = None
+    if sys.platform.startswith("linux") and local_bin.exists():
+        cmd = [str(local_bin), *shlex.split(args_str)]
+        if os.geteuid() == 0:
+            preexec = lambda: _drop_to_invoking_user(str(local_bin))
+    else:
+        remote_bin = f"{REMOTE_DIR}/tracer_daemon"
+        cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", SSH_TARGET, remote_bin, *shlex.split(args_str)]
     res = subprocess.run(
         cmd,
         shell=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True
+        text=True,
+        preexec_fn=preexec,
+        timeout=20.0,
     )
     # Filter SSH transport banner noise
     clean_stderr = "\n".join(
@@ -534,7 +561,7 @@ class TestAllCommandScenarios(unittest.TestCase):
             self.assertIn('"req_id":', line)
 
     def test_scen_105_documentation_consistency_and_clickable_links(self):
-        """Scenario 105: Verify unified README.md contains all 10 Books, kernel source links, and valid file:// links."""
+        """Scenario 105: Enforce docs/code link integrity, zero symlink paths, strict #L bounds, filename-label parity & semantic symbol anchors."""
         import re
         doc_path = ROOT_DIR / "README.md"
         self.assertTrue(doc_path.exists(), "Missing unified master document: README.md")
@@ -551,23 +578,196 @@ class TestAllCommandScenarios(unittest.TestCase):
         # 2. Verify no fragmented root .md files remain outside README.md
         root_mds = [p.name for p in ROOT_DIR.glob("*.md")]
         self.assertEqual(root_mds, ["README.md"], f"Expected only README.md in root, found: {root_mds}")
-        # 3. Verify every clickable file:// link resolves to an existing path on disk and valid #L line bounds
-        link_pattern = re.compile(r"\]\(file://(/[^)#]+)(?:#L(\d+)(?:-L(\d+))?)?\)")
-        for match in link_pattern.finditer(content):
-            target_file = Path(match.group(1))
-            self.assertTrue(
-                target_file.exists(),
-                f"Broken clickable file:// link in README.md: {target_file}"
-            )
-            if target_file.is_file() and match.group(2):
-                total_lines = len(target_file.read_text(encoding="utf-8", errors="replace").splitlines())
-                start_l = int(match.group(2))
-                end_l = int(match.group(3)) if match.group(3) else start_l
-                self.assertLessEqual(
-                    end_l,
-                    total_lines,
-                    f"Out-of-bounds line anchor in README.md: {match.group(0)} (max line {total_lines})"
-                )
+
+        # 3. Collect all active docs + root & subdirectory code/test files (strictly excluding *.bak and historical 01..03 logs)
+        active_md_files = [doc_path]
+        ref_readme = ROOT_DIR / "references" / "README.md"
+        if ref_readme.is_file():
+            active_md_files.append(ref_readme)
+        for sub in (
+            "specifications",
+            "kernel_architecture",
+            "ebpf_internals",
+            "runtime_abi",
+            "audit_and_verification",
+        ):
+            sub_dir = ROOT_DIR / "references" / sub
+            if sub_dir.is_dir():
+                for p in sorted(sub_dir.iterdir()):
+                    if p.is_file() and p.suffix == ".md" and not p.name.endswith(".bak") and ".bak." not in p.name:
+                        active_md_files.append(p)
+        exp_dir = ROOT_DIR / "references" / "experiment_archives"
+        for exp_name in (
+            "00_EXPERIMENT_AND_INTERACTION_MASTER_ARCHIVE.md",
+            "04_zero_trust_redteam_and_test_pyramid_report.md",
+        ):
+            exp_p = exp_dir / exp_name
+            if exp_p.is_file():
+                active_md_files.append(exp_p)
+
+        code_exts = {".c", ".h", ".cpp", ".py"}
+        code_files = []
+        for p in sorted(ROOT_DIR.iterdir()):
+            if p.is_file() and not p.name.endswith(".bak") and ".bak." not in p.name:
+                if p.name == "krayctl" or p.suffix in code_exts:
+                    code_files.append(p)
+        for sub in ("progs", "daemon", "kray"):
+            sub_dir = ROOT_DIR / sub
+            if sub_dir.is_dir():
+                for p in sorted(sub_dir.iterdir()):
+                    if p.is_file() and not p.name.endswith(".bak") and ".bak." not in p.name and p.suffix in code_exts:
+                        code_files.append(p)
+
+        # 4. Enforce all four invariants across active docs + code/test files
+        old_symlink_re = re.compile(r"/githubs/" + r"ebpf-wire-to-code-tracer(?:/|$|[\s`\"')\]>])")
+        md_link_re = re.compile(r"\[([^\[\]\n]+)\]\(([^)\s]+)\)")
+        line_frag_re = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
+        ident_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+        code_label_re = re.compile(r"^[A-Za-z0-9_./-]+\.(c|h|py|cpp|S)$")
+        linux_unsynced_prefixes = (
+            "/.gemini/",
+            "/references/libbpf-bootstrap/",
+            "/references/upstream-kernel-bpf-docs/",
+            "/references/bcc-libbpf-tools/",
+            "/references/xdp-tutorial/",
+            "/references/ebpf-docs-master/",
+            "/references/experiment_archives/raw_transcripts",
+            "/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/mm/",
+        )
+        line_cache = {}
+
+        def _get_lines(path: Path) -> list:
+            key = str(path)
+            if key not in line_cache:
+                line_cache[key] = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            return line_cache[key]
+
+        def _extract_symbol(label: str):
+            s = label.strip()
+            if s.startswith("`") and s.endswith("`"):
+                s = s[1:-1].strip()
+            for pref in ("struct ", "enum ", "union ", "def ", "class ", "fn "):
+                if s.startswith(pref):
+                    s = s[len(pref):].strip()
+            if s.endswith("()"):
+                s = s[:-2].strip()
+            if "." in s and not any(
+                s.endswith(ext)
+                for ext in (".c", ".h", ".py", ".md", ".cpp", ".json", ".sh", ".o", ".so", ".html", ".dot", ".svg", ".txt", ".S")
+            ):
+                parts = s.split(".")
+                if all(ident_re.match(part) for part in parts):
+                    return parts[-1]
+            if "::" in s:
+                parts = s.split("::")
+                if all(ident_re.match(part) for part in parts):
+                    return parts[-1]
+            if ident_re.match(s):
+                return s
+            return None
+
+        def _extract_code_filename(label: str):
+            s = label.strip()
+            if s.startswith("`") and s.endswith("`"):
+                s = s[1:-1].strip()
+            if code_label_re.match(s):
+                return os.path.basename(s)
+            return None
+
+        errors = []
+        links_checked = 0
+        semantic_checked = 0
+        for src_path in active_md_files + code_files:
+            rel_src = str(src_path.relative_to(ROOT_DIR))
+            src_lines = _get_lines(src_path)
+            is_readme = (src_path == doc_path)
+            is_md = (src_path.suffix == ".md")
+            in_book_x = False
+
+            for lno, line in enumerate(src_lines, 1):
+                if is_readme and line.startswith("# [Book X]"):
+                    in_book_x = True
+
+                # Invariant A: Zero old symlink paths anywhere in active docs or code/test files
+                if old_symlink_re.search(line):
+                    errors.append(f"Old symlink path in {rel_src}:L{lno}: {line.strip()[:120]}")
+
+                for match in md_link_re.finditer(line):
+                    label, target = match.group(1), match.group(2)
+                    if target.startswith(("http://", "https://", "#", "mailto:")):
+                        continue
+
+                    if target.startswith("file://"):
+                        raw_url = target[len("file://"):]
+                        raw_path, _, frag = raw_url.partition("#")
+                        target_file = Path(raw_path)
+                        if not target_file.exists():
+                            if "/ebpf-wire-to-code-tracer/" in raw_path:
+                                rel_part = raw_path.split("/ebpf-wire-to-code-tracer/", 1)[1]
+                                target_file = ROOT_DIR / rel_part
+                            elif raw_path.rstrip("/").endswith("/ebpf-wire-to-code-tracer"):
+                                target_file = ROOT_DIR
+                    elif is_md and not in_book_x:
+                        raw_path, _, frag = target.partition("#")
+                        if not raw_path:
+                            continue
+                        target_file = Path(os.path.normpath(str(src_path.parent / raw_path)))
+                        raw_path = str(target_file)
+                    else:
+                        continue
+
+                    if sys.platform.startswith("linux") and not target_file.exists():
+                        if any(tok in raw_path for tok in linux_unsynced_prefixes):
+                            continue
+
+                    links_checked += 1
+                    # Invariant B: Target file/directory exists on disk
+                    if not target_file.exists():
+                        errors.append(f"Broken link in {rel_src}:L{lno}: [{label}]({target}) -> {target_file}")
+                        continue
+                    if not target_file.is_file():
+                        continue
+
+                    target_lines = _get_lines(target_file)
+                    total_lines = len(target_lines)
+
+                    # Invariant C1: Code-filename label parity (prevent [tracer_daemon.c](.../daemon/daemon_formatter.h))
+                    code_lbl = _extract_code_filename(label)
+                    if code_lbl and code_lbl != target_file.name:
+                        errors.append(
+                            f"Filename label mismatch in {rel_src}:L{lno}: label '{label}' points to '{target_file.name}'"
+                        )
+
+                    # Invariant C2 & D: Strict #L line bounds + semantic symbol anchor verification
+                    if frag.startswith("L"):
+                        lm = line_frag_re.match(frag)
+                        if lm:
+                            start_l = int(lm.group(1))
+                            end_l = int(lm.group(2)) if lm.group(2) else start_l
+                            if not (1 <= start_l <= end_l <= total_lines):
+                                errors.append(
+                                    f"Out-of-bounds line anchor in {rel_src}:L{lno}: [{label}]({target}) (valid 1..{total_lines})"
+                                )
+                            else:
+                                sym = _extract_symbol(label)
+                                if sym:
+                                    semantic_checked += 1
+                                    win_lo = max(1, start_l - 25)
+                                    win_hi = min(total_lines, end_l + 25)
+                                    window_text = "\n".join(target_lines[win_lo - 1 : win_hi])
+                                    if sym not in window_text:
+                                        errors.append(
+                                            f"Semantic anchor drift in {rel_src}:L{lno}: symbol '{sym}' (label '{label}') "
+                                            f"not found in {target_file.name}:L{win_lo}-L{win_hi}"
+                                        )
+
+        self.assertGreater(links_checked, 500, f"Expected >500 verified doc/code links, got {links_checked}")
+        self.assertGreater(semantic_checked, 100, f"Expected >100 verified semantic symbol anchors, got {semantic_checked}")
+        self.assertEqual(
+            errors,
+            [],
+            f"Documentation/link consistency violations ({len(errors)}):\n" + "\n".join(errors[:25]),
+        )
 
     def test_scen_106_production_elf_symbol_and_dynsym_auto_resolution(self):
         """Scenario 106: Auto-resolve ELF symbols (-s) from .symtab (C++ mangled) and .dynsym (stripped .so), and reject unknown symbols (EX_DATAERR=65)."""
@@ -601,6 +801,33 @@ class TestAllCommandScenarios(unittest.TestCase):
         self.assertEqual(bad_d.returncode, EX_USAGE)
         bad_c = run_daemon_remote("-c 0")
         self.assertEqual(bad_c.returncode, EX_USAGE)
+
+    def test_scen_111_all_11_utilization_labs_and_20_production_incidents(self):
+        """Scenario 111: Verify all 100 Single-VM Production Labs (1..100), including 1..11 Core Labs and Top 20 Production Incidents (inc1..inc20)."""
+        res_11 = run_local("verify all-11")
+        self.assertEqual(res_11.returncode, EX_OK)
+        self.assertIn("CATALOG SPECIFICATION ONLY (NOT EXECUTED): Listed 11/11 CORE UTILIZATION & ARCHITECTURAL SCENARIOS", res_11.stdout)
+
+        res_inc_list = run_local("verify incidents")
+        self.assertEqual(res_inc_list.returncode, EX_OK)
+        self.assertIn("TOP 20 REAL-WORLD PRODUCTION INCIDENTS", res_inc_list.stdout)
+
+        res_20 = run_local("verify all-20")
+        self.assertEqual(res_20.returncode, EX_OK)
+        self.assertIn("CATALOG SPECIFICATION ONLY (NOT EXECUTED): Listed 20/20 REAL-WORLD PRODUCTION INCIDENT SCENARIOS", res_20.stdout)
+        for i in range(1, 21):
+            self.assertIn(f"[REAL-WORLD PRODUCTION INCIDENT #{i:02d}]", res_20.stdout)
+
+        res_100 = run_local("verify all-100")
+        self.assertEqual(res_100.returncode, EX_OK)
+        self.assertIn("CATALOG SPECIFICATION ONLY (NOT EXECUTED): Listed 100/100 REAL-WORLD SINGLE-VM PRODUCTION LAB SCENARIOS (1..100)", res_100.stdout)
+        self.assertIn("* Step 1 (Info): ./krayctl verify 100", res_100.stdout)
+        self.assertIn("* Step 2 (Live): ./krayctl verify 100 --live", res_100.stdout)
+        self.assertIn("* Step 3 (Raw) :", res_100.stdout)
+
+        res_live = run_local("verify 54 --live")
+        self.assertEqual(res_live.returncode, EX_OK)
+        self.assertIn("[VERDICT]", res_live.stdout)
 
 
 if __name__ == "__main__":

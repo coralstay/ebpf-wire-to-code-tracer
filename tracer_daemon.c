@@ -3,11 +3,11 @@
  * ==============================================================================
  * tracer_daemon.c — Production C eBPF Wire-to-Code Telemetry Daemon Entrypoint
  * ==============================================================================
- * Modular Architecture (daemon/*.h):
- *   - [daemon/daemon_types.h](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/daemon/daemon_types.h): Configuration state, atomic counters & signals
- *   - [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h): Privilege, BTF, Cgroups v2 & stripped ELF checks
- *   - [daemon/daemon_sweeper.h](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/daemon/daemon_sweeper.h): 30s TTL orphan flow sweeper & XDP pre-flight guardian
- *   - [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h): ARM64 barrier ringbuffer consumer & JSON/ANSI output
+ * Modular Architecture (daemon/<module>.h):
+ *   - [daemon/daemon_types.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_types.h): Configuration state, atomic counters & signals
+ *   - [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h): Privilege, BTF, Cgroups v2 & stripped ELF checks
+ *   - [daemon/daemon_sweeper.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_sweeper.h): 30s TTL orphan flow sweeper & XDP pre-flight guardian
+ *   - [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h): ARM64 barrier ringbuffer consumer & JSON/ANSI output
  *
  * Authoritative CLI Standards:
  *   - Michael Kerrisk, "The Linux Programming Interface" (TLPI), Appendix B
@@ -124,9 +124,40 @@ int main(int argc, char **argv)
             case 's':
                 config.symbol_name = optarg;
                 break;
-            case 'o':
-                config.uprobe_offset = strtoull(optarg, NULL, 16);
+            case 'o': {
+                char off_list_buf[2048] = {0};
+                snprintf(off_list_buf, sizeof(off_list_buf), "%s", optarg);
+                char *saveptr = NULL;
+                char *tok = strtok_r(off_list_buf, ",", &saveptr);
+                while (tok && config.uprobe_offset_cnt < 64) {
+                    while (*tok == ' ')
+                        tok++;
+                    if (*tok != '\0') {
+                        char *endptr = NULL;
+                        uint64_t val = strtoull(tok, &endptr, 16);
+                        if (endptr == tok || *endptr != '\0') {
+                            fprintf(stderr, "%s: invalid hex offset '%s'\n", argv[0], tok);
+                            return EX_USAGE;
+                        }
+                        if (val > 0) {
+                            bool dup = false;
+                            for (size_t oi = 0; oi < config.uprobe_offset_cnt; oi++) {
+                                if (config.uprobe_offsets[oi] == val) {
+                                    dup = true;
+                                    break;
+                                }
+                            }
+                            if (!dup) {
+                                config.uprobe_offsets[config.uprobe_offset_cnt++] = val;
+                                if (config.uprobe_offset == 0)
+                                    config.uprobe_offset = val;
+                            }
+                        }
+                    }
+                    tok = strtok_r(NULL, ",", &saveptr);
+                }
                 break;
+            }
             case 'm': {
                 char *endptr = NULL;
                 long val = strtol(optarg, &endptr, 10);
@@ -187,8 +218,11 @@ int main(int argc, char **argv)
     signal(SIGTERM, sig_handler);
     signal(SIGHUP, sig_handler);
 
-    if (!config.verbose)
+    if (!config.verbose || config.json_output) {
         libbpf_set_print(NULL);
+    } else {
+        fprintf(stderr, "[verbose] Enabled libbpf verifier & BTF relocation debug logging (-v)\n");
+    }
 
     struct rlimit rlim = { RLIM_INFINITY, RLIM_INFINITY };
     setrlimit(RLIMIT_MEMLOCK, &rlim);
@@ -217,26 +251,62 @@ int main(int argc, char **argv)
     }
 
     /* Binary stripping, dynamic symbol resolution, and accessibility inspection */
+    uint64_t uprobe_offsets[64] = {0};
+    size_t uprobe_offset_cnt = 0;
     if (config.binary_path) {
         if (access(config.binary_path, R_OK) != 0) {
             fprintf(stderr, "[-] Target binary '%s' does not exist or is not readable: %s\n",
                     config.binary_path, strerror(errno));
-        } else if (config.symbol_name && config.uprobe_offset == 0) {
-            char resolved_sym[256] = {0};
-            const char *sym_table = ".symtab";
-            if (resolve_elf_symbol_offset(
-                    config.binary_path, config.symbol_name, &config.uprobe_offset,
-                    resolved_sym, sizeof(resolved_sym), &sym_table)) {
-                if (!config.json_output) {
-                    fprintf(stderr, "[+] Auto-resolved ELF symbol '%s' -> '%s' (%s) at file offset 0x%llx\n",
-                            config.symbol_name, resolved_sym, sym_table, (unsigned long long)config.uprobe_offset);
+            return EX_NOINPUT;
+        }
+        if (config.uprobe_offset_cnt > 0) {
+            for (size_t oi = 0; oi < config.uprobe_offset_cnt && uprobe_offset_cnt < 64; oi++) {
+                uprobe_offsets[uprobe_offset_cnt++] = config.uprobe_offsets[oi];
+            }
+        } else if (config.uprobe_offset > 0) {
+            uprobe_offsets[uprobe_offset_cnt++] = config.uprobe_offset;
+        }
+        if (config.symbol_name) {
+            char sym_list_buf[2048] = {0};
+            snprintf(sym_list_buf, sizeof(sym_list_buf), "%s", config.symbol_name);
+            char *saveptr = NULL;
+            char *tok = strtok_r(sym_list_buf, ",", &saveptr);
+            while (tok && uprobe_offset_cnt < 64) {
+                while (*tok == ' ')
+                    tok++;
+                if (*tok != '\0') {
+                    uint64_t resolved_off = 0;
+                    char resolved_sym[256] = {0};
+                    const char *sym_table = ".symtab";
+                    if (resolve_elf_symbol_offset(
+                            config.binary_path, tok, &resolved_off,
+                            resolved_sym, sizeof(resolved_sym), &sym_table) && resolved_off > 0) {
+                        bool dup = false;
+                        for (size_t ui = 0; ui < uprobe_offset_cnt; ui++) {
+                            if (uprobe_offsets[ui] == resolved_off) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup) {
+                            uprobe_offsets[uprobe_offset_cnt++] = resolved_off;
+                            if (config.uprobe_offset == 0)
+                                config.uprobe_offset = resolved_off;
+                            if (!config.json_output) {
+                                fprintf(stderr, "[+] Auto-resolved ELF symbol '%s' -> '%s' (%s) at file offset 0x%llx\n",
+                                        tok, resolved_sym, sym_table, (unsigned long long)resolved_off);
+                            }
+                        }
+                    }
                 }
-            } else {
+                tok = strtok_r(NULL, ",", &saveptr);
+            }
+            if (uprobe_offset_cnt == 0) {
                 fprintf(stderr, "[-] Error: ELF symbol '%s' not found in .symtab or .dynsym of '%s'\n",
                         config.symbol_name, config.binary_path);
                 return EX_DATAERR;
             }
-        } else if (config.uprobe_offset == 0) {
+        } else if (uprobe_offset_cnt == 0) {
             if (check_elf_stripped(config.binary_path)) {
                 fprintf(stderr, "================================================================================\n");
                 fprintf(stderr, " [!] WARNING: Binary '%s' is stripped (no .symtab found).\n", config.binary_path);
@@ -262,8 +332,45 @@ int main(int argc, char **argv)
         bpf_map__set_max_entries(skel->maps.__bpf_map_active_ctx_map, 2048);
         bpf_map__set_max_entries(skel->maps.__bpf_map_egress_flow_map, 2048);
         bpf_map__set_max_entries(skel->maps.__bpf_map_skb_egress_map, 2048);
+        bpf_map__set_max_entries(skel->maps.__bpf_map_ipv6_addr_map, 2048);
+        bpf_map__set_max_entries(skel->maps.__bpf_map_req_meta_map, 2048);
+        bpf_map__set_max_entries(skel->maps.__bpf_map_flow_meta_map, 2048);
         if (!config.json_output)
             fprintf(stderr, "[*] Adaptive dynamic BPF map sizing: scaled LRU maps to 2048 entries to avoid container OOM\n");
+    }
+
+    /* Disable verifier load for BPF programs not needed by active CLI flags / -L layer filter */
+    struct bpf_program *prog;
+    int skipped_sched = 0;
+    bool need_uprobes = (config.binary_path != NULL && uprobe_offset_cnt > 0);
+    bpf_object__for_each_program(prog, skel->obj) {
+        const char *sec = bpf_program__section_name(prog);
+        if (!sec)
+            continue;
+        if (strncmp(sec, "xdp", 3) == 0) {
+            if (!config.iface)
+                bpf_program__set_autoload(prog, false);
+            continue;
+        }
+        if (strncmp(sec, "uprobe", 6) == 0 || strncmp(sec, "uretprobe", 9) == 0) {
+            if (!need_uprobes)
+                bpf_program__set_autoload(prog, false);
+            continue;
+        }
+        if (config.filter_layer > 0 && config.filter_layer != 6) {
+            if (strstr(sec, "sched/") != NULL || strstr(sec, "futex") != NULL) {
+                bpf_program__set_autoload(prog, false);
+                skipped_sched++;
+                continue;
+            }
+        }
+        if (config.filter_layer >= 2 && config.filter_layer <= 4) {
+            if (strstr(sec, "block/") != NULL || strstr(sec, "handle_mm_fault") != NULL ||
+                strstr(sec, "epoll") != NULL) {
+                bpf_program__set_autoload(prog, false);
+                continue;
+            }
+        }
     }
 
     int err = tracer_kernel_bpf__load(skel);
@@ -273,7 +380,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* Configure runtime settings in BPF map */
+    s_ipv6_addr_map_fd = bpf_map__fd(skel->maps.__bpf_map_ipv6_addr_map);
+    s_req_meta_map_fd  = bpf_map__fd(skel->maps.__bpf_map_req_meta_map);
+    s_flow_meta_map_fd = bpf_map__fd(skel->maps.__bpf_map_flow_meta_map);
+
+    /* Configure runtime settings in BPF map before hooks attach */
+    const char *pinned_cfg_path = "/sys/fs/bpf/kray_runtime_config_map";
+    unlink(pinned_cfg_path);
+
     int cfg_fd = bpf_map__fd(skel->maps.__bpf_map_runtime_config_map);
     if (cfg_fd >= 0) {
         uint32_t zero = 0;
@@ -288,22 +402,28 @@ int main(int argc, char **argv)
     }
 
     /* Attach tracepoints and kprobes (with Selective Layer Overhead Isolation) */
-    struct bpf_program *prog;
+    struct bpf_link *prog_links[64];
+    int prog_link_cnt = 0;
     int attached = 0;
-    int skipped_sched = 0;
     bpf_object__for_each_program(prog, skel->obj) {
-        const char *sec = bpf_program__section_name(prog);
-        if (strncmp(sec, "xdp", 3) == 0 || strncmp(sec, "uprobe", 6) == 0 || strncmp(sec, "uretprobe", 9) == 0)
+        if (!bpf_program__autoload(prog))
             continue;
-        if (config.filter_layer > 0 && config.filter_layer != 6 && sec) {
-            if (strstr(sec, "sched/") != NULL || strstr(sec, "futex") != NULL) {
-                skipped_sched++;
-                continue;
+        const char *sec = bpf_program__section_name(prog);
+        if (!sec || strncmp(sec, "xdp", 3) == 0 || strncmp(sec, "uprobe", 6) == 0 || strncmp(sec, "uretprobe", 9) == 0)
+            continue;
+        struct bpf_link *link = bpf_program__attach(prog);
+        if (libbpf_get_error(link) == 0) {
+            if (prog_link_cnt < 64) {
+                prog_links[prog_link_cnt++] = link;
+            } else {
+                bpf_link__destroy(link);
+            }
+            attached++;
+            if (config.verbose && !config.json_output) {
+                fprintf(stderr, "[verbose] Attached BPF program '%s' (section '%s')\n",
+                        bpf_program__name(prog), sec ? sec : "unknown");
             }
         }
-        struct bpf_link *link = bpf_program__attach(prog);
-        if (libbpf_get_error(link) == 0)
-            attached++;
     }
     if (skipped_sched > 0 && !config.json_output) {
         fprintf(stderr, "[*] Selective Layer Isolation (L%u): bypassed %d high-frequency L6 scheduler/futex hooks\n",
@@ -349,18 +469,96 @@ int main(int argc, char **argv)
     }
 
     /* Optional Uprobe attachment (in libbpf: pid == -1 attaches to all processes, pid == 0 means self) */
-    struct bpf_link *uprobe_entry_link = NULL;
-    struct bpf_link *uprobe_ret_link = NULL;
-    if (config.binary_path && config.uprobe_offset > 0) {
+    struct bpf_link *uprobe_entry_links[64] = {0};
+    struct bpf_link *uprobe_ret_links[512] = {0};
+    size_t uprobe_entry_cnt = 0;
+    size_t uprobe_ret_cnt = 0;
+    if (config.binary_path && uprobe_offset_cnt > 0) {
+        char real_bin_buf[4096] = {0};
+        const char *uprobe_bin = realpath(config.binary_path, real_bin_buf) ? real_bin_buf : config.binary_path;
         pid_t uprobe_pid = (config.target_pid > 0) ? (pid_t)config.target_pid : -1;
-        uprobe_entry_link = bpf_program__attach_uprobe(
-            skel->progs.trace_uprobe_entry, false, uprobe_pid, config.binary_path, config.uprobe_offset);
-        uprobe_ret_link = bpf_program__attach_uprobe(
-            skel->progs.trace_uprobe_return, true, uprobe_pid, config.binary_path, config.uprobe_offset);
-        if (libbpf_get_error(uprobe_entry_link) == 0 && !config.json_output) {
-            fprintf(stderr, "[+] Attached Uprobes to %s at offset 0x%llx\n", config.binary_path, (unsigned long long)config.uprobe_offset);
+        for (size_t ui = 0; ui < uprobe_offset_cnt && uprobe_entry_cnt < 64; ui++) {
+            uint64_t off_val = uprobe_offsets[ui];
+            uint64_t cookie_val = off_val | 1ULL;
+            uint64_t ret_offs[64] = {0};
+            size_t ret_found = 0;
+            bool is_aarch64 = false;
+            bool has_cpp_eh = false;
+            bool has_bounds = collect_elf_func_ret_offsets(
+                uprobe_bin, off_val, ret_offs, 64, &ret_found, &is_aarch64, &has_cpp_eh);
+
+            if (is_aarch64 && (has_bounds || has_cpp_eh)) {
+                LIBBPF_OPTS(bpf_uprobe_opts, eopts,
+                    .retprobe = false,
+                    .bpf_cookie = cookie_val,
+                );
+                struct bpf_link *el = bpf_program__attach_uprobe_opts(
+                    skel->progs.trace_uprobe_entry, uprobe_pid, uprobe_bin, (size_t)off_val, &eopts);
+                if (libbpf_get_error(el) == 0) {
+                    uprobe_entry_links[uprobe_entry_cnt++] = el;
+                    size_t attached_rets = 0;
+                    if (has_bounds && ret_found > 0) {
+                        for (size_t ri = 0; ri < ret_found && uprobe_ret_cnt < 512; ri++) {
+                            LIBBPF_OPTS(bpf_uprobe_opts, ropts,
+                                .retprobe = false,
+                                .bpf_cookie = cookie_val,
+                            );
+                            struct bpf_link *rl = bpf_program__attach_uprobe_opts(
+                                skel->progs.trace_uprobe_ret_insn, uprobe_pid, uprobe_bin, (size_t)ret_offs[ri], &ropts);
+                            if (libbpf_get_error(rl) == 0) {
+                                uprobe_ret_links[uprobe_ret_cnt++] = rl;
+                                attached_rets++;
+                            }
+                        }
+                    }
+                    if (!config.json_output) {
+                        fprintf(stderr, "[+] Attached Uprobes to %s at offset 0x%llx (%zu RET probe(s), unwind-safe)\n",
+                                config.binary_path, (unsigned long long)off_val, attached_rets);
+                    }
+                } else {
+                    if (libbpf_get_error(el) == 0)
+                        bpf_link__destroy(el);
+                }
+            } else {
+                struct bpf_link *el = bpf_program__attach_uprobe(
+                    skel->progs.trace_uprobe_entry, false, uprobe_pid, uprobe_bin, off_val);
+                struct bpf_link *rl = bpf_program__attach_uprobe(
+                    skel->progs.trace_uprobe_return, true, uprobe_pid, uprobe_bin, off_val);
+                if (libbpf_get_error(el) == 0 && libbpf_get_error(rl) == 0) {
+                    uprobe_entry_links[uprobe_entry_cnt++] = el;
+                    if (uprobe_ret_cnt < 512)
+                        uprobe_ret_links[uprobe_ret_cnt++] = rl;
+                    else
+                        bpf_link__destroy(rl);
+                    if (!config.json_output) {
+                        fprintf(stderr, "[+] Attached Uprobes to %s at offset 0x%llx\n", config.binary_path, (unsigned long long)off_val);
+                    }
+                } else {
+                    if (libbpf_get_error(el) == 0)
+                        bpf_link__destroy(el);
+                    if (libbpf_get_error(rl) == 0)
+                        bpf_link__destroy(rl);
+                }
+            }
+        }
+        if (uprobe_entry_cnt == 0) {
+            fprintf(stderr, "[-] Error: Failed to attach any uprobes to '%s'\n", config.binary_path);
+            for (int i = 0; i < prog_link_cnt; i++) {
+                if (prog_links[i])
+                    bpf_link__destroy(prog_links[i]);
+            }
+            if (xdp_link)
+                bpf_link__destroy(xdp_link);
+            else if (xdp_generic_ifindex > 0)
+                bpf_xdp_detach(xdp_generic_ifindex, XDP_FLAGS_SKB_MODE, NULL);
+            tracer_kernel_bpf__destroy(skel);
+            return EX_SOFTWARE;
         }
     }
+
+    /* Pin runtime config map ONLY AFTER all kernel probes, XDP, and uprobes finish attaching
+     * so live orchestration never dispatches requests before L7 uprobes are active. */
+    (void)bpf_map__pin(skel->maps.__bpf_map_runtime_config_map, pinned_cfg_path);
 
     /* Ring buffer listener */
     struct ring_buffer *rb = ring_buffer__new(bpf_map__fd(skel->maps.__bpf_rb_events), handle_event, NULL, NULL);
@@ -390,7 +588,9 @@ int main(int argc, char **argv)
         if (config.duration_sec > 0) {
             struct timespec ts_now = {0, 0};
             clock_gettime(CLOCK_MONOTONIC, &ts_now);
-            if ((uint32_t)(ts_now.tv_sec - ts_start.tv_sec) >= config.duration_sec) {
+            int64_t elapsed_ms = (int64_t)(ts_now.tv_sec - ts_start.tv_sec) * 1000LL +
+                                 (int64_t)(ts_now.tv_nsec - ts_start.tv_nsec) / 1000000LL;
+            if (elapsed_ms >= (int64_t)config.duration_sec * 1000LL) {
                 break;
             }
         }
@@ -412,10 +612,21 @@ int main(int argc, char **argv)
     } else if (xdp_generic_ifindex > 0) {
         bpf_xdp_detach(xdp_generic_ifindex, XDP_FLAGS_SKB_MODE, NULL);
     }
-    if (uprobe_entry_link)
-        bpf_link__destroy(uprobe_entry_link);
-    if (uprobe_ret_link)
-        bpf_link__destroy(uprobe_ret_link);
+    for (size_t ui = 0; ui < uprobe_entry_cnt; ui++) {
+        if (uprobe_entry_links[ui])
+            bpf_link__destroy(uprobe_entry_links[ui]);
+    }
+    for (size_t ui = 0; ui < uprobe_ret_cnt; ui++) {
+        if (uprobe_ret_links[ui])
+            bpf_link__destroy(uprobe_ret_links[ui]);
+    }
+    for (int i = 0; i < prog_link_cnt; i++) {
+        if (prog_links[i])
+            bpf_link__destroy(prog_links[i]);
+    }
+
+    (void)bpf_map__unpin(skel->maps.__bpf_map_runtime_config_map, pinned_cfg_path);
+    unlink(pinned_cfg_path);
 
     ring_buffer__free(rb);
     tracer_kernel_bpf__destroy(skel);

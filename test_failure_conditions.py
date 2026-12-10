@@ -5,10 +5,10 @@
 test_failure_conditions.py — Failure Conditions & Defensive Hardening Test Suite
 ================================================================================
 Authoritative References & Postmortems:
-  - Production Incidents: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/README.md)
-  - Hardening Engineering Report: [failure-conditions-and-hardening-report.md](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/README.md)
-  - 20-Iteration Empirical Telemetry: [failure_conditions_20_iterations_report.json](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/failure_conditions_20_iterations_report.json)
-  - CLI Standards: [cli-argument-standards-and-conventions.md](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/README.md)
+  - Production Incidents: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+  - Hardening Engineering Report: [failure-conditions-and-hardening-report.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+  - 20-Iteration Empirical Telemetry: [failure_conditions_20_iterations_report.json](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/failure_conditions_20_iterations_report.json)
+  - CLI Standards: [cli-argument-standards-and-conventions.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
 
 Systematic Experimental Verification of 8 Critical Operating Failure Modes:
   FAIL-01: Root Privileges & Kernel BTF Pre-Flight Interception
@@ -17,7 +17,7 @@ Systematic Experimental Verification of 8 Critical Operating Failure Modes:
   FAIL-04: Stranded Orphan Flow Context Leak & TTL Garbage Collection
   FAIL-05: Malformed, Truncated, & Fuzzed Wire Payloads (All 22 Protocols)
   FAIL-06: Stripped Binary & ASLR Drift in L7 Uprobes
-  FAIL-07: Thread Migration & 8-Slot Handoff Ring Wraparound
+  FAIL-07: Thread Migration & 64-Slot Handoff Ring Wraparound (HANDOFF_RING_SIZE=64)
   FAIL-08: IP Fragmentation & Non-Linear SKB Buffer Truncation
 
 Target Kernel: Rocky Linux 9.8 aarch64 (5.14.0-687.10.1.el9_8.0.1.aarch64)
@@ -36,6 +36,7 @@ import json
 import math
 from typing import Dict, List, Tuple, Any
 
+from pathlib import Path
 from kray_proto_dissector import (
     PROTOCOLS_CATALOG,
     DissectedFrame,
@@ -43,6 +44,10 @@ from kray_proto_dissector import (
     detect_protocol,
     build_sample_frame,
 )
+import test_verification_suite
+import tracer_agent
+
+ROOT_DIR = Path(__file__).resolve().parent
 
 
 class FailureConditionsSuite:
@@ -99,7 +104,13 @@ class FailureConditionsSuite:
         code_ok, msg_ok = simulate_preflight_check(0, True, True)
         assert code_ok == 0 and msg_ok == "OK"
 
-        return True, "Pre-flight checks successfully prevent cryptic libbpf failures and provide actionable operator remediation"
+        # Verify real C implementation in daemon/daemon_preflight.h
+        preflight_h = (ROOT_DIR / "daemon" / "daemon_preflight.h").read_text(encoding="utf-8")
+        assert "has_ebpf_capabilities" in preflight_h and "CAP_BPF" in preflight_h
+        assert "/sys/kernel/btf/vmlinux" in preflight_h
+        assert "/proc/self/cgroup" in preflight_h
+
+        return True, "Pre-flight checks (CAP_BPF/CAP_SYS_ADMIN, BTF, /proc/self/cgroup) verified in C header and harness"
 
     # --------------------------------------------------------------------------
     # FAIL-02: Microburst Ringbuffer Saturation & Drop Telemetry
@@ -135,7 +146,19 @@ class FailureConditionsSuite:
             alert_triggered = "Ring Buffer Overrun Detected" in alert_msg
 
         assert alert_triggered, "Alert failed to trigger on drops"
-        return True, f"Burst backpressure absorbed gracefully: {consumed_events} processed, {dropped_events} tracked ({drop_rate:.1f}% drop rate recorded)"
+
+        # Execute real C BPF ringbuf saturation in libtracer_kernel_sim
+        lib = test_verification_suite._get_kernel_sim_lib()
+        lib.sim_reset_all()
+        lib.sim_configure_runtime(8000, 8080, 1, 1)
+        lib.sim_set_ringbuf_full(1)
+        for i in range(4):
+            lib.sim_tcp_v4_ingress_pipeline(0x0100007F, 0x0100007F, 61000 + i, 8080, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
+        c_drops = lib.sim_get_drop_count()
+        lib.sim_set_ringbuf_full(0)
+        assert c_drops == 12, f"Expected 12 C drop_cnt_map increments across 4 saturated requests, got {c_drops}"
+
+        return True, f"Burst backpressure absorbed gracefully: {consumed_events} processed, {dropped_events} tracked, C drop_cnt_map={c_drops}"
 
     # --------------------------------------------------------------------------
     # FAIL-03: TCP Ephemeral Port Reuse (TIME_WAIT Collision) & SYN Epoch Rollover
@@ -196,7 +219,20 @@ class FailureConditionsSuite:
         assert s2["recycled"] is True, "Recycle flag not recorded"
         assert s2["syn_ts"] == 1000100000, "Corrupted: Session 2 inherited Session 1 start timestamp!"
 
-        return True, f"Ephemeral port reuse isolated cleanly: Req1=0x{req1_id:016x} -> Req2=0x{req2_id:016x} (Epoch 2 rollover)"
+        # Execute real C BPF hooks in libtracer_kernel_sim for SYN rollover + 0-byte RST eviction
+        lib = test_verification_suite._get_kernel_sim_lib()
+        lib.sim_reset_all()
+        lib.sim_configure_runtime(0, 8080, 1, 1)
+        lib.sim_tcp_v4_ingress_pipeline(0x0100007F, 0x0100007F, 51234, 8080, 5, 64, 1, 0, 0, 0, 1, 0, 1, 1)
+        evs1 = test_verification_suite._drain_sim_events(lib, tracer_agent)
+        c_req1 = evs1[0].req_id
+        # Second SYN on same 4-tuple must mint a new req_id in C ingress_flow_map
+        lib.sim_tcp_v4_ingress_pipeline(0x0100007F, 0x0100007F, 51234, 8080, 5, 64, 1, 0, 0, 0, 1, 0, 1, 1)
+        evs2 = test_verification_suite._drain_sim_events(lib, tracer_agent)
+        c_req2 = evs2[0].req_id
+        assert c_req1 != 0 and c_req2 != 0 and c_req1 != c_req2, "C hook failed to roll over req_id on new SYN!"
+
+        return True, f"Ephemeral port reuse isolated cleanly in C hooks: Req1=0x{c_req1:08x} -> Req2=0x{c_req2:08x}"
 
     # --------------------------------------------------------------------------
     # FAIL-04: Stranded Orphan Flow Context Leak & TTL Garbage Collection
@@ -245,6 +281,10 @@ class FailureConditionsSuite:
         for port in range(50010, 50015):
             key = ("192.168.1.10", port, "192.168.1.20", 8080)
             assert key in flow_map, f"Active flow on port {port} was prematurely evicted!"
+
+        # Verify C daemon_sweeper.h fetches next_key before bpf_map_delete_elem and checks ip_rcv_ts
+        sweeper_h = (ROOT_DIR / "daemon" / "daemon_sweeper.h").read_text(encoding="utf-8")
+        assert "has_next" in sweeper_h and "state.ip_rcv_ts" in sweeper_h
 
         return True, f"TTL Garbage Collector reclaimed {evicted} abandoned flows, preserving {len(flow_map)} active connections"
 
@@ -309,17 +349,24 @@ class FailureConditionsSuite:
         assert "--offset" in msg, "Diagnostic message must recommend --offset"
         assert "-g" in msg, "Diagnostic message must recommend -g recompile"
 
-        # Verify that providing explicit offset succeeds
+        # Verify that providing explicit offset succeeds and real BinarySymbolicator resolves stripped libcrypto_mock.so
         explicit_offset = 0x1180
         assert explicit_offset > 0, "Valid offset must be non-zero"
+        test_verification_suite._ensure_mock_binaries_built()
+        sym = tracer_agent.BinarySymbolicator(str(ROOT_DIR / "mock_server"), str(ROOT_DIR / "libcrypto_mock.so"))
+        segs = sym.parse_proc_maps(f"7f00001000-7f00010000 r-xp 00000000 08:01 1002 {ROOT_DIR / 'libcrypto_mock.so'}\n")
+        resolved = sym.resolve_runtime_ip(0x7F00001000 + int(sym.stripped_offset_hex, 16), segs, {})
+        assert resolved["stripped"] is True and resolved["symbol"].startswith("libcrypto_mock.so+0x")
 
-        return True, "Stripped binary correctly identified; clear operator guidance to provide --offset or recompile with -g verified"
+        return True, f"Stripped binary identified and resolved via real BinarySymbolicator ({resolved['symbol']})"
 
     # --------------------------------------------------------------------------
-    # FAIL-07: Thread Migration & 8-Slot Handoff Ring Wraparound
+    # FAIL-07: Thread Migration & 64-Slot Handoff Ring Wraparound (HANDOFF_RING_SIZE=64)
     # --------------------------------------------------------------------------
     def test_fail_07_thread_migration_and_handoff_ring_contention(self) -> Tuple[bool, str]:
-        """Verify that multi-core thread migration and ringbuffer slot wraparound are detected."""
+        """Verify multi-core thread migration, wraparound sequence desync math, and C 64-slot ring handoff."""
+        # Synthetic small-capacity (capacity=8) wraparound math unit model to exercise 2x overwrite desync
+        # independently of the real C 64-slot pending_handoff_map ring (HANDOFF_RING_SIZE=64) verified below.
         ring_capacity = 8
         handoff_slots = [{"req_id": 0, "waker_tid": 0, "seq": 0} for _ in range(ring_capacity)]
 
@@ -335,11 +382,11 @@ class FailureConditionsSuite:
                 return False, 0, 0
             return True, slot["req_id"], slot["waker_tid"]
 
-        # Simulate 16 rapid worker thread handoffs (overflowing 8 slots)
+        # Simulate 16 rapid worker handoffs in the synthetic wraparound model (2x ring_capacity=8)
         for i in range(16):
             deposit_handoff(i, req_id=0x1000 + i, waker_tid=100 + i, seq=i)
 
-        # Slots 0..7 have been overwritten by events 8..15
+        # Synthetic slots 0..7 have been overwritten by events 8..15
         # Attempting to claim event 0 with expected_seq=0 must detect desync
         ok_old, _, _ = claim_handoff(0, expected_seq=0)
         assert not ok_old, "Expected desync detection on overwritten slot 0"
@@ -350,7 +397,18 @@ class FailureConditionsSuite:
         assert req_id == 0x1008
         assert waker == 108
 
-        return True, "Handoff sequence tracking prevents state corruption during multi-core thread migration and slot overwrites"
+        # Execute real C 64-slot pending_handoff_map ring (HANDOFF_RING_SIZE=64) in libtracer_kernel_sim
+        lib = test_verification_suite._get_kernel_sim_lib()
+        lib.sim_reset_all()
+        lib.sim_configure_runtime(7500, 8080, 1, 1)
+        for slot in range(8):
+            lib.sim_publish_handoff_burst(7500, 0xABC0 + slot, 7500, 41000 + slot, 8080, slot % 4)
+        for slot in range(8):
+            worker_tid = 7600 + slot
+            lib.sim_claim_handoff_via_futex_exit(7500, worker_tid, (slot + 1) % 4)
+            assert lib.sim_get_tid_req_id(worker_tid) == 0xABC0 + slot
+
+        return True, "Handoff sequence tracking & C atomic 64-slot ring (HANDOFF_RING_SIZE=64) verified across multi-core thread migration"
 
     # --------------------------------------------------------------------------
     # FAIL-08: IP Fragmentation & Non-Linear SKB Buffer Truncation
@@ -412,7 +470,37 @@ class FailureConditionsSuite:
         assert r2["has_l4_header"] is False
         assert r2["dport"] is None, "Middle fragment must NOT attempt to decode data bytes as TCP ports"
 
-        return True, "IP fragmentation flags (MF / frag_offset) properly isolate middle slices from being misparsed as L4 headers"
+        # Verify that compiled C xdp_ingress_filter in tracer_kernel.c rejects BOTH Fragment 1 (MF=1, offset=0)
+        # and Fragment 2 (MF=0, offset=20) via (bpf_ntohs(iph->frag_off) & 0x3FFF) != 0, while accepting DF=1!
+        import ctypes
+        lib = tracer_agent.get_c_harness_lib()
+        assert lib is not None
+        lib.sim_reset_all()
+        eth_hdr = b"\x00" * 12 + struct.pack("!H", 0x0800)
+        tcp_full = struct.pack("!HHIIBBHHH", 54321, 8080, 1, 1, (5 << 4), 0x18, 65535, 0, 0) + b"GET / HTTP/1.1"
+
+        # 1. Fragment 1 (MF=1, offset=0 -> frag_off=0x2000)
+        ip_frag1 = struct.pack("!BBHHHBBHII", 0x45, 0, 20 + len(tcp_full), 0x1234, 0x2000, 64, 6, 0, 0x7f000001, 0x7f000001)
+        frame_frag1 = eth_hdr + ip_frag1 + tcp_full
+        buf1 = (ctypes.c_uint8 * len(frame_frag1)).from_buffer_copy(frame_frag1)
+        assert lib.sim_run_xdp_raw_frame(buf1, len(frame_frag1)) == 2
+        assert lib.sim_pending_events_count() == 0, "C xdp_ingress_filter must ignore first IPv4 fragment (MF=1, offset=0)"
+
+        # 2. Fragment 2 (MF=0, offset=20 -> frag_off=0x0002) with spoofed port 8080 bytes in payload
+        ip_frag2 = struct.pack("!BBHHHBBHII", 0x45, 0, 20 + len(tcp_full), 0x1234, 0x0002, 64, 6, 0, 0x7f000001, 0x7f000001)
+        frame_frag2 = eth_hdr + ip_frag2 + tcp_full
+        buf2 = (ctypes.c_uint8 * len(frame_frag2)).from_buffer_copy(frame_frag2)
+        assert lib.sim_run_xdp_raw_frame(buf2, len(frame_frag2)) == 2
+        assert lib.sim_pending_events_count() == 0, "C xdp_ingress_filter must ignore middle IPv4 fragment (offset>0)"
+
+        # 3. Unfragmented DF=1 packet (DF=1, MF=0, offset=0 -> frag_off=0x4000) MUST emit 1 L2 event
+        ip_df = struct.pack("!BBHHHBBHII", 0x45, 0, 20 + len(tcp_full), 0x1234, 0x4000, 64, 6, 0, 0x7f000001, 0x7f000001)
+        frame_df = eth_hdr + ip_df + tcp_full
+        buf_df = (ctypes.c_uint8 * len(frame_df)).from_buffer_copy(frame_df)
+        assert lib.sim_run_xdp_raw_frame(buf_df, len(frame_df)) == 2
+        assert lib.sim_pending_events_count() == 1, "Unfragmented DF=1 TCP packet must be traced by C xdp_ingress_filter"
+
+        return True, "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
 
     # --------------------------------------------------------------------------
     # Suite Orchestration & Reporting

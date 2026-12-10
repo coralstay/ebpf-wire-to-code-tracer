@@ -6,14 +6,14 @@
  * Architectural Reference & Upstream Kernel Alignments:
  *
  * 1. Linux Upstream Selftests BPF Architecture:
- *    - Structure & Macro Conventions: [selftests/bpf/progs](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/upstream-kernel-bpf-docs/selftests/)
- *    - Modern CO-RE Helpers: [bpf_core_read.h](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/libbpf-bootstrap/examples/c/)
+ *    - Structure & Macro Conventions: [selftests/bpf/progs](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/upstream-kernel-bpf-docs/selftests/)
+ *    - Modern CO-RE Helpers: [bpf_core_read.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/libbpf-bootstrap/examples/c/)
  *
  * 2. Target Linux Kernel Sources & Data Structures:
  *    - Rocky Linux 9.8 aarch64 (5.14.0-687.10.1.el9_8.0.1.aarch64)
- *    - SKB Definitions & Ingress Paths: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/net/core/dev.c](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
- *    - TCP State Engine & Retransmit: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/net/ipv4/tcp.c](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
- *    - Scheduler Core & Runqueue: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/kernel/sched/core.c](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
+ *    - SKB Definitions & Ingress Paths: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/net/core/dev.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
+ *    - TCP State Engine & Retransmit: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/net/ipv4/tcp.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
+ *    - Scheduler Core & Runqueue: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/kernel/sched/core.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
  *
  * 3. Network & Transport Layer RFC / IEEE Standards:
  *    - IEEE 802.3 (Ethernet) & IEEE 802.1Q / 802.1ad (VLAN QinQ Tagging)
@@ -21,9 +21,9 @@
  *    - RFC 793 (TCP State Machine), RFC 768 (UDP)
  *
  * 4. Production Postmortem & ARM64 Architecture Invariants:
- *    - Reference Specification: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/ebpf-wire-to-code-tracer/README.md)
+ *    - Reference Specification: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
  *    - 64-Byte Packed Alignment: Zero compiler padding, 1:1 C/Python ctypes ABI stability
- *    - 8-Slot Lock-Free FIFO Ring: Cross-thread context handoff without kernel mutex locks
+ *    - 64-Slot Lock-Free FIFO Ring (HANDOFF_RING_SIZE = 64): Cross-thread context handoff without kernel mutex locks
  *    - 16-Slot Shadow Stack: Resolves Uretprobe trampoline IP corruption & 512B BPF stack overflow
  * ==============================================================================
  */
@@ -49,6 +49,9 @@
 #include "../kray_bpf_core_compat.h"
 #elif defined(KRAY_USER_SIM)
 #include "../mock_bpf_runtime.h"
+#ifndef SEC
+#define SEC(name)
+#endif
 #elif defined(KRAY_USER_DAEMON)
 #include <stdint.h>
 typedef uint8_t  u8;
@@ -72,6 +75,9 @@ typedef uint64_t u64;
 #include <net/sock.h>
 #include <net/af_unix.h>
 #include <bcc/proto.h>
+#ifndef SEC
+#define SEC(name)
+#endif
 #endif
 
 #ifndef __TARGET_PID__
@@ -83,22 +89,31 @@ typedef uint64_t u64;
 #endif
 
 #define MAX_CALL_DEPTH 16
+#define HANDOFF_RING_SIZE 64
+#define HANDOFF_RING_MASK (HANDOFF_RING_SIZE - 1)
 #define ETH_P_IP_HOST   0x0800
 #define ETH_P_IPV6_HOST 0x86DD
 #define ETH_P_ARP_HOST  0x0806
 
+#define KRAY_AF_UNIX   1
+#define KRAY_AF_INET   2
+#define KRAY_AF_INET6  10
+
 #ifndef AF_UNIX
-#define AF_UNIX 1
+#define AF_UNIX KRAY_AF_UNIX
 #endif
 #ifndef AF_INET
-#define AF_INET 2
+#define AF_INET KRAY_AF_INET
 #endif
 #ifndef AF_INET6
-#define AF_INET6 10
+#define AF_INET6 KRAY_AF_INET6
 #endif
 
 #ifndef IPPROTO_ICMP
 #define IPPROTO_ICMP 1
+#endif
+#ifndef IPPROTO_ICMPV6
+#define IPPROTO_ICMPV6 58
 #endif
 #ifndef IPPROTO_TCP
 #define IPPROTO_TCP 6
@@ -142,7 +157,7 @@ enum kray_flags_e {
 };
 
 #ifndef FLAG_TCP_RST
-#define FLAG_TCP_RST 0x04
+#define FLAG_TCP_RST 0x02
 #endif
 
 /* 16-Byte Hot-Reloadable Runtime Configuration Struct (Zero Recompile) */
@@ -200,11 +215,32 @@ struct flow_state_t {
     u8  retransmits;
     u8  rx_cpu_id;
     u8  consumed;      // 1 once tcp_recvmsg consumes this req_id (prevents 0-byte ACK overwrite)
+    u8  flow_proto;    // Transport protocol (IPPROTO_TCP=6, IPPROTO_UDP=17, ...)
+    u8  flow_family;   // Address family (AF_INET=2, AF_INET6=10, AF_UNIX=1)
+};
+
+struct kray_ipv6_addr_t {
+    u32 addr[4];
+};
+
+struct kray_flow_meta_t {
+    u8  family;        // AF_INET=2, AF_INET6=10, AF_UNIX=1, 0=L2/ARP
+    u8  proto;         // IPPROTO_TCP=6, IPPROTO_UDP=17, IPPROTO_ICMP=1, IPPROTO_ICMPV6=58
+    u16 pad;
+};
+
+struct kray_flow_tuple_t {
+    u32 src_ip;
+    u32 dst_ip;
+    u16 src_port;
+    u16 dst_port;
+    u32 pad;
 };
 
 struct tid_ctx_t {
     u64 req_id;
     u64 last_stage_ts;
+    u64 send_enter_ts;      // L4.5 Socket Egress: dedicated kprobe:tcp_sendmsg entry timestamp (immune to net_dev_xmit overwrite)
     u64 futex_enter_ts;     // L6 Pre-Compute: sys_enter_futex lock wait start timestamp
     u64 wakeup_ts;          // L6 Pre-Compute: sched:sched_wakeup timestamp (for runqlat = t_switch - t_wakeup)
     u64 off_cpu_enter_ts;   // L6/L7 Off-CPU: sched_switch (prev_pid == tid) timestamp
@@ -219,6 +255,7 @@ struct tid_ctx_t {
     u32 pid;
     u32 tid;
     u32 parent_tid;
+    u32 origin_tid;         // Acceptor / initial ingress TID for deterministic teardown on completion
     u32 saddr;
     u32 daddr;
     u16 sport;
@@ -230,28 +267,54 @@ struct tid_ctx_t {
     u8  call_depth;
     u8  flags;
     u8  in_target_sendmsg;  // 1 while inside server-socket tcp_sendmsg (guards kretprobe__tcp_sendmsg context teardown)
-    u8  pad_ctx[1];
+    u8  flow_proto;         // Active request transport protocol (IPPROTO_TCP/UDP/...)
+    u8  flow_family;        // Active request address family (AF_INET/AF_INET6/AF_UNIX)
+    u8  recv_is_ipv6;       // 1 if active recvmsg is udpv6_recvmsg vs udp_recvmsg
+    u8  handoff_state;      // 0: not yet published, 1: in pending_handoff_map, 2: claimed/retired
+    u8  handoff_unconfirmed;// 1 while req_id came from sched/futex handoff and awaits sock_req_map confirmation
+    u8  pad_ctx[2];
+    u32 deferred_uprobe_mask; // Bitmask of slots entered before req_id was bound by inner recv()
+    u64 req_start_ts;       // Request entry timestamp (filters pre-request idle worker futex sleeps)
+    u64 send_bytes;         // L4.5 Socket Egress: full 64-bit write size for active tcp_sendmsg
     u64 fn_entry_ip[MAX_CALL_DEPTH];      // Per-depth uprobe entry IP
     u64 fn_entry_ts[MAX_CALL_DEPTH];      // Per-depth uprobe entry timestamp
     u64 fn_off_cpu_snap[MAX_CALL_DEPTH];  // Per-depth snapshot of acc_off_cpu_ns
+    u64 fn_cookie[MAX_CALL_DEPTH];        // Per-depth ELF function offset cookie for unwind-safe matching
+    u64 fn_sp[MAX_CALL_DEPTH];            // Per-depth stack pointer on entry
+};
+
+struct sock_req_state_t {
+    u64 req_id;
+    u64 ts;
+    u32 pid;
+    u32 tid;
+    u32 parent_tid;
+    u32 origin_tid;
+    u8  flow_proto;
+    u8  flow_family;
+    u8  pad_sreq[6];
 };
 
 struct handoff_slot_t {
     u64 req_id;
     u64 wakeup_ts;
+    u64 req_start_ts;
     u32 waker_tid;
     u32 saddr;
     u32 daddr;
     u16 sport;
     u16 dport;
     u8  prev_cpu_id;
-    u8  claimed;
+    u8  flow_proto;
+    u8  flow_family;
+    u8  pad_slot[1];
+    u32 claimed;
 };
 
 struct handoff_ring_t {
     u32 write_idx;
     u32 read_idx;
-    struct handoff_slot_t slots[8];
+    struct handoff_slot_t slots[HANDOFF_RING_SIZE];
 };
 
 struct bio_key_t {
@@ -280,6 +343,14 @@ BPF_PERCPU_ARRAY(zero_ring_map, struct handoff_ring_t, 1);
 BPF_LRU_HASH(egress_flow_map, struct flow_key_t, struct flow_state_t, 8192);
 BPF_LRU_HASH(skb_egress_map, u64, struct flow_key_t, 8192);
 BPF_LRU_HASH(inflight_bio_map, struct bio_key_t, struct bio_state_t, 4096);
+BPF_LRU_HASH(ipv6_addr_map, u32, struct kray_ipv6_addr_t, 4096);
+BPF_LRU_HASH(req_meta_map, u64, struct kray_flow_meta_t, 8192);
+BPF_LRU_HASH(flow_meta_map, struct kray_flow_tuple_t, struct kray_flow_meta_t, 8192);
+#define SOCK_ROLE_SERVER 1
+#define SOCK_ROLE_CLIENT 2
+
+BPF_LRU_HASH(sock_req_map, u64, struct sock_req_state_t, 8192);
+BPF_LRU_HASH(sock_role_map, u64, u8, 8192);
 BPF_RINGBUF_OUTPUT(events, 1 << 16);
 BPF_ARRAY(drop_cnt_map, u64, 1);
 
@@ -289,7 +360,7 @@ struct uprobe_rate_limiter_t {
     u32 throttle_active;
 };
 
-BPF_PERCPU_ARRAY(uprobe_rate_limit_map, struct uprobe_rate_limiter_t, 1);
+BPF_ARRAY(uprobe_rate_limit_map, struct uprobe_rate_limiter_t, 1);
 BPF_PERCPU_ARRAY(kprobe_recursion_guard, u32, 1);
 
 static __always_inline int kprobe_enter_guard(void) {
@@ -331,12 +402,32 @@ static __always_inline u8 extract_tcp_flags(struct tcphdr *tcph) {
     if (tcph->ack) flags |= FLAG_TCP_ACK;
     if (tcph->psh) flags |= FLAG_TCP_PSH;
     if (tcph->fin) flags |= FLAG_TCP_FIN;
-    if (tcph->rst) flags |= 0x04; /* FLAG_TCP_RST */
+    if (tcph->rst) flags |= FLAG_TCP_RST;
     return flags;
 }
 
-static __always_inline u32 fold_ipv6_addr32(const u32 addr[4]) {
-    return addr[0] ^ addr[1] ^ addr[2] ^ addr[3];
+#define fold_ipv6_addr32(addr) ((u32)((addr)[0] ^ (addr)[1] ^ (addr)[2] ^ (addr)[3]))
+
+static __always_inline void record_meta_maps(
+    u64 req_id, u32 saddr, u32 daddr, u16 sport, u16 dport, u8 family, u8 proto)
+{
+    struct kray_flow_meta_t meta = {
+        .family = family,
+        .proto  = proto,
+        .pad    = 0,
+    };
+    if (req_id != 0)
+        req_meta_map.update(&req_id, &meta);
+    if ((saddr | daddr) != 0 || (sport | dport) != 0) {
+        struct kray_flow_tuple_t t = {
+            .src_ip   = saddr,
+            .dst_ip   = daddr,
+            .src_port = sport,
+            .dst_port = dport,
+            .pad      = 0,
+        };
+        flow_meta_map.update(&t, &meta);
+    }
 }
 
 static __always_inline void populate_sock_flow_key(
@@ -354,15 +445,19 @@ static __always_inline void populate_sock_flow_key(
     key->proto = proto;
 
     if (family == AF_INET6) {
-        u32 rem6[4] = {};
-        u32 loc6[4] = {};
-        bpf_probe_read_kernel(rem6, sizeof(rem6), &sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32);
-        bpf_probe_read_kernel(loc6, sizeof(loc6), &sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32);
-        int v6_non_zero = (rem6[0] | rem6[1] | rem6[2] | rem6[3]) != 0;
-        int is_v4_mapped = (rem6[0] == 0 && rem6[1] == 0 && rem6[2] == bpf_htonl(0x0000ffff));
+        struct kray_ipv6_addr_t rem6 = {};
+        struct kray_ipv6_addr_t loc6 = {};
+        bpf_probe_read_kernel(rem6.addr, sizeof(rem6.addr), &sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32);
+        bpf_probe_read_kernel(loc6.addr, sizeof(loc6.addr), &sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32);
+        int v6_non_zero = (rem6.addr[0] | rem6.addr[1] | rem6.addr[2] | rem6.addr[3]) != 0;
+        int is_v4_mapped = (rem6.addr[0] == 0 && rem6.addr[1] == 0 && rem6.addr[2] == bpf_htonl(0x0000ffff));
         if (rem_ip4 == 0 || rem_ip4 == bpf_htonl(0x7f000006) || (v6_non_zero && !is_v4_mapped)) {
-            u32 rem_hash = fold_ipv6_addr32(rem6);
-            u32 loc_hash = fold_ipv6_addr32(loc6);
+            u32 rem_hash = fold_ipv6_addr32(rem6.addr);
+            u32 loc_hash = fold_ipv6_addr32(loc6.addr);
+            if ((rem6.addr[0] | rem6.addr[1] | rem6.addr[2] | rem6.addr[3]) != 0)
+                ipv6_addr_map.update(&rem_hash, &rem6);
+            if ((loc6.addr[0] | loc6.addr[1] | loc6.addr[2] | loc6.addr[3]) != 0)
+                ipv6_addr_map.update(&loc_hash, &loc6);
             key->saddr  = is_egress ? loc_hash : rem_hash;
             key->daddr  = is_egress ? rem_hash : loc_hash;
             key->family = AF_INET6;
@@ -414,9 +509,10 @@ static __always_inline void emit_kray_event(
     events.ringbuf_submit(ev, 0);
 }
 
-static __always_inline void publish_handoff_slot(
-    u32 tgid, u64 req_id, u64 now, u32 waker_tid,
-    u32 saddr, u32 daddr, u16 sport, u16 dport, u8 cpu_id)
+static __always_inline void publish_handoff_slot_ex(
+    u32 tgid, u64 req_id, u64 now, u64 req_start_ts, u32 waker_tid,
+    u32 saddr, u32 daddr, u16 sport, u16 dport, u8 cpu_id,
+    u8 flow_proto, u8 flow_family)
 {
     struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
     if (!ring) {
@@ -429,28 +525,38 @@ static __always_inline void publish_handoff_slot(
         if (!ring)
             return;
     }
-    if (ring->write_idx > ring->read_idx) {
-        u32 prev_idx = (ring->write_idx - 1) & 7;
-        if (ring->slots[prev_idx].req_id == req_id && ring->slots[prev_idx].claimed == 0) {
-            ring->slots[prev_idx].wakeup_ts   = now;
-            ring->slots[prev_idx].waker_tid   = waker_tid;
-            ring->slots[prev_idx].prev_cpu_id = cpu_id;
+    if (ring->write_idx > 0) {
+        u32 prev_idx = (ring->write_idx - 1) & HANDOFF_RING_MASK;
+        if (ring->slots[prev_idx].req_id == req_id) {
+            if (ring->slots[prev_idx].claimed == 0) {
+                ring->slots[prev_idx].wakeup_ts    = now;
+                ring->slots[prev_idx].req_start_ts = req_start_ts;
+                ring->slots[prev_idx].waker_tid    = waker_tid;
+                ring->slots[prev_idx].prev_cpu_id  = cpu_id;
+                ring->slots[prev_idx].flow_proto   = flow_proto;
+                ring->slots[prev_idx].flow_family  = flow_family;
+            }
             return;
         }
     }
-    if ((u32)(ring->write_idx - ring->read_idx) >= 8) {
-        ring->read_idx = ring->write_idx - 7;
+    u32 w_idx = __sync_fetch_and_add(&ring->write_idx, 1);
+    if ((u32)(w_idx + 1 - ring->read_idx) > HANDOFF_RING_SIZE) {
+        ring->read_idx = w_idx - (HANDOFF_RING_SIZE - 1);
     }
-    u32 slot_idx = ring->write_idx & 7;
-    ring->slots[slot_idx].req_id      = req_id;
-    ring->slots[slot_idx].wakeup_ts   = now;
-    ring->slots[slot_idx].waker_tid   = waker_tid;
-    ring->slots[slot_idx].saddr       = saddr;
-    ring->slots[slot_idx].daddr       = daddr;
-    ring->slots[slot_idx].sport       = sport;
-    ring->slots[slot_idx].dport       = dport;
-    ring->slots[slot_idx].prev_cpu_id = cpu_id;
-    ring->slots[slot_idx].claimed     = 0;
+    u32 slot_idx = w_idx & HANDOFF_RING_MASK;
+    ring->slots[slot_idx].claimed      = 1;
+    ring->slots[slot_idx].req_id       = req_id;
+    ring->slots[slot_idx].wakeup_ts    = now;
+    ring->slots[slot_idx].req_start_ts = req_start_ts;
+    ring->slots[slot_idx].waker_tid    = waker_tid;
+    ring->slots[slot_idx].saddr        = saddr;
+    ring->slots[slot_idx].daddr        = daddr;
+    ring->slots[slot_idx].sport        = sport;
+    ring->slots[slot_idx].dport        = dport;
+    ring->slots[slot_idx].prev_cpu_id  = cpu_id;
+    ring->slots[slot_idx].flow_proto   = flow_proto;
+    ring->slots[slot_idx].flow_family  = flow_family;
+    ring->slots[slot_idx].pad_slot[0]  = 0;
 #if defined(__aarch64__) && !defined(__BPF__) && !defined(KRAY_BPF_CORE)
     asm volatile("dmb ish" ::: "memory");
 #elif defined(__BPF__) || defined(KRAY_BPF_CORE)
@@ -458,7 +564,79 @@ static __always_inline void publish_handoff_slot(
 #else
     __atomic_thread_fence(__ATOMIC_RELEASE);
 #endif
-    ring->write_idx++;
+    ring->slots[slot_idx].claimed     = 0;
+}
+
+static __always_inline bool claim_handoff_slot(
+    u32 tgid, u32 tid, u64 now, bool allow_same_waker, struct handoff_slot_t *out)
+{
+    struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
+    if (!ring || !out)
+        return false;
+    u32 r_start = ring->read_idx;
+    u32 w_snap  = ring->write_idx;
+    if ((s32)(w_snap - r_start) <= 0)
+        return false;
+    if ((u32)(w_snap - r_start) > HANDOFF_RING_SIZE)
+        r_start = w_snap - HANDOFF_RING_SIZE;
+
+#ifdef __clang__
+    #pragma unroll
+#endif
+    for (u32 step = 0; step < HANDOFF_RING_SIZE; step++) {
+        u32 w = ring->write_idx;
+        u32 cur = r_start + step;
+        if ((s32)(w - cur) <= 0)
+            break;
+        u32 idx = cur & HANDOFF_RING_MASK;
+        struct handoff_slot_t *sl = &ring->slots[idx];
+        u64 wts = sl->wakeup_ts;
+        if (sl->req_id == 0 || sl->claimed != 0 || now < wts || (now - wts) >= 2000000000ULL) {
+            if (cur == ring->read_idx) {
+                (void)__sync_val_compare_and_swap(&ring->read_idx, cur, cur + 1);
+            }
+            continue;
+        }
+        if (!allow_same_waker && sl->waker_tid == tid)
+            continue;
+        if (__sync_fetch_and_add(&sl->claimed, 1) == 0) {
+            *out = *sl;
+            if (cur == ring->read_idx) {
+                (void)__sync_val_compare_and_swap(&ring->read_idx, cur, cur + 1);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static __always_inline void publish_handoff_slot(
+    u32 tgid, u64 req_id, u64 now, u32 waker_tid,
+    u32 saddr, u32 daddr, u16 sport, u16 dport, u8 cpu_id)
+{
+    publish_handoff_slot_ex(tgid, req_id, now, now, waker_tid,
+                            saddr, daddr, sport, dport, cpu_id, 0, 0);
+}
+
+static __always_inline void retire_handoff_slot(u32 tgid, u64 req_id)
+{
+    if (!req_id)
+        return;
+    struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
+    if (!ring)
+        return;
+#ifdef __clang__
+    #pragma unroll
+#endif
+    for (int i = 0; i < HANDOFF_RING_SIZE; i++) {
+        if (ring->slots[i].req_id == req_id && ring->slots[i].claimed == 0) {
+            (void)__sync_fetch_and_add(&ring->slots[i].claimed, 1);
+            u32 cur_r = ring->read_idx;
+            if ((cur_r & HANDOFF_RING_MASK) == (u32)i && (s32)(ring->write_idx - cur_r) > 0) {
+                (void)__sync_val_compare_and_swap(&ring->read_idx, cur_r, cur_r + 1);
+            }
+        }
+    }
 }
 
 #endif /* KRAY_COMMON_MAPS_DECLARED */

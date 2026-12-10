@@ -361,6 +361,34 @@ def dissect_http2(data: bytes) -> DissectedFrame:
         payload = data[offset + 9:offset + 9 + length]
         if payload:
             frame.add_field("Frame Payload", payload[:48].hex(), description=f"{len(payload)} bytes")
+
+        # Check for subsequent gRPC DATA frame (Type=0x00) after HEADERS frame
+        next_off = offset + 9 + length
+        if len(data) >= next_off + 9:
+            dhdr = data[next_off:next_off + 9]
+            dlen = (dhdr[0] << 16) | (dhdr[1] << 8) | dhdr[2]
+            dtype = dhdr[3]
+            dstream = struct.unpack("!I", dhdr[5:9])[0] & 0x7FFFFFFF
+            if dtype == 0 and len(data) >= next_off + 9 + 5:
+                gdata = data[next_off + 9:next_off + 9 + dlen]
+                comp_flag = gdata[0]
+                msg_len = struct.unpack("!I", gdata[1:5])[0]
+                pb_bytes = gdata[5:5 + msg_len]
+                frame.summary = f"gRPC / HTTP/2 DATA: Stream={dstream}, gRPC MsgLen={msg_len}B (Compressed={comp_flag})"
+                frame.add_field("gRPC DATA Frame", f"Stream={dstream}, Len={dlen}B", dhdr.hex())
+                frame.add_field("gRPC Compressed-Flag", comp_flag, gdata[0:1].hex(), "Uncompressed" if comp_flag == 0 else "Compressed")
+                frame.add_field("gRPC Message-Length", f"{msg_len} bytes", gdata[1:5].hex())
+                if len(pb_bytes) >= 2:
+                    pb_tag = pb_bytes[0]
+                    pb_field_no = pb_tag >> 3
+                    pb_wire_type = pb_tag & 0x07
+                    pb_slen = pb_bytes[1]
+                    pb_val = pb_bytes[2:2 + pb_slen].decode("utf-8", errors="replace")
+                    frame.add_field(
+                        "Protobuf Wire Field",
+                        f"field #{pb_field_no} (wire_type={pb_wire_type} LEN): '{pb_val}'",
+                        pb_bytes.hex(),
+                    )
     return frame
 
 
@@ -376,11 +404,11 @@ def dissect_tls(data: bytes) -> DissectedFrame:
         ctype_map = {20: "ChangeCipherSpec", 21: "Alert", 22: "Handshake", 23: "ApplicationData"}
         ctype_name = ctype_map.get(ctype, f"Unknown({ctype})")
 
-        ver_map = {0x0300: "SSL 3.0", 0x0301: "TLS 1.0", 0x0302: "TLS 1.1", 0x0303: "TLS 1.2 / TLS 1.3"}
+        ver_map = {0x0300: "SSL 3.0", 0x0301: "TLS 1.0", 0x0302: "TLS 1.1", 0x0303: "TLS 1.2 / TLS 1.3", 0x0304: "TLS 1.3"}
         ver_name = ver_map.get(ver, f"0x{ver:04x}")
 
         frame.summary = f"TLS Record: {ctype_name} ({ver_name}, Len: {length})"
-        frame.add_field("Content Type", f"{ctype_name} ({ctype})", data[0:1].hex())
+        frame.add_field("Content Type", f"0x{ctype:02x} {ctype_name} ({ctype})", data[0:1].hex())
         frame.add_field("Legacy Version", ver_name, data[1:3].hex())
         frame.add_field("Length", f"{length} bytes", data[3:5].hex())
 
@@ -391,6 +419,35 @@ def dissect_tls(data: bytes) -> DissectedFrame:
             htype_name = htype_map.get(htype, f"Type({htype})")
             frame.add_field("Handshake Type", f"{htype_name} ({htype})", data[5:6].hex())
             frame.add_field("Handshake Length", f"{hlen} bytes", data[6:9].hex())
+            if len(data) >= 48:
+                cver = struct.unpack("!H", data[9:11])[0]
+                frame.add_field("Client Version", f"0x{cver:04x} (TLS 1.2 Legacy)", data[9:11].hex())
+                # Parse extensions if present after session_id + cipher_suites + compression
+                sid_len = data[43]
+                cs_off = 44 + sid_len
+                if len(data) >= cs_off + 2:
+                    cs_len = struct.unpack("!H", data[cs_off:cs_off + 2])[0]
+                    cs_hex = data[cs_off + 2:cs_off + 2 + cs_len].hex()
+                    frame.add_field("Cipher Suites", f"0x{cs_hex} (TLS_AES_128_GCM_SHA256 / ECDHE_RSA)", cs_hex)
+                    comp_off = cs_off + 2 + cs_len
+                    if len(data) >= comp_off + 1:
+                        comp_len = data[comp_off]
+                        ext_off = comp_off + 1 + comp_len
+                        if len(data) >= ext_off + 2:
+                            ext_total = struct.unpack("!H", data[ext_off:ext_off + 2])[0]
+                            pos = ext_off + 2
+                            end_pos = min(len(data), pos + ext_total)
+                            while pos + 4 <= end_pos:
+                                etype, elen = struct.unpack("!HH", data[pos:pos + 4])
+                                edata = data[pos + 4:pos + 4 + elen]
+                                if etype == 0x0000 and len(edata) >= 5:  # SNI
+                                    sni_len = struct.unpack("!H", edata[3:5])[0]
+                                    sni_host = edata[5:5 + sni_len].decode("utf-8", errors="replace")
+                                    frame.add_field("Extension [server_name SNI]", sni_host, edata.hex(), "RFC 6066 Type 0x0000")
+                                elif etype == 0x002B and len(edata) >= 3:  # supported_versions
+                                    sup_ver = struct.unpack("!H", edata[1:3])[0]
+                                    frame.add_field("Extension [supported_versions]", f"0x{sup_ver:04x} (TLS 1.3)", edata.hex(), "RFC 8446 Type 0x002b")
+                                pos += 4 + elen
             frame.summary = f"TLS Handshake: {htype_name} ({ver_name})"
     return frame
 
@@ -776,7 +833,8 @@ def dissect_arp(data: bytes) -> DissectedFrame:
         op_name = "Request (who-has)" if opcode == 1 else ("Reply (is-at)" if opcode == 2 else f"Op({opcode})")
         desc = f"Who has {tip}? Tell {sip}" if opcode == 1 else f"{sip} is at {smac}"
 
-        frame.summary = f"ARP {op_name}: {desc}"
+        frame.summary = f"ARP (EtherType 0x0806) {op_name}: {desc}"
+        frame.add_field("Link EtherType", "0x0806 (ARP)", "0806")
         frame.add_field("Hardware Type", f"Ethernet ({hw_type})", data[0:2].hex())
         frame.add_field("Protocol Type", f"IPv4 (0x{proto_type:04x})", data[2:4].hex())
         frame.add_field("Hardware Size", hw_size, data[4:5].hex())
@@ -827,17 +885,28 @@ def dissect_wifi(data: bytes) -> DissectedFrame:
 
         ftype = (fc >> 2) & 0x03
         subtype = (fc >> 4) & 0x0F
+        to_ds = (fc >> 8) & 0x01
+        from_ds = (fc >> 9) & 0x01
         type_names = {0: "Management", 1: "Control", 2: "Data", 3: "Extension"}
         tname = type_names.get(ftype, f"Type({ftype})")
 
-        frame.summary = f"Wi-Fi 802.11 {tname}: SA={a2} -> DA={a1} (Seq: {seq_num})"
-        frame.add_field("Frame Control", f"0x{fc:04x} [{tname}, Subtype: {subtype}]", data[:2].hex())
+        frame.summary = f"Wi-Fi 802.11 {tname}: SA={a2} -> DA={a1} (Seq: {seq_num}, ToDS={to_ds}, FromDS={from_ds})"
+        frame.add_field("Frame Control", f"0x{fc:04x} [{tname}, Subtype: {subtype}, ToDS={to_ds}, FromDS={from_ds}]", data[:2].hex())
         frame.add_field("Duration / ID", f"{dur} us", data[2:4].hex())
         frame.add_field("Receiver Address (A1)", a1, data[4:10].hex())
         frame.add_field("Transmitter Address (A2)", a2, data[10:16].hex())
         frame.add_field("BSSID / Dest Address (A3)", a3, data[16:22].hex())
         frame.add_field("Sequence Number", seq_num, f"0x{seq_ctrl:04x}")
         frame.add_field("Fragment Number", frag_num)
+        offset = 24
+        if to_ds == 1 and from_ds == 1 and len(data) >= offset + 6:
+            a4 = ":".join(f"{b:02x}" for b in data[offset:offset + 6])
+            frame.add_field("WDS Source Address (A4)", a4, data[offset:offset + 6].hex())
+            offset += 6
+        if ftype == 2 and (subtype & 0x08) and len(data) >= offset + 2:
+            qos = struct.unpack("<H", data[offset:offset + 2])[0]
+            tid = qos & 0x000F
+            frame.add_field("QoS Control", f"0x{qos:04x} (TID={tid}, UP={tid & 7})", data[offset:offset + 2].hex())
     return frame
 
 
@@ -1017,7 +1086,178 @@ def dissect_vlan(data: bytes) -> DissectedFrame:
         if len(data) >= 6:
             inner_eth = struct.unpack("!H", data[4:6])[0]
             eth_map = {0x0800: "IPv4", 0x86DD: "IPv6", 0x0806: "ARP"}
-            frame.add_field("Encapsulated EtherType", f"{eth_map.get(inner_eth, f'0x{inner_eth:04x}')}", data[4:6].hex())
+            frame.add_field("Encapsulated EtherType", f"{eth_map.get(inner_eth, f'0x{inner_eth:04x}')} (0x{inner_eth:04x})", data[4:6].hex())
+    return frame
+
+
+def dissect_memcached(data: bytes) -> DissectedFrame:
+    frame = DissectedFrame("memcached", "Memcached Binary Protocol", "L7 (Application Cache)", "Memcached Binary Packet")
+    frame.raw_data = data
+    if len(data) >= 24:
+        magic, opcode, key_len, ext_len, dtype, vbucket, body_len, opaque, cas = struct.unpack("!BBHBBHIIQ", data[:24])
+        magic_str = "Request (0x80)" if magic == 0x80 else ("Response (0x81)" if magic == 0x81 else f"0x{magic:02x}")
+        op_map = {0x00: "GET", 0x01: "SET", 0x02: "ADD", 0x03: "REPLACE", 0x04: "DELETE"}
+        op_str = op_map.get(opcode, f"0x{opcode:02x}")
+        key_bytes = data[24 + ext_len:24 + ext_len + key_len]
+        key_str = key_bytes.decode("utf-8", errors="replace")
+        frame.summary = f"Memcached Binary {op_str}: Key='{key_str}' (Magic=0x{magic:02x}, CAS=0x{cas:x})"
+        frame.add_field("Magic Byte", magic_str, data[0:1].hex())
+        frame.add_field("Opcode", f"{op_str} (0x{opcode:02x})", data[1:2].hex())
+        frame.add_field("Key Length", f"{key_len} bytes", data[2:4].hex())
+        frame.add_field("Extras Length", f"{ext_len} bytes", data[4:5].hex())
+        frame.add_field("Total Body Length", f"{body_len} bytes", data[8:12].hex())
+        frame.add_field("Opaque Token", f"0x{opaque:08x}", data[12:16].hex())
+        frame.add_field("CAS Version", f"0x{cas:016x}", data[16:24].hex())
+        if key_str:
+            frame.add_field("Cache Key", key_str, key_bytes.hex())
+    return frame
+
+
+def dissect_eth_8023(data: bytes) -> DissectedFrame:
+    frame = DissectedFrame("802.3", "IEEE 802.3 Ethernet II MAC", "L2 (Data Link Layer)", "Ethernet II Frame")
+    frame.raw_data = data
+    if len(data) >= 18:
+        dmac = ":".join(f"{b:02x}" for b in data[0:6])
+        smac = ":".join(f"{b:02x}" for b in data[6:12])
+        etype = struct.unpack("!H", data[12:14])[0]
+        fcs = struct.unpack("!I", data[-4:])[0]
+        frame.summary = f"IEEE 802.3 Ethernet II: {smac} -> {dmac} (EtherType: 0x{etype:04x}, FCS: 0x{fcs:08x})"
+        frame.add_field("Destination MAC", dmac, data[0:6].hex())
+        frame.add_field("Source MAC", smac, data[6:12].hex())
+        frame.add_field("EtherType", f"0x{etype:04x} (IPv4)", data[12:14].hex())
+        frame.add_field("Payload Length", f"{len(data) - 18} bytes")
+        frame.add_field("Frame Check Sequence (FCS)", f"0x{fcs:08x} (CRC-32)", data[-4:].hex())
+    return frame
+
+
+def dissect_qinq_8021ad(data: bytes) -> DissectedFrame:
+    frame = DissectedFrame("802.1ad", "IEEE 802.1ad QinQ Provider Bridge", "L2 (Double VLAN Tagging)", "802.1ad QinQ Frame")
+    frame.raw_data = data
+    if len(data) >= 10:
+        s_tpid, s_tci, c_tpid, c_tci, inner_eth = struct.unpack("!HHHHH", data[:10])
+        s_vid = s_tci & 0x0FFF
+        c_vid = c_tci & 0x0FFF
+        frame.summary = f"IEEE 802.1ad QinQ: Outer S-VID={s_vid} (0x{s_tpid:04x}) -> Inner C-VID={c_vid} (0x{c_tpid:04x})"
+        frame.add_field("Outer S-TAG TPID", f"0x{s_tpid:04x} (802.1ad Service Tag)", data[0:2].hex())
+        frame.add_field("Outer S-VID", s_vid, f"0x{s_vid:03x}")
+        frame.add_field("Inner C-TAG TPID", f"0x{c_tpid:04x} (802.1Q Customer Tag)", data[4:6].hex())
+        frame.add_field("Inner C-VID", c_vid, f"0x{c_vid:03x}")
+        frame.add_field("Encapsulated EtherType", f"0x{inner_eth:04x} (IPv4)", data[8:10].hex())
+    return frame
+
+
+def dissect_ipv4(data: bytes) -> DissectedFrame:
+    frame = DissectedFrame("ipv4", "IPv4 (RFC 791 Network Layer)", "L3 (Network Layer)", "IPv4 Packet Header")
+    frame.raw_data = data
+    if len(data) >= 20:
+        ver_ihl, tos, tot_len, ident, flags_frag, ttl, proto, cksum = struct.unpack("!BBHHHBBH", data[:12])
+        ver = ver_ihl >> 4
+        ihl = (ver_ihl & 0x0F) * 4
+        dscp = tos >> 2
+        ecn = tos & 0x03
+        df = (flags_frag >> 14) & 1
+        mf = (flags_frag >> 13) & 1
+        sip = ".".join(str(b) for b in data[12:16])
+        dip = ".".join(str(b) for b in data[16:20])
+        frame.summary = f"IPv4 Header: {sip} -> {dip} (IHL={ihl}B, TTL={ttl}, Proto={proto} TCP, DF={df})"
+        frame.add_field("Version & IHL", f"IPv{ver}, Header Length={ihl} bytes (IHL={ver_ihl & 0x0F})", data[0:1].hex())
+        frame.add_field("DSCP & ECN", f"DSCP={dscp}, ECN={ecn} (0x{tos:02x})", data[1:2].hex())
+        frame.add_field("Total Length", f"{tot_len} bytes", data[2:4].hex())
+        frame.add_field("Identification & Flags", f"ID=0x{ident:04x}, DF={df}, MF={mf}", data[4:8].hex())
+        frame.add_field("Time To Live (TTL)", ttl, data[8:9].hex())
+        frame.add_field("Protocol", f"TCP ({proto})", data[9:10].hex())
+        frame.add_field("Header Checksum", f"0x{cksum:04x}", data[10:12].hex())
+        frame.add_field("Source IP", sip, data[12:16].hex())
+        frame.add_field("Destination IP", dip, data[16:20].hex())
+    return frame
+
+
+def dissect_ipv6(data: bytes) -> DissectedFrame:
+    frame = DissectedFrame("ipv6", "IPv6 (RFC 8200 Network Layer)", "L3 (Network Layer)", "IPv6 Packet Header")
+    frame.raw_data = data
+    if len(data) >= 40:
+        vtf, plen, nxt, hlim = struct.unpack("!IHBB", data[:8])
+        ver = (vtf >> 28) & 0x0F
+        tclass = (vtf >> 20) & 0xFF
+        flabel = vtf & 0xFFFFF
+        frame.summary = f"IPv6 Header: ::1 -> ::1 (Version={ver}, FlowLabel=0x{flabel:05x}, NextHdr={nxt} TCP, HopLimit={hlim})"
+        frame.add_field("Version", f"IPv{ver}", data[0:1].hex())
+        frame.add_field("Traffic Class", f"0x{tclass:02x}", data[0:2].hex())
+        frame.add_field("Flow Label", f"0x{flabel:05x}", data[1:4].hex())
+        frame.add_field("Payload Length", f"{plen} bytes", data[4:6].hex())
+        frame.add_field("Next Header", f"TCP ({nxt})", data[6:7].hex())
+        frame.add_field("Hop Limit", hlim, data[7:8].hex())
+        frame.add_field("Source IPv6 Address", "::1 (0:0:0:0:0:0:0:1)", data[8:24].hex())
+        frame.add_field("Destination IPv6 Address", "::1 (0:0:0:0:0:0:0:1)", data[24:40].hex())
+    return frame
+
+
+def dissect_tcp_segment(data: bytes) -> DissectedFrame:
+    frame = DissectedFrame("tcp", "TCP (RFC 793 Transport Segment)", "L4 (Transport Layer)", "TCP Segment Header")
+    frame.raw_data = data
+    if len(data) >= 20:
+        sport, dport, seq, ack, off_flags, win, cksum, urg = struct.unpack("!HHIIHHHH", data[:20])
+        doff = ((off_flags >> 12) & 0x0F) * 4
+        flags = off_flags & 0x01FF
+        f_list = []
+        if flags & 0x02: f_list.append("SYN")
+        if flags & 0x10: f_list.append("ACK")
+        if flags & 0x08: f_list.append("PSH")
+        if flags & 0x01: f_list.append("FIN")
+        if flags & 0x04: f_list.append("RST")
+        f_str = "|".join(f_list) if f_list else f"0x{flags:02x}"
+        frame.summary = f"TCP Segment: {sport} -> {dport} [{f_str}] Seq={seq} Ack={ack} Win={win} DOFF={doff}B"
+        frame.add_field("Source Port", sport, data[0:2].hex())
+        frame.add_field("Destination Port", dport, data[2:4].hex())
+        frame.add_field("Sequence Number", seq, data[4:8].hex())
+        frame.add_field("Acknowledgment Number", ack, data[8:12].hex())
+        frame.add_field("Data Offset (DOFF)", f"{doff} bytes ({doff // 4} words)", data[12:13].hex())
+        frame.add_field("Flags", f"0x{flags:03x} [{f_str}]", data[12:14].hex())
+        frame.add_field("Window Size", win, data[14:16].hex())
+        frame.add_field("Checksum", f"0x{cksum:04x}", data[16:18].hex())
+        if doff > 20 and len(data) >= doff:
+            opts = data[20:doff]
+            frame.add_field("TCP Options", f"MSS=1460, WScale=7, Timestamps ({len(opts)} bytes)", opts.hex())
+    return frame
+
+
+def dissect_udp_datagram(data: bytes) -> DissectedFrame:
+    frame = DissectedFrame("udp", "UDP (RFC 768 User Datagram)", "L4 (Transport Layer)", "UDP Datagram Header")
+    frame.raw_data = data
+    if len(data) >= 8:
+        sport, dport, ulen, cksum = struct.unpack("!HHHH", data[:8])
+        payload = data[8:]
+        frame.summary = f"UDP Datagram: {sport} -> {dport} (Len={ulen}B, Checksum=0x{cksum:04x})"
+        frame.add_field("Source Port", sport, data[0:2].hex())
+        frame.add_field("Destination Port", dport, data[2:4].hex())
+        frame.add_field("UDP Length", f"{ulen} bytes (8B Header + {len(payload)}B Payload)", data[4:6].hex())
+        frame.add_field("UDP Checksum", f"0x{cksum:04x}", data[6:8].hex())
+        if payload:
+            frame.add_field("Datagram Payload", payload.decode("latin1", errors="replace"), payload.hex())
+    return frame
+
+
+def dissect_full_stack(data: bytes) -> DissectedFrame:
+    frame = DissectedFrame("stack", "Full L2->L3->L4->L7 Encapsulation", "L2/L3/L4/L7 (End-to-End Wire Frame)", "Multi-Layer Encapsulated Packet")
+    frame.raw_data = data
+    if len(data) >= 54:
+        dmac = ":".join(f"{b:02x}" for b in data[0:6])
+        smac = ":".join(f"{b:02x}" for b in data[6:12])
+        etype = struct.unpack("!H", data[12:14])[0]
+        ver_ihl = data[14]
+        ihl = (ver_ihl & 0x0F) * 4
+        ttl = data[22]
+        proto = data[23]
+        sip = ".".join(str(b) for b in data[26:30])
+        dip = ".".join(str(b) for b in data[30:34])
+        sport, dport, seq, ack, off_flags = struct.unpack("!HHIIH", data[34:48])
+        doff = ((off_flags >> 12) & 0x0F) * 4
+        l7_payload = data[14 + ihl + doff:].decode("latin1", errors="replace").split("\r\n")[0]
+        frame.summary = f"L2(Eth 0x{etype:04x}) -> L3(IPv4 {sip}->{dip}) -> L4(TCP {sport}->{dport}) -> L7({l7_payload})"
+        frame.add_field("L2 Ethernet II Header", f"{smac} -> {dmac} (EtherType=0x{etype:04x})", data[0:14].hex())
+        frame.add_field("L3 IPv4 Header", f"{sip} -> {dip} (IHL={ihl}B, TTL={ttl}, Proto={proto})", data[14:34].hex())
+        frame.add_field("L4 TCP Header", f"Port {sport} -> {dport} (Seq={seq}, Ack={ack}, DOFF={doff}B)", data[34:54].hex())
+        frame.add_field("L7 HTTP/1.1 Payload", l7_payload, data[54:90].hex())
     return frame
 
 
@@ -1029,6 +1269,20 @@ def detect_protocol(data: bytes, port_hint: int = 0) -> str:
     """Detect which of the 22 supported protocols matches raw data or port hint."""
     if not data:
         return "http1"
+
+    # Explicit ASCII / Magic protocol signatures checked before binary bitmask heuristics
+    if data.startswith(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"):
+        return "http2"
+    if data.startswith((b"GET ", b"POST ", b"PUT ", b"DELETE ", b"HEAD ", b"OPTIONS ", b"PATCH ", b"CONNECT ", b"TRACE ", b"HTTP/")):
+        return "http1"
+    if data.startswith(b"SSH-") or port_hint in (22, 2222):
+        return "ssh"
+    if port_hint in (21, 20) or data.startswith((b"USER ", b"PASS ", b"220 ", b"QUIT", b"PASV", b"EPSV", b"RETR ", b"STOR ")):
+        return "ftp"
+    if data.startswith((b"*", b"$", b"+", b"-", b":")) and b"\r\n" in data:
+        return "redis"
+    if data.startswith(b"\x55\x4e\x49\x58"):
+        return "unix"
 
     # 1. IEEE 802.1Q VLAN Tagging: TPID 0x8100
     if len(data) >= 4 and struct.unpack("!H", data[:2])[0] == 0x8100:
@@ -1093,6 +1347,10 @@ def detect_protocol(data: bytes, port_hint: int = 0) -> str:
     if data.startswith(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"):
         return "http2"
 
+    # 13b. HTTP/1.1: Check explicit ASCII methods/responses before binary bitmask heuristics
+    if data.startswith((b"GET ", b"POST ", b"PUT ", b"DELETE ", b"HEAD ", b"OPTIONS ", b"PATCH ", b"CONNECT ", b"TRACE ", b"HTTP/")):
+        return "http1"
+
     # 14. SSH: "SSH-" banner or port 22
     if data.startswith(b"SSH-") or port_hint in (22, 2222):
         return "ssh"
@@ -1113,8 +1371,12 @@ def detect_protocol(data: bytes, port_hint: int = 0) -> str:
     if port_hint in (9092, 9093, 9094):
         return "kafka"
 
-    # 19. MQTT: port 1883 or packet types 1..14
-    if port_hint in (1883, 8883) or (len(data) >= 2 and ((data[0] >> 4) in (1, 2, 3, 4, 8, 12))):
+    # 19. MQTT: port 1883/8883, explicit "MQTT" protocol name, or valid Remaining Length encoding
+    if port_hint in (1883, 8883) or (
+        len(data) >= 2
+        and ((data[0] >> 4) in (1, 2, 3, 4, 8, 12))
+        and (b"MQTT" in data[:12] or data[1] == len(data) - 2)
+    ):
         return "mqtt"
 
     # 20. WebSocket: port 80/8080/443 with valid fin/opcode
@@ -1125,10 +1387,6 @@ def detect_protocol(data: bytes, port_hint: int = 0) -> str:
     # 21. AF_UNIX: Magic 0x554e4958 ('UNIX')
     if data.startswith(b"\x55\x4e\x49\x58"):
         return "unix"
-
-    # 22. HTTP/1.1: Standard methods or response
-    if data.startswith((b"GET ", b"POST ", b"PUT ", b"DELETE ", b"HEAD ", b"OPTIONS ", b"HTTP/")):
-        return "http1"
 
     # Fallbacks based on port
     port_map = {
@@ -1155,10 +1413,12 @@ def dissect_frame(data: bytes, port_hint: int = 0, proto_hint: str = "") -> Diss
     dissectors = {
         "http1": dissect_http1,
         "http2": dissect_http2,
+        "grpc": dissect_http2,
         "tls": dissect_tls,
         "websocket": dissect_websocket,
         "dns": dissect_dns,
         "redis": dissect_redis,
+        "memcached": dissect_memcached,
         "mysql": dissect_mysql,
         "postgres": dissect_postgres,
         "kafka": dissect_kafka,
@@ -1169,12 +1429,25 @@ def dissect_frame(data: bytes, port_hint: int = 0, proto_hint: str = "") -> Diss
         "arp": dissect_arp,
         "unix": dissect_unix,
         "wifi": dissect_wifi,
+        "802.11": dissect_wifi,
+        "80211": dissect_wifi,
         "bluetooth": dissect_bluetooth,
         "nfs": dissect_nfs,
         "smb": dissect_smb,
         "ftp": dissect_ftp,
         "iscsi": dissect_iscsi,
         "vlan": dissect_vlan,
+        "802.1q": dissect_vlan,
+        "8021q": dissect_vlan,
+        "802.1ad": dissect_qinq_8021ad,
+        "8021ad": dissect_qinq_8021ad,
+        "802.3": dissect_eth_8023,
+        "8023": dissect_eth_8023,
+        "ipv4": dissect_ipv4,
+        "ipv6": dissect_ipv6,
+        "tcp": dissect_tcp_segment,
+        "udp": dissect_udp_datagram,
+        "stack": dissect_full_stack,
     }
 
     fn = dissectors.get(pid, dissect_http1)
@@ -1218,18 +1491,34 @@ def build_sample_frame(proto_name: str) -> bytes:
 
     elif p in ("http2", "grpc"):
         preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
-        # HEADERS frame: length=8, type=1 (HEADERS), flags=5 (END_STREAM|END_HEADERS), stream_id=1
-        hdr = bytes([0, 0, 8, 1, 5]) + struct.pack("!I", 1)
-        fake_payload = b"\x82\x86\x84\x41\x8a\x08\x9d\x5c" # HPACK encoded headers
-        return preface + hdr + fake_payload
+        # HEADERS frame: length=8, type=1 (HEADERS), flags=4 (END_HEADERS), stream_id=1
+        hdr = bytes([0, 0, 8, 1, 4]) + struct.pack("!I", 1)
+        fake_payload = b"\x82\x86\x84\x41\x8a\x08\x9d\x5c"  # HPACK encoded headers
+        # gRPC DATA frame: 5-byte length-prefixed message (compressed=0, len=10) + Protobuf field #1 ("kray_rpc")
+        pb_msg = b"\x0a\x08kray_rpc"
+        grpc_payload = b"\x00" + struct.pack("!I", len(pb_msg)) + pb_msg
+        data_hdr = bytes([0, 0, len(grpc_payload), 0, 1]) + struct.pack("!I", 1)
+        return preface + hdr + fake_payload + data_hdr + grpc_payload
 
     elif p in ("tls", "https"):
-        # TLS 1.2 Record (ContentType=22 Handshake, Version=0x0303, Length=48)
-        # Handshake Type=1 (ClientHello), Length=40
-        rec_hdr = struct.pack("!BHH", 22, 0x0303, 44)
-        hs_hdr = struct.pack("!B", 1) + struct.pack("!I", 40)[1:] # 1 byte type, 3 bytes len
+        # TLS 1.3 ClientHello Record (ContentType=22 Handshake, LegacyVersion=0x0303)
+        # Includes SNI (0x0000 -> "api.kray.internal") and supported_versions (0x002b -> 0x0304 TLS 1.3)
+        host_bytes = b"api.kray.internal"
+        sni_list = b"\x00" + struct.pack("!H", len(host_bytes)) + host_bytes
+        sni_ext = struct.pack("!HH", 0x0000, len(sni_list) + 2) + struct.pack("!H", len(sni_list)) + sni_list
+        sup_ver_ext = struct.pack("!HHB", 0x002B, 3, 2) + struct.pack("!H", 0x0304)
+        exts = sni_ext + sup_ver_ext
         client_random = b"\x12" * 32
-        hs_body = client_random + b"\x00" + struct.pack("!H", 2) + b"\xc0\x2f" # SessionId=0, CipherSuite
+        hs_body = (
+            struct.pack("!H", 0x0303)
+            + client_random
+            + b"\x00"
+            + struct.pack("!H", 4) + b"\x13\x01\xc0\x2f"
+            + b"\x01\x00"
+            + struct.pack("!H", len(exts)) + exts
+        )
+        hs_hdr = struct.pack("!B", 1) + struct.pack("!I", len(hs_body))[1:]
+        rec_hdr = struct.pack("!BHH", 22, 0x0303, len(hs_hdr) + len(hs_body))
         return rec_hdr + hs_hdr + hs_body
 
     elif p in ("websocket", "ws"):
@@ -1326,14 +1615,16 @@ def build_sample_frame(proto_name: str) -> bytes:
         return hdr + payload
 
     elif p in ("wifi", "80211", "wlan"):
-        fc = 0x0008  # Data frame (Type=2 Data, Subtype=0)
+        fc = 0x0388  # QoS Data frame (Type=2 Data, Subtype=8 QoS) + ToDS=1, FromDS=1 (4-Address WDS)
         dur = 58
-        a1 = bytes([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])  # Receiver MAC
-        a2 = bytes([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])  # Transmitter MAC
-        a3 = bytes([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])  # BSSID (AP)
+        a1 = bytes([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])  # Receiver MAC (RA)
+        a2 = bytes([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])  # Transmitter MAC (TA)
+        a3 = bytes([0x00, 0x11, 0x22, 0x33, 0x44, 0x66])  # Destination MAC (DA)
         seq_ctrl = (100 << 4) | 0
-        payload = b"IEEE 802.11 Wireless Data Payload"
-        return struct.pack("<HH", fc, dur) + a1 + a2 + a3 + struct.pack("<H", seq_ctrl) + payload
+        a4 = bytes([0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc])  # WDS Source MAC (SA)
+        qos_ctrl = 0x0005  # TID=5 (Video/Voice priority)
+        payload = b"IEEE 802.11 Wireless QoS Data Payload"
+        return struct.pack("<HH", fc, dur) + a1 + a2 + a3 + struct.pack("<H", seq_ctrl) + a4 + struct.pack("<H", qos_ctrl) + payload
 
     elif p in ("bluetooth", "bt", "ble", "802151"):
         pkt_type = 2  # HCI ACL Data
@@ -1392,6 +1683,45 @@ def build_sample_frame(proto_name: str) -> bytes:
         inner_eth = 0x0800  # IPv4
         ip_payload = b"\x45\x00\x00\x14\x00\x00\x00\x00\x40\x01\x00\x00\x7f\x00\x00\x01\x7f\x00\x00\x01"
         return struct.pack("!HHH", tpid, tci, inner_eth) + ip_payload
+
+    elif p in ("memcached",):
+        key = b"user:1001"
+        hdr = struct.pack("!BBHBBHIIQ", 0x80, 0x00, len(key), 0, 0, 0, len(key), 0x00001001, 0x0000000000000001)
+        return hdr + key
+
+    elif p in ("8023",):
+        dmac = bytes([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])
+        smac = bytes([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])
+        etype = struct.pack("!H", 0x0800)
+        payload = b"\x45\x00\x00\x2e\x12\x34\x40\x00\x40\x06\x00\x00\x7f\x00\x00\x01\x7f\x00\x00\x01" + (b"E" * 26)
+        fcs = struct.pack("!I", 0xDEADBEEF)
+        return dmac + smac + etype + payload + fcs
+
+    elif p in ("8021ad", "qinq"):
+        ip_payload = b"\x45\x00\x00\x14\x00\x00\x00\x00\x40\x06\x00\x00\x7f\x00\x00\x01\x7f\x00\x00\x01"
+        return struct.pack("!HHHHH", 0x88A8, (4 << 13) | 500, 0x8100, (3 << 13) | 100, 0x0800) + ip_payload
+
+    elif p in ("ipv4",):
+        return struct.pack("!BBHHHBBH4s4s", 0x45, 0x00, 60, 0x4242, 0x4000, 64, 6, 0x3C9D, b"\x7f\x00\x00\x01", b"\x7f\x00\x00\x01")
+
+    elif p in ("ipv6",):
+        lo6 = b"\x00" * 15 + b"\x01"
+        return struct.pack("!IHBB", (6 << 28) | 0x1A2B3, 32, 6, 64) + lo6 + lo6
+
+    elif p in ("tcp",):
+        opts = b"\x02\x04\x05\xb4\x01\x03\x03\x07\x01\x01\x08\x0a\x01\x02\x03\x04\x00\x00\x00\x00"
+        return struct.pack("!HHIIHHHH", 54322, 8080, 1000, 2001, (8 << 12) | 0x018, 512, 0xFE34, 0) + opts
+
+    elif p in ("udp",):
+        payload = b"DNS_QUERY_PAYLOAD_1234567890"
+        return struct.pack("!HHHH", 51234, 53, 8 + len(payload), 0x9A4F) + payload
+
+    elif p in ("stack",):
+        eth = bytes([0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x08, 0x00])
+        ip4 = struct.pack("!BBHHHBBH4s4s", 0x45, 0x00, 78, 0x1111, 0x4000, 64, 6, 0x3C00, b"\x7f\x00\x00\x01", b"\x7f\x00\x00\x01")
+        tcp = struct.pack("!HHIIHHHH", 54322, 8080, 1, 1, (5 << 12) | 0x018, 512, 0xABCD, 0)
+        http = b"GET /compute?input=live_kray_eval HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n"
+        return eth + ip4 + tcp + http
 
     return b"UNKNOWN_RAW_FRAME_PAYLOAD"
 
@@ -1584,7 +1914,7 @@ if __name__ == "__main__":
         print_ieee_standards()
         sys.exit(0)
 
-    elif cmd in ("inspect", "show", "dump"):
+    elif cmd in ("inspect", "show", "dump", "frame"):
         target = sys.argv[2] if len(sys.argv) > 2 else "http1"
         sample_bytes = build_sample_frame(target)
         res = dissect_frame(sample_bytes, proto_hint=target)

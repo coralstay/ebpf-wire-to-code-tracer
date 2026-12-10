@@ -27,26 +27,31 @@ static void sweep_stale_flows(int flow_map_fd, uint64_t max_age_ns)
     if (flow_map_fd < 0)
         return;
 
-    struct flow_key_t key, next_key;
-    bool has_key = false;
+    struct flow_key_t cur_key, next_key;
     uint32_t evicted = 0;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 
-    memset(&key, 0, sizeof(key));
-    while (bpf_map_get_next_key(flow_map_fd, has_key ? &key : NULL, &next_key) == 0) {
-        has_key = true;
-        key = next_key;
+    memset(&cur_key, 0, sizeof(cur_key));
+    if (bpf_map_get_next_key(flow_map_fd, NULL, &cur_key) != 0)
+        return;
+
+    while (1) {
+        bool has_next = (bpf_map_get_next_key(flow_map_fd, &cur_key, &next_key) == 0);
 
         struct flow_state_t state;
-        if (bpf_map_lookup_elem(flow_map_fd, &key, &state) == 0) {
-            uint64_t ref_ts = state.tcp_rcv_ts ? state.tcp_rcv_ts : state.xdp_ts;
+        if (bpf_map_lookup_elem(flow_map_fd, &cur_key, &state) == 0) {
+            uint64_t ref_ts = state.tcp_rcv_ts ? state.tcp_rcv_ts
+                              : (state.ip_rcv_ts ? state.ip_rcv_ts : state.xdp_ts);
             if (ref_ts > 0 && (now_ns > ref_ts) && (now_ns - ref_ts > max_age_ns)) {
-                bpf_map_delete_elem(flow_map_fd, &key);
+                bpf_map_delete_elem(flow_map_fd, &cur_key);
                 evicted++;
             }
         }
+        if (!has_next)
+            break;
+        cur_key = next_key;
     }
 
     if (evicted > 0 && config.verbose) {

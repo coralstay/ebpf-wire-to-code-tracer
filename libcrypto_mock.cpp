@@ -12,7 +12,7 @@
 
 static __attribute__((noinline)) int verify_hmac_signature_internal(const char *token, size_t len) {
     volatile uint64_t acc = 0xCBF29CE484222325ULL;
-    for (size_t round = 0; round < 2048; ++round) {
+    for (size_t round = 0; round < 8192; ++round) {
         for (size_t i = 0; i < len; ++i) {
             acc ^= static_cast<uint64_t>(static_cast<unsigned char>(token[i]));
             acc *= 0x100000001B3ULL;

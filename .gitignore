@@ -1,6 +1,13 @@
 # Reference materials (large PDFs, kernel source trees, external docs)
 /references/*
 !/references/*.md
+!/references/specifications/
+!/references/kernel_architecture/
+!/references/ebpf_internals/
+!/references/runtime_abi/
+!/references/audit_and_verification/
+!/references/experiment_archives/
+/references/experiment_archives/raw_transcripts/*.jsonl
 
 # Python & C/BPF build artifacts
 __pycache__/
