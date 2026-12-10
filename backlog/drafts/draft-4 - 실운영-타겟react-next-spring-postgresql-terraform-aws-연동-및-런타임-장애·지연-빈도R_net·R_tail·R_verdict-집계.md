@@ -22,7 +22,7 @@ dependencies:
 ## 배경 (Why · 2026-12-11 미연결 현황)
 현재 `ebpf-wire-to-code-tracer`(`kray`)는 자체 Rocky Linux 9.8 VM 5대 검증 시나리오(`krayctl verify 1..5`)와 `mock_server`를 대상으로만 동작하며, **실제 운영 서비스가 될 `24 react-next-spring-postgresql-terraform-aws`(Spring Boot 4 · PostgreSQL 18 · Rocky VM `k3s`)와는 아직 연결되어 있지 않다.**
 
-그 결과 워크스페이스 통합 원장(`github-gardenning/PROJECT_LIMITS_AND_IDEAS.md` §0.3 기둥 C)의 실서비스 런타임 장애·지연 빈도 3개 지표(`R_net`, `R_tail`, `R_verdict`)가 모두 `미연결(측정 불가)` 상태다. `DRAFT-1`(소형 cgroup RingBuf 동적 축소) · `DRAFT-2`(Zero-Drop SLA) · `DRAFT-3`(커널 내 L2~L7 히스토그램 + Tail Exemplar) 위에서 실제 타겟 워크로드에 비침습적으로 부착해 실서비스 장애 빈도를 정량 계측해야 한다.
+그 결과 워크스페이스 통합 Record(`github-gardenning/PROJECT_LIMITS_AND_IDEAS.md` §0.3 기둥 C)의 실서비스 런타임 장애·지연 빈도 3개 지표(`R_net`, `R_tail`, `R_verdict`)가 모두 `미연결(측정 불가)` 상태다. `DRAFT-1`(소형 cgroup RingBuf 동적 축소) · `DRAFT-2`(Zero-Drop SLA) · `DRAFT-3`(커널 내 L2~L7 히스토그램 + Tail Exemplar) 위에서 실제 타겟 워크로드에 비침습적으로 부착해 실서비스 장애 빈도를 정량 계측해야 한다.
 
 ## 핵심 해결 과제 (How)
 1. **비침습 타겟 부착 프로파일 정의**:
