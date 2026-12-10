@@ -13,7 +13,8 @@ references/
 ├── specifications/                              # [Pillar 1] Protocols & Telemetry Standards
 │   ├── 01_protocol_rfcs_and_framing.md          # L4/L7 RFCs (RFC 9293 TCP, RFC 9112 HTTP/1.1, RFC 9113 HTTP/2, RFC 8446 TLS)
 │   ├── 02_telemetry_contracts_and_w3c.md        # W3C Trace Context, 3-tier lifecycle separation, binary event schema
-│   └── 03_iana_assigned_numbers_matrix.md      # IANA Port & Protocol Registries (constant resolution)
+│   ├── 03_iana_assigned_numbers_matrix.md      # IANA Port & Protocol Registries (constant resolution)
+│   └── 04_adr_track_c_always_on_roadmap_and_boundaries.md # ADR-01: Track C Always-On Histogram & SLA Roadmap + Non-Goals
 │
 ├── kernel_architecture/                         # [Pillar 2] Linux Kernel Physical Execution Models
 │   ├── 01_skb_lifecycle_and_memory.md          # SKB linear headlen vs non-linear frags, GSO/GRO offloads
