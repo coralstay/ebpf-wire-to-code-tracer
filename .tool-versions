@@ -1,3 +1,4 @@
 # @oss cpp     libbpf           v1.8.0
 # @oss cpp     bpftool          v7.8.1
 # @oss cpp     bcc              v0.34.0
+python 3.14.11
