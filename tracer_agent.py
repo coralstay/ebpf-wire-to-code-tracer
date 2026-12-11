@@ -4429,7 +4429,12 @@ def main() -> None:
         print(json.dumps(discover_ports_and_protocols(), indent=2))
         return
 
-    port_num = 0 if str(args.port).lower() == "all" else int(str(args.port).split(",")[0])
+    try:
+        parsed_ports = parse_port_spec(args.port)
+    except ValueError as exc:
+        sys.stderr.write(f"[-] Error: {exc}\n")
+        sys.exit(2)
+    port_num = parsed_ports[0]
     initial_fast_mode = False if args.compare else args.fast_mode
     try:
         diag = run_tracer_pipeline(
@@ -4503,7 +4508,7 @@ def main() -> None:
             line = line.strip()
             if not line:
                 continue
-            resp = mcp.handle_jsonrpc(json.loads(line))
+            resp = mcp.handle_jsonrpc(line)
             print(json.dumps(resp), flush=True)
     elif args.ui == "web" or args.serve == "rest":
         import signal as _signal
@@ -4543,8 +4548,6 @@ def main() -> None:
                 srv.server_close()
             except Exception:
                 pass
-        srv.shutdown()
-        srv.server_close()
     else:
         print_seven_layer_matrix(diag)
 

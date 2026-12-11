@@ -369,7 +369,7 @@ def dissect_http2(data: bytes) -> DissectedFrame:
             dlen = (dhdr[0] << 16) | (dhdr[1] << 8) | dhdr[2]
             dtype = dhdr[3]
             dstream = struct.unpack("!I", dhdr[5:9])[0] & 0x7FFFFFFF
-            if dtype == 0 and len(data) >= next_off + 9 + 5:
+            if dtype == 0 and dlen >= 5 and len(data) >= next_off + 9 + 5:
                 gdata = data[next_off + 9:next_off + 9 + dlen]
                 comp_flag = gdata[0]
                 msg_len = struct.unpack("!I", gdata[1:5])[0]
@@ -439,7 +439,7 @@ def dissect_tls(data: bytes) -> DissectedFrame:
                             end_pos = min(len(data), pos + ext_total)
                             while pos + 4 <= end_pos:
                                 etype, elen = struct.unpack("!HH", data[pos:pos + 4])
-                                edata = data[pos + 4:pos + 4 + elen]
+                                edata = data[pos + 4:min(end_pos, pos + 4 + elen)]
                                 if etype == 0x0000 and len(edata) >= 5:  # SNI
                                     sni_len = struct.unpack("!H", edata[3:5])[0]
                                     sni_host = edata[5:5 + sni_len].decode("utf-8", errors="replace")
@@ -632,7 +632,12 @@ def dissect_postgres(data: bytes) -> DissectedFrame:
     frame = DissectedFrame("postgres", "PostgreSQL", "L7 (Application)", "PostgreSQL Message")
     frame.raw_data = data
 
-    if len(data) >= 5:
+    if len(data) >= 8 and struct.unpack("!I", data[4:8])[0] == 0x00030000:  # Startup Packet (no type byte)
+        pkt_len = struct.unpack("!I", data[:4])[0]
+        frame.summary = "Postgres: StartupMessage (v3.0)"
+        frame.add_field("Packet Length", pkt_len, data[:4].hex())
+        frame.add_field("Protocol Version", "3.0 (0x00030000)", data[4:8].hex())
+    elif len(data) >= 5:
         msg_type = chr(data[0]) if 32 <= data[0] <= 126 else f"0x{data[0]:02x}"
         msg_len = struct.unpack("!I", data[1:5])[0]
 
@@ -651,13 +656,6 @@ def dissect_postgres(data: bytes) -> DissectedFrame:
             query = data[5:].rstrip(b"\x00").decode("latin1", errors="replace")
             frame.summary = f"Postgres Query: {query[:60]}"
             frame.add_field("SQL Query", query)
-    elif len(data) >= 8: # Startup Packet (no type byte)
-        pkt_len = struct.unpack("!I", data[:4])[0]
-        proto_ver = struct.unpack("!I", data[4:8])[0]
-        if proto_ver == 0x00030000:
-            frame.summary = "Postgres: StartupMessage (v3.0)"
-            frame.add_field("Packet Length", pkt_len, data[:4].hex())
-            frame.add_field("Protocol Version", "3.0 (0x00030000)", data[4:8].hex())
     return frame
 
 

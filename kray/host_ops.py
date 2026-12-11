@@ -158,50 +158,7 @@ def cmd_trace(args: list[str]) -> int:
     if "-h" in args or "--help" in args:
         return help_trace()
 
-    daemon_args: list[str] = []
-    custom_url = "/compute?input=live_kray_eval"
-    json_mode = False
-
-    idx = 0
-    while idx < len(args):
-        tok = args[idx]
-        if tok in ("-L", "--layer") and idx + 1 < len(args):
-            daemon_args.extend(["-L", args[idx + 1]])
-            idx += 2
-        elif tok.startswith("--layer="):
-            daemon_args.extend(["-L", tok.split("=", 1)[1]])
-            idx += 1
-        elif tok in ("-p", "--port") and idx + 1 < len(args):
-            daemon_args.extend(["-p", args[idx + 1]])
-            idx += 2
-        elif tok.startswith("--port="):
-            daemon_args.extend(["-p", tok.split("=", 1)[1]])
-            idx += 1
-        elif tok in (
-            "-t", "--pid", "-i", "--iface", "-b", "--binary", "-s", "--symbol",
-            "-o", "--offset", "-m", "--min-latency-us", "-d", "--duration", "-c", "--max-events"
-        ) and idx + 1 < len(args):
-            daemon_args.extend([tok, args[idx + 1]])
-            idx += 2
-        elif tok in ("-j", "--json"):
-            json_mode = True
-            daemon_args.append(tok)
-            idx += 1
-        elif tok in ("-v", "--verbose"):
-            daemon_args.append(tok)
-            idx += 1
-        elif tok in ("-u", "--url") and idx + 1 < len(args):
-            custom_url = args[idx + 1]
-            idx += 2
-        elif tok.startswith("--url="):
-            custom_url = tok.split("=", 1)[1]
-            idx += 1
-        elif tok.startswith("http") or tok.startswith("/"):
-            custom_url = tok
-            idx += 1
-        else:
-            daemon_args.append(tok)
-            idx += 1
+    daemon_args, custom_url, json_mode = parse_trace_cli_args(args)
 
     print_banner()
     if json_mode:
@@ -419,3 +376,56 @@ def cmd_uninstall(args: list[str]) -> int:
     else:
         print(f"{YELLOW}[-] 'krayctl' not found in {target_dir}{NC}")
     return EX_OK
+
+
+def parse_trace_cli_args(args: list[str]) -> tuple[list[str], str, bool]:
+    """Parse krayctl trace CLI options into (daemon_args, custom_url, json_mode)."""
+    daemon_args: list[str] = []
+    custom_url = "/compute?input=live_kray_eval"
+    json_mode = False
+
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok in ("-L", "--layer") and idx + 1 < len(args):
+            daemon_args.extend(["-L", args[idx + 1]])
+            idx += 2
+        elif tok.startswith("--layer="):
+            daemon_args.extend(["-L", tok.split("=", 1)[1]])
+            idx += 1
+        elif tok in ("-p", "--port") and idx + 1 < len(args):
+            daemon_args.extend(["-p", args[idx + 1]])
+            idx += 2
+        elif tok.startswith("--port="):
+            daemon_args.extend(["-p", tok.split("=", 1)[1]])
+            idx += 1
+        elif tok in (
+            "-t", "--pid", "-i", "--iface", "-b", "--binary", "-s", "--symbol",
+            "-o", "--offset", "-m", "--min-latency-us", "-d", "--duration", "-c", "--max-events",
+            "--ringbuf-mb",
+        ) and idx + 1 < len(args):
+            daemon_args.extend([tok, args[idx + 1]])
+            idx += 2
+        elif tok.startswith("--ringbuf-mb="):
+            daemon_args.extend(["--ringbuf-mb", tok.split("=", 1)[1]])
+            idx += 1
+        elif tok in ("-j", "--json"):
+            json_mode = True
+            daemon_args.append(tok)
+            idx += 1
+        elif tok in ("-v", "--verbose"):
+            daemon_args.append(tok)
+            idx += 1
+        elif tok in ("-u", "--url") and idx + 1 < len(args):
+            custom_url = args[idx + 1]
+            idx += 2
+        elif tok.startswith("--url="):
+            custom_url = tok.split("=", 1)[1]
+            idx += 1
+        elif tok.startswith("http") or tok.startswith("/"):
+            custom_url = tok
+            idx += 1
+        else:
+            daemon_args.append(tok)
+            idx += 1
+    return daemon_args, custom_url, json_mode

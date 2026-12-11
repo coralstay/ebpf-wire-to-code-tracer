@@ -37,7 +37,7 @@ SSH_TARGET = os.getenv("KRAY_HOST", "ebpf-vm")
 REMOTE_DIR = os.getenv("KRAY_DIR", "ebpf-wire-to-code-tracer")
 
 
-def run_local(cmd_args: str) -> subprocess.CompletedProcess:
+def run_local(cmd_args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """Run local krayctl command without a shell and capture stdout/stderr."""
     cmd_list = [sys.executable, KRAYCTL, *shlex.split(cmd_args)] if cmd_args else [sys.executable, KRAYCTL]
     return subprocess.run(
@@ -45,7 +45,8 @@ def run_local(cmd_args: str) -> subprocess.CompletedProcess:
         shell=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True
+        text=True,
+        env=env,
     )
 
 
@@ -184,6 +185,7 @@ class TestAllCommandScenarios(unittest.TestCase):
         res = run_local("help trace")
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("krayctl-trace", res.stdout)
+        self.assertIn("--ringbuf-mb", res.stdout)
 
     def test_scen_12_help_proto(self):
         """Scenario 12: 'krayctl help proto' prints proto command synopsis and exits 0."""
@@ -366,8 +368,8 @@ class TestAllCommandScenarios(unittest.TestCase):
         self.assertEqual(len(res.stderr.strip()), 0)
 
     def test_scen_56_to_61_daemon_missing_arguments(self):
-        """Scenarios 56..61: Options requiring arguments (-p, -t, -L, -i, -b, -o) return EX_USAGE (64)."""
-        for flag in ["-p", "-t", "-L", "-i", "-b", "-o"]:
+        """Scenarios 56..61: Options requiring arguments (-p, -t, -L, -i, -b, -o, --ringbuf-mb) return EX_USAGE (64)."""
+        for flag in ["-p", "-t", "-L", "-i", "-b", "-o", "--ringbuf-mb"]:
             with self.subTest(flag=flag):
                 res = run_daemon_remote(flag)
                 self.assertEqual(res.returncode, EX_USAGE)
@@ -384,7 +386,7 @@ class TestAllCommandScenarios(unittest.TestCase):
                 self.assertEqual(len(res.stdout.strip()), 0)
 
     def test_scen_64_to_67_daemon_out_of_range_values(self):
-        """Scenarios 64..67: Out-of-range port and layer numbers return EX_USAGE (64)."""
+        """Scenarios 64..67: Out-of-range port, layer, and --ringbuf-mb values return EX_USAGE (64)."""
         bad_args = [
             ("-p 99999", "invalid port value"),
             ("-p -1", "invalid port value"),
@@ -393,6 +395,15 @@ class TestAllCommandScenarios(unittest.TestCase):
             ("-L 0", "invalid layer"),
             ("-L 8", "invalid layer"),
             ("-L invalid_layer", "invalid layer"),
+            ("--ringbuf-mb 0", "invalid ringbuf-mb value"),
+            ("--ringbuf-mb -1", "invalid ringbuf-mb value"),
+            ("--ringbuf-mb -4", "invalid ringbuf-mb value"),
+            ("--ringbuf-mb 3", "invalid ringbuf-mb value"),
+            ("--ringbuf-mb 5", "invalid ringbuf-mb value"),
+            ("--ringbuf-mb 6", "invalid ringbuf-mb value"),
+            ("--ringbuf-mb 512", "invalid ringbuf-mb value"),
+            ("--ringbuf-mb 4abc", "invalid ringbuf-mb value"),
+            ("--ringbuf-mb abc", "invalid ringbuf-mb value"),
         ]
         for arg_str, expected_err in bad_args:
             with self.subTest(arg_str=arg_str):
@@ -415,7 +426,7 @@ class TestAllCommandScenarios(unittest.TestCase):
         self.assertEqual(res.returncode, EX_NOPERM)
 
     def test_scen_70_to_81_daemon_valid_layer_names(self):
-        """Scenarios 70..81: All 12 valid layer names parse cleanly and advance to preflight."""
+        """Scenarios 70..81: All 12 valid layer names and valid power-of-2 --ringbuf-mb values parse cleanly and advance to preflight."""
         layer_names = [
             "l2", "xdp", "l3", "ip", "l4", "tcp",
             "l5", "socket", "l6", "sched", "l7", "uprobe"
@@ -423,6 +434,10 @@ class TestAllCommandScenarios(unittest.TestCase):
         for layer in layer_names:
             with self.subTest(layer=layer):
                 res = run_daemon_remote(f"-L {layer}")
+                self.assertEqual(res.returncode, EX_NOPERM)
+        for rb_mb in ["1", "2", "4", "8"]:
+            with self.subTest(ringbuf_mb=rb_mb):
+                res = run_daemon_remote(f"--ringbuf-mb {rb_mb}")
                 self.assertEqual(res.returncode, EX_NOPERM)
 
     # --------------------------------------------------------------------------
@@ -500,16 +515,22 @@ class TestAllCommandScenarios(unittest.TestCase):
 
     def test_scen_98_idempotency_install_and_uninstall(self):
         """Scenario 98: Repeated install and uninstall calls are 100% idempotent and exit 0."""
-        # 1. Double uninstall (even when already absent)
-        u1 = run_local("uninstall --user")
-        u2 = run_local("uninstall --user")
-        self.assertEqual(u1.returncode, EX_OK)
-        self.assertEqual(u2.returncode, EX_OK)
-        # 2. Double install (replaces symlink cleanly without error)
-        i1 = run_local("install --user")
-        i2 = run_local("install --user")
-        self.assertEqual(i1.returncode, EX_OK)
-        self.assertEqual(i2.returncode, EX_OK)
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="kray_scen98_home_") as tmp_home:
+            iso_env = dict(os.environ, HOME=tmp_home)
+            # 1. Double uninstall (even when already absent)
+            u1 = run_local("uninstall --user", env=iso_env)
+            u2 = run_local("uninstall --user", env=iso_env)
+            self.assertEqual(u1.returncode, EX_OK)
+            self.assertEqual(u2.returncode, EX_OK)
+            # 2. Double install (replaces symlink cleanly without error)
+            i1 = run_local("install --user", env=iso_env)
+            i2 = run_local("install --user", env=iso_env)
+            self.assertEqual(i1.returncode, EX_OK)
+            self.assertEqual(i2.returncode, EX_OK)
+            link_dest = Path(tmp_home) / ".local" / "bin" / "krayctl"
+            self.assertTrue(link_dest.is_symlink())
+            self.assertEqual(link_dest.resolve(), Path(KRAYCTL).resolve())
 
     def test_scen_99_idempotency_sync_and_artifact_preservation(self):
         """Scenario 99: Repeated 'krayctl sync' is idempotent and preserves remote compiled binaries."""
@@ -728,9 +749,6 @@ class TestAllCommandScenarios(unittest.TestCase):
                     if not target_file.is_file():
                         continue
 
-                    target_lines = _get_lines(target_file)
-                    total_lines = len(target_lines)
-
                     # Invariant C1: Code-filename label parity (prevent [tracer_daemon.c](.../daemon/daemon_formatter.h))
                     code_lbl = _extract_code_filename(label)
                     if code_lbl and code_lbl != target_file.name:
@@ -742,6 +760,8 @@ class TestAllCommandScenarios(unittest.TestCase):
                     if frag.startswith("L"):
                         lm = line_frag_re.match(frag)
                         if lm:
+                            target_lines = _get_lines(target_file)
+                            total_lines = len(target_lines)
                             start_l = int(lm.group(1))
                             end_l = int(lm.group(2)) if lm.group(2) else start_l
                             if not (1 <= start_l <= end_l <= total_lines):

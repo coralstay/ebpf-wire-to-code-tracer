@@ -23,7 +23,8 @@ def _read_first_line(path: str, default: str = "N/A") -> str:
     p = Path(path)
     if p.exists():
         try:
-            return p.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            return lines[0].strip() if lines else default
         except OSError:
             return default
     return default
@@ -32,7 +33,8 @@ def _read_first_line(path: str, default: str = "N/A") -> str:
 def _cmd_output_first_line(argv: list[str]) -> str:
     try:
         res = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
-        return res.stdout.splitlines()[0].strip() if res.stdout else "N/A"
+        lines = res.stdout.splitlines() if res.stdout else []
+        return lines[0].strip() if lines else "N/A"
     except OSError:
         return "N/A"
 
@@ -150,43 +152,9 @@ def _check_udp_listener(port_num: int) -> tuple[bool, bool]:
 
 def remote_trace(args: list[str]) -> int:
     os.chdir(WORKSPACE_DIR)
-    custom_url = "/compute?input=live_kray_eval"
-    daemon_args: list[str] = []
-    json_mode = False
-    no_autostart = False
-    proto_filter = "all"
-
-    idx = 0
-    while idx < len(args):
-        tok = args[idx]
-        if tok == "--no-autostart":
-            no_autostart = True
-            idx += 1
-        elif tok == "--proto" and idx + 1 < len(args):
-            proto_filter = args[idx + 1].lower()
-            idx += 2
-        elif tok.startswith("--proto="):
-            proto_filter = tok.split("=", 1)[1].lower()
-            idx += 1
-        elif tok in ("--custom-url", "-u", "--url") and idx + 1 < len(args):
-            custom_url = args[idx + 1]
-            idx += 2
-        elif tok.startswith("--url="):
-            custom_url = tok.split("=", 1)[1]
-            idx += 1
-        elif tok in ("-o", "--offset") and idx + 1 < len(args):
-            off_str = args[idx + 1]
-            if "./mock_server" in args or "mock_server" in args:
-                off_str = _resolve_elf_hex_offset("./mock_server", "execute_storage_query", off_str)
-            elif "./libcrypto_mock.so" in args or "libcrypto_mock.so" in args:
-                off_str = _resolve_elf_hex_offset("./libcrypto_mock.so", "verify_request_token", off_str)
-            daemon_args.extend([tok, off_str])
-            idx += 2
-        else:
-            if tok in ("-j", "--json"):
-                json_mode = True
-            daemon_args.append(tok)
-            idx += 1
+    daemon_args, custom_url, json_mode, no_autostart, proto_filter = parse_remote_trace_args(
+        args, resolve_offset=True
+    )
 
     # Pre-flight cleanup: NEVER kill an existing external target (including pre-launched mock_server)
     # when --no-autostart was requested!
@@ -363,6 +331,8 @@ def remote_trace(args: list[str]) -> int:
 
     if daemon_proc.returncode not in (0, None):
         err_txt = err_log_path.read_text(encoding="utf-8", errors="replace") if err_log_path.exists() else ""
+        if not err_txt.strip() and log_path.exists():
+            err_txt = log_path.read_text(encoding="utf-8", errors="replace")
         if server_proc is not None:
             server_proc.kill()
             server_proc.wait()
@@ -877,11 +847,58 @@ def remote_verify_batch(start_id: int = 1, end_id: int = 100) -> int:
     return 0
 
 
-def main() -> int:
-    if len(sys.argv) < 2:
+def parse_remote_trace_args(
+    args: list[str],
+    resolve_offset: bool = True,
+) -> tuple[list[str], str, bool, bool, str]:
+    """Parse remote_trace CLI tokens into (daemon_args, custom_url, json_mode, no_autostart, proto_filter)."""
+    custom_url = "/compute?input=live_kray_eval"
+    daemon_args: list[str] = []
+    json_mode = False
+    no_autostart = False
+    proto_filter = "all"
+
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--no-autostart":
+            no_autostart = True
+            idx += 1
+        elif tok == "--proto" and idx + 1 < len(args):
+            proto_filter = args[idx + 1].lower()
+            idx += 2
+        elif tok.startswith("--proto="):
+            proto_filter = tok.split("=", 1)[1].lower()
+            idx += 1
+        elif tok in ("--custom-url", "-u", "--url") and idx + 1 < len(args):
+            custom_url = args[idx + 1]
+            idx += 2
+        elif tok.startswith("--url="):
+            custom_url = tok.split("=", 1)[1]
+            idx += 1
+        elif tok in ("-o", "--offset") and idx + 1 < len(args):
+            off_str = args[idx + 1]
+            if resolve_offset:
+                if "./mock_server" in args or "mock_server" in args:
+                    off_str = _resolve_elf_hex_offset("./mock_server", "execute_storage_query", off_str)
+                elif "./libcrypto_mock.so" in args or "libcrypto_mock.so" in args:
+                    off_str = _resolve_elf_hex_offset("./libcrypto_mock.so", "verify_request_token", off_str)
+            daemon_args.extend([tok, off_str])
+            idx += 2
+        else:
+            if tok in ("-j", "--json"):
+                json_mode = True
+            daemon_args.append(tok)
+            idx += 1
+    return daemon_args, custom_url, json_mode, no_autostart, proto_filter
+
+
+def main(argv: list[str] | None = None) -> int:
+    cli_args = sys.argv[1:] if argv is None else list(argv)
+    if not cli_args:
         return 2
-    action = sys.argv[1]
-    rest = sys.argv[2:]
+    action = cli_args[0]
+    rest = cli_args[1:]
     if action == "status":
         return remote_status()
     if action == "build":
@@ -907,8 +924,15 @@ def main() -> int:
     if action == "test-verdict-and-max-events":
         return remote_test_verdict_and_max_events()
     if action == "verify-batch":
-        s_id = int(rest[0]) if len(rest) >= 1 else 1
-        e_id = int(rest[1]) if len(rest) >= 2 else 100
+        try:
+            s_id = int(rest[0]) if len(rest) >= 1 else 1
+            e_id = int(rest[1]) if len(rest) >= 2 else 100
+        except ValueError:
+            sys.stderr.write("Error: verify-batch expects integer start_id and end_id (1..100)\n")
+            return 2
+        if not (1 <= s_id <= e_id <= 100):
+            sys.stderr.write(f"Error: verify-batch range out of bounds ({s_id}..{e_id}); must satisfy 1 <= start <= end <= 100\n")
+            return 2
         return remote_verify_batch(s_id, e_id)
     return 2
 
