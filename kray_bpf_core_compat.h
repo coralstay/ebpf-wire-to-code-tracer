@@ -10,10 +10,30 @@
 #define barrier() asm volatile("" ::: "memory")
 #endif
 
+/*
+ * Stable ABI layout for tracepoint tcp:tcp_retransmit_skb across Linux 5.8..6.18+:
+ * Linux 5.14-6.8 emitted `struct trace_event_raw_tcp_event_sk_skb`, while Linux 6.9+
+ * split the event into `struct trace_event_raw_tcp_retransmit_skb` with the exact
+ * same leading fields (appending `int err` at the tail).
+ */
+struct kray_tp_tcp_retransmit_skb {
+    struct trace_entry ent;
+    const void *skbaddr;
+    const void *skaddr;
+    int state;
+    __u16 sport;
+    __u16 dport;
+    __u16 family;
+    __u8 saddr[4];
+    __u8 daddr[4];
+    __u8 saddr_v6[16];
+    __u8 daddr_v6[16];
+};
+
 #define tp_args_net_netif_receive_skb_t        struct trace_event_raw_net_dev_template
 #define tp_args_net_net_dev_queue_t            struct trace_event_raw_net_dev_template
 #define tp_args_net_net_dev_xmit_t             struct trace_event_raw_net_dev_xmit
-#define tp_args_tcp_tcp_retransmit_skb_t       struct trace_event_raw_tcp_event_sk_skb
+#define tp_args_tcp_tcp_retransmit_skb_t       struct kray_tp_tcp_retransmit_skb
 #define tp_args_sock_inet_sock_set_state_t     struct trace_event_raw_inet_sock_set_state
 #define tp_args_skb_kfree_skb_t                struct trace_event_raw_kfree_skb
 #define tp_args_skb_skb_copy_datagram_iovec_t  struct trace_event_raw_skb_copy_datagram_iovec
