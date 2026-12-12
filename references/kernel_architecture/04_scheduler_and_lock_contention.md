@@ -29,9 +29,13 @@ In microservices, network latency anomalies are frequently caused not by network
 
 ### 1.1 eBPF Tracing Formula
 * **Runqueue Latency**:
-  $$\text{Latency}_{\text{runqueue}} = \text{Time}(\texttt{sched\_switch into PID}) - \text{Time}(\texttt{sched\_wakeup on PID})$$
+
+```math
+\text{Latency}_{\text{runqueue}} = \text{Time}(\texttt{sched\_switch into PID}) - \text{Time}(\texttt{sched\_wakeup on PID})
+```
+
 * **CPU Migration Penalty**:
-  If the previous CPU of the task $\neq$ current CPU, cache lines (L1/L2 data caches) are invalidated, resulting in a 2–5$\mu$s memory stall during initial packet processing.
+  If the previous CPU of the task $`\neq`$ current CPU, cache lines (L1/L2 data caches) are invalidated, resulting in a 2–5$`\mu`$s memory stall during initial packet processing.
 
 ---
 

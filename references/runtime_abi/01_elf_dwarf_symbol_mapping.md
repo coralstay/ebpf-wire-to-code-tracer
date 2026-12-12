@@ -14,7 +14,10 @@ To trace user-space application code using `uprobe` / `uretprobe`:
    * `.dynsym` (Dynamic Symbol Table): Contains exported symbols, shared library hooks (e.g. `SSL_read`, `malloc`).
 3. **DWARF Debug Information (`.debug_info`, `.debug_line`)**:
    * Contains the mapping between memory instruction pointers (`rip`) and source file paths/line numbers:
-     $$\text{Instruction Pointer (RIP)} \longrightarrow (\texttt{server.cpp},\, \text{Line 142})$$
+
+```math
+\text{Instruction Pointer (RIP)} \longrightarrow (\texttt{server.cpp},\, \text{Line 142})
+```
 
 ---
 
@@ -51,4 +54,7 @@ int BPF_UPROBE(probe_ssl_write, void *ssl, const void *buf, int num)
 * Modern binaries are compiled with `-fPIE` (Position Independent Executable).
 * Base addresses are randomized at runtime via Address Space Layout Randomization (ASLR).
 * When calculating uprobe attachment addresses:
-  $$\text{Target Virtual Address} = \text{ASLR Base Address from } \texttt{/proc/<pid>/maps} + \text{ELF Symbol Offset}$$
+
+```math
+\text{Target Virtual Address} = \text{ASLR Base Address from } \texttt{/proc/<pid>/maps} + \text{ELF Symbol Offset}
+```

@@ -8,9 +8,16 @@
 ## 1. The Thread-to-Request Illusion
 
 In traditional synchronous multi-threaded applications (e.g. Apache MPM, Spring Boot on Tomcat with platform threads):
-$$\text{One Request} \equiv \text{One OS Thread (TID)}$$
+
+```math
+\text{One Request} \equiv \text{One OS Thread (TID)}
+```
+
 In modern asynchronous microservices, this identity breaks completely:
-$$\text{One OS Thread (TID)} \equiv \text{Hundreds of Concurrent Interleaved Requests}$$
+
+```math
+\text{One OS Thread (TID)} \equiv \text{Hundreds of Concurrent Interleaved Requests}
+```
 
 ```
 Thread TID 1042
