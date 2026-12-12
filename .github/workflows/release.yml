@@ -56,7 +56,7 @@ jobs:
             -v /sys/kernel/btf:/sys/kernel/btf:ro \
             -w /work \
             -e RELEASE_TAG="${{ steps.meta.outputs.tag }}" \
-            -e TARGET_ARCH="${{ matrix.arch }}" \
+            -e PKG_ARCH="${{ matrix.arch }}" \
             alpine:3.21 sh -eu -c '
               apk add --no-cache \
                 build-base clang llvm make bpftool linux-headers \
@@ -98,7 +98,7 @@ jobs:
               python3 scripts/package_release.py \
                 --version "$RELEASE_TAG" \
                 --target-os linux \
-                --target-arch "$TARGET_ARCH" \
+                --target-arch "$PKG_ARCH" \
                 --daemon-bin ./tracer_daemon \
                 --out-dir dist \
                 --no-checksums

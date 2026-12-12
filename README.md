@@ -116,7 +116,7 @@ krayctl verify list
 
 ### 설치 및 제거 (macOS / Linux 공통)
 ```bash
-# 1) 원격 한 줄 즉시 설치 (권장: GitHub Releases 사전 빌드 바이너리 + SHA256SUMS 검증, 리눅스 컴파일러 불필요)
+# 1) 원격 한 줄 즉시 설치 (권장: GitHub Releases musl 완전 정적 Linux 바이너리(공유 라이브러리 0개) + SHA256SUMS 검증)
 curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sh
 # 시스템 전역(/usr/local/bin) 또는 특정 버전 고정 설치 / 원격 제거:
 curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sudo sh -s -- --system
