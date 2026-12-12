@@ -23,9 +23,6 @@ jobs:
   build-linux:
     name: Build Linux CO-RE Static musl (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    container:
-      image: alpine:3.21
-      options: -v /sys/kernel/btf:/sys/kernel/btf:ro
     strategy:
       fail-fast: false
       matrix:
@@ -37,16 +34,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Install Alpine musl eBPF static build toolchain
-        run: |
-          apk add --no-cache \
-            build-base clang llvm make bpftool linux-headers \
-            elfutils-dev zlib-dev zlib-static zstd-dev zstd-static \
-            argp-standalone fts-dev musl-obstack-dev \
-            pkgconfig python3 tar gzip binutils git file
-          apk add --no-cache libbpf-dev libbpf-static || apk add --no-cache libbpf-dev || true
-          apk add --no-cache libelf-static || true
 
       - name: Resolve release tag
         id: meta
@@ -62,47 +49,60 @@ jobs:
           esac
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare static libbpf.a archive
+      - name: Build fully static musl CO-RE eBPF daemon in Alpine 3.21 container
         run: |
-          mkdir -p /tmp/libbpf-stage/usr/include /tmp/libbpf-stage/usr/lib
-          if [ -f /usr/lib/libbpf.a ]; then
-            echo "Using distro /usr/lib/libbpf.a"
-            cp /usr/lib/libbpf.a /tmp/libbpf-stage/usr/lib/libbpf.a
-            cp -R /usr/include/bpf /tmp/libbpf-stage/usr/include/bpf
-          else
-            echo "Building static libbpf v1.5.0 from source"
-            git clone --depth=1 --branch v1.5.0 https://github.com/libbpf/libbpf.git /tmp/libbpf
-            BUILD_STATIC_ONLY=y make -C /tmp/libbpf/src -j"$(nproc)" install \
-              DESTDIR=/tmp/libbpf-stage PREFIX=/usr LIBSUBDIR=lib
-          fi
-          ls -la /tmp/libbpf-stage/usr/lib/libbpf.a /usr/lib/libelf.a /usr/lib/libz.a /usr/lib/libzstd.a
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -v /sys/kernel/btf:/sys/kernel/btf:ro \
+            -w /work \
+            -e RELEASE_TAG="${{ steps.meta.outputs.tag }}" \
+            -e TARGET_ARCH="${{ matrix.arch }}" \
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache \
+                build-base clang llvm make bpftool linux-headers \
+                elfutils-dev zlib-dev zlib-static zstd-dev zstd-static \
+                argp-standalone fts-dev musl-obstack-dev \
+                pkgconfig python3 tar gzip binutils git file
+              apk add --no-cache libbpf-dev libbpf-static || apk add --no-cache libbpf-dev || true
+              apk add --no-cache libelf-static || true
 
-      - name: Build fully static musl CO-RE eBPF daemon (0 shared libs)
-        run: |
-          EXTRA_LIBS=""
-          for lib in /usr/lib/libargp.a /usr/lib/libfts.a /usr/lib/libobstack.a; do
-            if [ -f "$lib" ]; then
-              EXTRA_LIBS="$EXTRA_LIBS $lib"
-            fi
-          done
-          make clean
-          make tracer_daemon \
-            KRAY_DAEMON_CFLAGS="-static -I/tmp/libbpf-stage/usr/include" \
-            LIBBPF_LDFLAGS="/tmp/libbpf-stage/usr/lib/libbpf.a /usr/lib/libelf.a /usr/lib/libz.a /usr/lib/libzstd.a $EXTRA_LIBS"
-          ./tracer_daemon --version
-          file ./tracer_daemon
-          readelf -d ./tracer_daemon
-          readelf -d ./tracer_daemon | grep -qi "no dynamic section"
+              mkdir -p /tmp/libbpf-stage/usr/include /tmp/libbpf-stage/usr/lib
+              if [ -f /usr/lib/libbpf.a ]; then
+                echo "Using distro /usr/lib/libbpf.a"
+                cp /usr/lib/libbpf.a /tmp/libbpf-stage/usr/lib/libbpf.a
+                cp -R /usr/include/bpf /tmp/libbpf-stage/usr/include/bpf
+              else
+                echo "Building static libbpf v1.5.0 from source"
+                git clone --depth=1 --branch v1.5.0 https://github.com/libbpf/libbpf.git /tmp/libbpf
+                BUILD_STATIC_ONLY=y make -C /tmp/libbpf/src -j"$(nproc)" install \
+                  DESTDIR=/tmp/libbpf-stage PREFIX=/usr LIBSUBDIR=lib
+              fi
 
-      - name: Package Linux static musl release archive
-        run: |
-          python3 scripts/package_release.py \
-            --version "${{ steps.meta.outputs.tag }}" \
-            --target-os linux \
-            --target-arch "${{ matrix.arch }}" \
-            --daemon-bin ./tracer_daemon \
-            --out-dir dist \
-            --no-checksums
+              EXTRA_LIBS=""
+              for lib in /usr/lib/libargp.a /usr/lib/libfts.a /usr/lib/libobstack.a; do
+                if [ -f "$lib" ]; then
+                  EXTRA_LIBS="$EXTRA_LIBS $lib"
+                fi
+              done
+
+              make clean
+              make tracer_daemon \
+                KRAY_DAEMON_CFLAGS="-static -I/tmp/libbpf-stage/usr/include" \
+                LIBBPF_LDFLAGS="/tmp/libbpf-stage/usr/lib/libbpf.a /usr/lib/libelf.a /usr/lib/libz.a /usr/lib/libzstd.a $EXTRA_LIBS"
+
+              ./tracer_daemon --version
+              file ./tracer_daemon
+              readelf -d ./tracer_daemon
+              readelf -d ./tracer_daemon | grep -qi "no dynamic section"
+
+              python3 scripts/package_release.py \
+                --version "$RELEASE_TAG" \
+                --target-os linux \
+                --target-arch "$TARGET_ARCH" \
+                --daemon-bin ./tracer_daemon \
+                --out-dir dist \
+                --no-checksums
+            '
 
       - name: Upload Linux release tarball
         uses: actions/upload-artifact@v4
