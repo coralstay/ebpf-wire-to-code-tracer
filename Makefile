@@ -45,6 +45,7 @@ endif
 
 .PHONY: all clean bpf skeleton test vmtest vmtest-load help install install-cli install-daemon uninstall release-dist
 
+KRAY_DAEMON_CFLAGS ?=
 LIBBPF_LDFLAGS ?= -lbpf -lelf -lz
 
 PREFIX ?= /usr/local
@@ -103,7 +104,7 @@ progs-skeletons:
 	$(MAKE) -C progs all
 
 tracer_daemon: tracer_daemon.c tracer_kernel.skel.h daemon/daemon_types.h daemon/daemon_preflight.h daemon/daemon_sweeper.h daemon/daemon_hist.h daemon/daemon_formatter.h $(PROGS_SRCS)
-	$(CC) -O2 -g -Wall -Werror $< $(LIBBPF_LDFLAGS) -o $@
+	$(CC) -O2 -g -Wall -Werror $(KRAY_DAEMON_CFLAGS) $< $(LIBBPF_LDFLAGS) -o $@
 
 test_progs: test_progs.c tracer_kernel.skel.h progs-skeletons
 	$(CC) -O2 -g -Wall -Werror $< $(LIBBPF_LDFLAGS) -lpthread -o $@

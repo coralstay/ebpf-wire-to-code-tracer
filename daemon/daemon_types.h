@@ -9,7 +9,10 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <limits.h>
 #include <string.h>
+#include <strings.h>
 #include <signal.h>
 #include <unistd.h>
 #include <errno.h>
@@ -19,7 +22,37 @@
 #include <arpa/inet.h>
 #include <sys/resource.h>
 #include <getopt.h>
+#if defined(__has_include)
+#if __has_include(<sysexits.h>)
 #include <sysexits.h>
+#endif
+#else
+#include <sysexits.h>
+#endif
+#ifndef EX_OK
+#define EX_OK          0
+#endif
+#ifndef EX_USAGE
+#define EX_USAGE       64
+#endif
+#ifndef EX_DATAERR
+#define EX_DATAERR     65
+#endif
+#ifndef EX_NOINPUT
+#define EX_NOINPUT     66
+#endif
+#ifndef EX_UNAVAILABLE
+#define EX_UNAVAILABLE 69
+#endif
+#ifndef EX_SOFTWARE
+#define EX_SOFTWARE    70
+#endif
+#ifndef EX_OSERR
+#define EX_OSERR       71
+#endif
+#ifndef EX_NOPERM
+#define EX_NOPERM      77
+#endif
 #include <bpf/libbpf.h>
 #include <bpf/bpf.h>
 #ifdef __linux__

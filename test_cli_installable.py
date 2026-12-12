@@ -815,7 +815,7 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
         wf_path = ROOT_DIR / ".github" / "workflows" / "release.yml"
         self.assertTrue(wf_path.is_file())
         wf_text = wf_path.read_text(encoding="utf-8")
-        for needle in ("tags:", "rockylinux:9", "package_release.py", "SHA256SUMS", "KRAY_RELEASE_BASE_URL"):
+        for needle in ("tags:", "alpine:3.21", "-static", "no dynamic section", "package_release.py", "SHA256SUMS", "KRAY_RELEASE_BASE_URL"):
             self.assertIn(needle, wf_text)
 
         target_os, target_arch = detect_default_target()

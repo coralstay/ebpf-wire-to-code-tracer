@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release version tag (e.g. v2.0.0)'
+        description: 'Release version tag (e.g. v2.0.1)'
         required: false
-        default: 'v2.0.0'
+        default: 'v2.0.1'
       publish:
         description: 'Publish artifacts to GitHub Releases (leave false for dry-run)'
         type: boolean
@@ -21,10 +21,10 @@ permissions:
 
 jobs:
   build-linux:
-    name: Build Linux CO-RE (${{ matrix.arch }})
+    name: Build Linux CO-RE Static musl (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     container:
-      image: rockylinux:9
+      image: alpine:3.21
       options: -v /sys/kernel/btf:/sys/kernel/btf:ro
     strategy:
       fail-fast: false
@@ -38,11 +38,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rocky Linux 9 eBPF toolchain
+      - name: Install Alpine musl eBPF static build toolchain
         run: |
-          dnf install -y --allowerasing --enablerepo=crb \
-            gcc gcc-c++ clang llvm make bpftool \
-            libbpf-devel libbpf-static elfutils-libelf-devel zlib-devel python3 tar gzip binutils
+          apk add --no-cache \
+            build-base clang llvm make bpftool linux-headers \
+            elfutils-dev zlib-dev zlib-static zstd-dev zstd-static \
+            argp-standalone fts-dev musl-obstack-dev \
+            pkgconfig python3 tar gzip binutils git file
+          apk add --no-cache libbpf-dev libbpf-static || apk add --no-cache libbpf-dev || true
+          apk add --no-cache libelf-static || true
 
       - name: Resolve release tag
         id: meta
@@ -58,19 +62,39 @@ jobs:
           esac
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Build CO-RE eBPF daemon (glibc 2.34 baseline)
+      - name: Prepare static libbpf.a archive
         run: |
-          LDFLAGS="-lbpf -lelf -lz"
-          if [ -f /usr/lib64/libbpf.a ]; then
-            LDFLAGS="/usr/lib64/libbpf.a -lelf -lz"
+          mkdir -p /tmp/libbpf-stage/usr/include /tmp/libbpf-stage/usr/lib
+          if [ -f /usr/lib/libbpf.a ]; then
+            echo "Using distro /usr/lib/libbpf.a"
+            cp /usr/lib/libbpf.a /tmp/libbpf-stage/usr/lib/libbpf.a
+            cp -R /usr/include/bpf /tmp/libbpf-stage/usr/include/bpf
+          else
+            echo "Building static libbpf v1.5.0 from source"
+            git clone --depth=1 --branch v1.5.0 https://github.com/libbpf/libbpf.git /tmp/libbpf
+            BUILD_STATIC_ONLY=y make -C /tmp/libbpf/src -j"$(nproc)" install \
+              DESTDIR=/tmp/libbpf-stage PREFIX=/usr LIBSUBDIR=lib
           fi
-          echo "Using LIBBPF_LDFLAGS=$LDFLAGS"
-          make clean
-          make tracer_daemon LIBBPF_LDFLAGS="$LDFLAGS"
-          ./tracer_daemon --version
-          ldd ./tracer_daemon || true
+          ls -la /tmp/libbpf-stage/usr/lib/libbpf.a /usr/lib/libelf.a /usr/lib/libz.a /usr/lib/libzstd.a
 
-      - name: Package Linux release archive
+      - name: Build fully static musl CO-RE eBPF daemon (0 shared libs)
+        run: |
+          EXTRA_LIBS=""
+          for lib in /usr/lib/libargp.a /usr/lib/libfts.a /usr/lib/libobstack.a; do
+            if [ -f "$lib" ]; then
+              EXTRA_LIBS="$EXTRA_LIBS $lib"
+            fi
+          done
+          make clean
+          make tracer_daemon \
+            KRAY_DAEMON_CFLAGS="-static -I/tmp/libbpf-stage/usr/include" \
+            LIBBPF_LDFLAGS="/tmp/libbpf-stage/usr/lib/libbpf.a /usr/lib/libelf.a /usr/lib/libz.a /usr/lib/libzstd.a $EXTRA_LIBS"
+          ./tracer_daemon --version
+          file ./tracer_daemon
+          readelf -d ./tracer_daemon
+          readelf -d ./tracer_daemon | grep -qi "no dynamic section"
+
+      - name: Package Linux static musl release archive
         run: |
           python3 scripts/package_release.py \
             --version "${{ steps.meta.outputs.tag }}" \
@@ -161,7 +185,7 @@ jobs:
         run: |
           python3 -c "from pathlib import Path; from scripts.package_release import write_checksums_file; print(write_checksums_file(Path('release-assets')).read_text())"
 
-      - name: Smoke-test piped install.sh against packaged Linux amd64 release
+      - name: Smoke-test piped install.sh and verify 0 shared libraries on Ubuntu
         run: |
           python3 -m http.server 18999 --bind 127.0.0.1 --directory release-assets >/dev/null 2>&1 &
           SRV_PID=$!
@@ -170,6 +194,7 @@ jobs:
           cat install.sh | KRAY_RELEASE_BASE_URL="http://127.0.0.1:18999" sh -s -- --prefix /tmp/kray-ci-smoke
           /tmp/kray-ci-smoke/bin/kray --version
           /tmp/kray-ci-smoke/bin/kray-daemon --version
+          readelf -d /tmp/kray-ci-smoke/bin/kray-daemon | grep -qi "no dynamic section"
           cat install.sh | sh -s -- --uninstall --prefix /tmp/kray-ci-smoke
           test ! -e /tmp/kray-ci-smoke/bin/kray
           test ! -e /tmp/kray-ci-smoke/bin/kray-daemon
