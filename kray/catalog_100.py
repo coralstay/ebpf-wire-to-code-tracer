@@ -1,3 +1,19 @@
+# ---
+# title: kray.catalog_100
+# description: 100종 실전 단일-VM eBPF Wire-to-Code 랩 시나리오 카탈로그 데이터 테이블
+# authors: [coralstay]
+# license: AGPL-3.0-only
+# status: draft
+# created_date: '2026-12-10'
+# updated_date: '2026-12-12'
+# ---
+# [왜] 100개 실전 커널·네트워크·FinOps·보안·장애 시나리오 정의를 실행 로직(verify_scenarios.py)과
+#   분리해 단일 데이터 카탈로그로 관리한다(리팩터링 2판 Extract Module, 클린 소프트웨어 SRP).
+# [동작] 입력: 없음(정적 시나리오 목록 모듈) → 처리: 100개 도메인별 시나리오 딕셔너리 제공 →
+#   출력: SCENARIOS_100 리스트.
+# [확인] kray/verify_scenarios.py 및 test_all_command_scenarios.py, source-header lint --strict 통과.
+# [한계] 실행 로직이 없는 정적 카탈로그 데이터이며 실제 커널 검증은 Rocky Linux 9.8 VM에서 수행한다.
+
 """
 kray/catalog_100.py — Complete Catalog of 100 Real-World Single-VM Hands-On Lab Scenarios.
 Covers:

@@ -1,0 +1,191 @@
+name: Release Prebuilt Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v2.0.0)'
+        required: false
+        default: 'v2.0.0'
+      publish:
+        description: 'Publish artifacts to GitHub Releases (leave false for dry-run)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build Linux CO-RE (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: rockylinux:9
+      options: -v /sys/kernel/btf:/sys/kernel/btf:ro
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rocky Linux 9 eBPF toolchain
+        run: |
+          dnf install -y --allowerasing \
+            dnf-plugins-core gcc gcc-c++ clang llvm make bpftool \
+            libbpf-devel elfutils-libelf-devel zlib-devel python3 tar gzip binutils
+          dnf config-manager --set-enabled crb || true
+          dnf install -y libbpf-static || true
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Build CO-RE eBPF daemon (glibc 2.34 baseline)
+        run: |
+          LDFLAGS="-lbpf -lelf -lz"
+          if [ -f /usr/lib64/libbpf.a ]; then
+            LDFLAGS="/usr/lib64/libbpf.a -lelf -lz"
+          fi
+          echo "Using LIBBPF_LDFLAGS=$LDFLAGS"
+          make clean
+          make tracer_daemon LIBBPF_LDFLAGS="$LDFLAGS"
+          ./tracer_daemon --version
+          ldd ./tracer_daemon || true
+
+      - name: Package Linux release archive
+        run: |
+          python3 scripts/package_release.py \
+            --version "${{ steps.meta.outputs.tag }}" \
+            --target-os linux \
+            --target-arch "${{ matrix.arch }}" \
+            --daemon-bin ./tracer_daemon \
+            --out-dir dist \
+            --no-checksums
+
+      - name: Upload Linux release tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: kray-linux-${{ matrix.arch }}
+          path: dist/kray-*.tar.gz
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS Universal CLI
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Verify installable CLI test suite
+        run: python3 -u test_cli_installable.py -v
+
+      - name: Package macOS release archive
+        run: |
+          python3 scripts/package_release.py \
+            --version "${{ steps.meta.outputs.tag }}" \
+            --target-os darwin \
+            --target-arch universal \
+            --out-dir dist \
+            --no-checksums
+
+      - name: Upload macOS release tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: kray-darwin-universal
+          path: dist/kray-*.tar.gz
+          retention-days: 7
+
+  publish-release:
+    name: Verify Checksums & Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs: [build-linux, build-macos]
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS
+        run: |
+          python3 -c "from pathlib import Path; from scripts.package_release import write_checksums_file; print(write_checksums_file(Path('release-assets')).read_text())"
+
+      - name: Smoke-test piped install.sh against packaged Linux amd64 release
+        run: |
+          python3 -m http.server 18999 --bind 127.0.0.1 --directory release-assets >/dev/null 2>&1 &
+          SRV_PID=$!
+          trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
+          sleep 1
+          cat install.sh | KRAY_RELEASE_BASE_URL="http://127.0.0.1:18999" sh -s -- --prefix /tmp/kray-ci-smoke
+          /tmp/kray-ci-smoke/bin/kray --version
+          /tmp/kray-ci-smoke/bin/kray-daemon --version
+          cat install.sh | sh -s -- --uninstall --prefix /tmp/kray-ci-smoke
+          test ! -e /tmp/kray-ci-smoke/bin/kray
+          test ! -e /tmp/kray-ci-smoke/bin/kray-daemon
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/kray-*.tar.gz release-assets/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" release-assets/kray-*.tar.gz release-assets/SHA256SUMS \
+              --title "kray $TAG" \
+              --generate-notes
+          fi

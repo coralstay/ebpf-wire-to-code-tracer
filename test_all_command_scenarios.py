@@ -1,4 +1,20 @@
 #!/usr/bin/env python3
+# ---
+# title: test_all_command_scenarios
+# description: krayctl 59개 단위 테스트·111개 CLI 시나리오 및 스트림 분리 불변식 검증 스위트
+# authors: [coralstay]
+# license: AGPL-3.0-only
+# status: draft
+# created_date: '2026-11-04'
+# updated_date: '2026-12-12'
+# ---
+# [왜] krayctl 서브커맨드·플래그·종료 코드(BSD sysexits)·stdout/stderr 분리 계약을
+#   호스트와 원격 VM 시나리오 전반에 걸쳐 회귀 검증한다(POSIX.1-2024, TLPI, BSD sysexits.h).
+# [동작] 입력: krayctl CLI 서브프로세스 호출 → 처리: 59개 unittest 메서드로 로컬 도움말·버전·
+#   오류 처리·프로토콜·원격 명령 검증 → 출력: unittest 통과/실패 결과.
+# [확인] python3 -B -m unittest test_all_command_scenarios.py(로컬 시나리오) 및 VM 실전 테스트.
+# [한계] 원격 VM 전용 시나리오는 ebpf-vm SSH 연결이 가용한 환경에서 실행한다.
+
 """
 ================================================================================
 test_all_command_scenarios.py — Exhaustive CLI Command Scenario Verification
@@ -22,7 +38,6 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from typing import Tuple
 
 EX_OK = 0
 EX_USAGE = 64
@@ -43,10 +58,10 @@ def run_local(cmd_args: str, env: dict[str, str] | None = None) -> subprocess.Co
     return subprocess.run(
         cmd_list,
         shell=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         env=env,
+        check=False,
     )
 
 
@@ -55,14 +70,15 @@ def run_remote_action(*action_args: str) -> subprocess.CompletedProcess:
     if sys.platform.startswith("linux"):
         cmd = [sys.executable, str(ROOT_DIR / "kray" / "remote_target.py"), *action_args]
     else:
+        from kray.transport.ssh_transport import build_ssh_control_opts
         remote_script = f"{REMOTE_DIR}/kray/remote_target.py"
-        cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", SSH_TARGET, "python3", remote_script, *action_args]
+        cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", *build_ssh_control_opts(), SSH_TARGET, "python3", remote_script, *action_args]
     return subprocess.run(
         cmd,
         shell=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
 
@@ -88,16 +104,17 @@ def run_daemon_remote(args_str: str) -> subprocess.CompletedProcess:
         if os.geteuid() == 0:
             preexec = lambda: _drop_to_invoking_user(str(local_bin))
     else:
+        from kray.transport.ssh_transport import build_ssh_control_opts
         remote_bin = f"{REMOTE_DIR}/tracer_daemon"
-        cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", SSH_TARGET, remote_bin, *shlex.split(args_str)]
+        cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", *build_ssh_control_opts(), SSH_TARGET, remote_bin, *shlex.split(args_str)]
     res = subprocess.run(
         cmd,
         shell=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         preexec_fn=preexec,
         timeout=20.0,
+        check=False,
     )
     # Filter SSH transport banner noise
     clean_stderr = "\n".join(
@@ -186,6 +203,7 @@ class TestAllCommandScenarios(unittest.TestCase):
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("krayctl-trace", res.stdout)
         self.assertIn("--ringbuf-mb", res.stdout)
+        self.assertIn("--always-on", res.stdout)
 
     def test_scen_12_help_proto(self):
         """Scenario 12: 'krayctl help proto' prints proto command synopsis and exits 0."""
@@ -439,6 +457,10 @@ class TestAllCommandScenarios(unittest.TestCase):
             with self.subTest(ringbuf_mb=rb_mb):
                 res = run_daemon_remote(f"--ringbuf-mb {rb_mb}")
                 self.assertEqual(res.returncode, EX_NOPERM)
+        for ao_args in ["--always-on", "--always-on -m 25000"]:
+            with self.subTest(always_on=ao_args):
+                res = run_daemon_remote(ao_args)
+                self.assertEqual(res.returncode, EX_NOPERM)
 
     # --------------------------------------------------------------------------
     # GROUP 8: Live Operational VM Scenarios (2 Scenarios)
@@ -629,9 +651,13 @@ class TestAllCommandScenarios(unittest.TestCase):
         code_exts = {".c", ".h", ".cpp", ".py"}
         code_files = []
         for p in sorted(ROOT_DIR.iterdir()):
-            if p.is_file() and not p.name.endswith(".bak") and ".bak." not in p.name:
-                if p.name == "krayctl" or p.suffix in code_exts:
-                    code_files.append(p)
+            if (
+                p.is_file()
+                and not p.name.endswith(".bak")
+                and ".bak." not in p.name
+                and (p.name == "krayctl" or p.suffix in code_exts)
+            ):
+                code_files.append(p)
         for sub in ("progs", "daemon", "kray"):
             sub_dir = ROOT_DIR / sub
             if sub_dir.is_dir():

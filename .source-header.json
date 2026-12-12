@@ -1,0 +1,23 @@
+{
+  "include": [
+    "kray/**/*.py",
+    "kray_proto_dissector.py",
+    "kray_sla_benchmark.py",
+    "tracer_agent.py",
+    "test_*.py"
+  ],
+  "exclude": [
+    "references/**",
+    ".opensource/**",
+    "backlog/**",
+    "archive/**",
+    "*.dSYM/**",
+    ".ruff_cache/**",
+    ".pytest_cache/**",
+    "**/__pycache__/**",
+    "progs/**",
+    "daemon/**",
+    "test_failure_conditions.py",
+    "test_live_packets.py"
+  ]
+}

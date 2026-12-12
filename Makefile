@@ -7,25 +7,32 @@
 
 CC ?= clang
 CXX ?= clang++
-BPFTOOL ?= /usr/sbin/bpftool
+BPFTOOL ?= $(shell command -v bpftool 2>/dev/null || for p in /usr/sbin/bpftool /sbin/bpftool /usr/bin/bpftool /usr/local/sbin/bpftool; do if [ -x "$$p" ]; then echo "$$p"; break; fi; done)
 
 # 원격 테스트 VM: ssh 호스트 별칭과 VM 안의 작업 디렉터리(원격 홈 기준 상대 경로)
 VM_HOST ?= ebpf-vm
 VM_DIR ?= ebpf-wire-to-code-tracer
 
 # Use LLVM Clang with BPF backend support if available (e.g. Homebrew LLVM on macOS or distro clang on Linux)
-CLANG_BPF := $(shell if [ -x "/opt/homebrew/opt/llvm/bin/clang" ]; then echo "/opt/homebrew/opt/llvm/bin/clang"; else which clang; fi)
+CLANG_BPF := $(shell if [ -x "/opt/homebrew/opt/llvm/bin/clang" ]; then echo "/opt/homebrew/opt/llvm/bin/clang"; else command -v clang 2>/dev/null || echo clang; fi)
 
-ARCH ?= arm64
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Linux)
+DETECTED_ARCH := $(shell uname -m | sed 's/x86_64/x86/;s/amd64/x86/;s/aarch64/arm64/;s/riscv64/riscv/;s/ppc64le/powerpc/')
+else
+DETECTED_ARCH := arm64
+endif
+ARCH ?= $(DETECTED_ARCH)
 TARGET_ARCH ?= -D__TARGET_ARCH_$(ARCH)
 
 ROOT_DIR := $(shell pwd)
 REF_BTF_DIR := $(ROOT_DIR)/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers
+VMLINUX_DIR := $(if $(wildcard $(REF_BTF_DIR)/vmlinux.h),$(REF_BTF_DIR),$(ROOT_DIR))
+VMLINUX_H := $(VMLINUX_DIR)/vmlinux.h
 
 BPF_CFLAGS := -target bpf -mcpu=v3 $(TARGET_ARCH) -DKRAY_BPF_CORE -O2 -g \
-              -I$(ROOT_DIR) -I$(REF_BTF_DIR) -Wall -Werror
+              -I$(ROOT_DIR) -I$(VMLINUX_DIR) -Wframe-larger-than=320 -Wall -Werror
 
-UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
     DYLIB_EXT := dylib
     SHLIB_FLAGS := -dynamiclib
@@ -36,7 +43,15 @@ else
     LINUX_BINS := tracer_daemon test_progs
 endif
 
-.PHONY: all clean bpf skeleton test vmtest vmtest-load help
+.PHONY: all clean bpf skeleton test vmtest vmtest-load help install install-cli install-daemon uninstall release-dist
+
+LIBBPF_LDFLAGS ?= -lbpf -lelf -lz
+
+PREFIX ?= /usr/local
+BINDIR := $(DESTDIR)$(PREFIX)/bin
+LIBDIR := $(DESTDIR)$(PREFIX)/lib/kray
+COMPDIR_ZSH := $(DESTDIR)$(PREFIX)/share/zsh/site-functions
+COMPDIR_BASH := $(DESTDIR)$(PREFIX)/share/bash-completion/completions
 
 PROGS_SRCS := progs/kray_common.h $(wildcard progs/*.bpf.c)
 
@@ -44,9 +59,22 @@ all: bpf mock-binaries sim-lib $(LINUX_BINS)
 
 bpf: tracer_kernel_bpf.o
 
-tracer_kernel_bpf.o: tracer_kernel.c kray_bpf_core_compat.h $(PROGS_SRCS)
+$(ROOT_DIR)/vmlinux.h:
+	@if [ ! -r /sys/kernel/btf/vmlinux ]; then \
+		echo "Error: Neither $(REF_BTF_DIR)/vmlinux.h nor /sys/kernel/btf/vmlinux is readable." >&2; \
+		echo "Hint: Run on a BTF-enabled Linux 5.8+ kernel (CONFIG_DEBUG_INFO_BTF=y) or provide REF_BTF_DIR." >&2; \
+		exit 1; \
+	fi
+	@if [ -z "$(BPFTOOL)" ] || { [ ! -x "$(BPFTOOL)" ] && ! command -v "$(BPFTOOL)" >/dev/null 2>&1; }; then \
+		echo "Error: bpftool not found; cannot generate vmlinux.h from /sys/kernel/btf/vmlinux." >&2; \
+		exit 1; \
+	fi
+	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $@.tmp && mv $@.tmp $@
+	@echo "Generated CO-RE BTF header from running kernel: $@"
+
+tracer_kernel_bpf.o: tracer_kernel.c kray_bpf_core_compat.h $(PROGS_SRCS) $(VMLINUX_H)
 	$(MAKE) -C progs all
-	@if [ -x "$(BPFTOOL)" ]; then \
+	@if [ -n "$(BPFTOOL)" ] && { [ -x "$(BPFTOOL)" ] || command -v "$(BPFTOOL)" >/dev/null 2>&1; }; then \
 		$(BPFTOOL) gen object $@ \
 			progs/tracer_l2_xdp.bpf.o \
 			progs/tracer_l3_ip.bpf.o \
@@ -61,7 +89,7 @@ tracer_kernel_bpf.o: tracer_kernel.c kray_bpf_core_compat.h $(PROGS_SRCS)
 	fi
 
 skeleton: tracer_kernel_bpf.o
-	@if [ -x "$(BPFTOOL)" ]; then \
+	@if [ -n "$(BPFTOOL)" ] && { [ -x "$(BPFTOOL)" ] || command -v "$(BPFTOOL)" >/dev/null 2>&1; }; then \
 		$(BPFTOOL) gen skeleton $< > tracer_kernel.skel.h && \
 		echo "Generated BPF Skeleton: tracer_kernel.skel.h"; \
 	else \
@@ -74,11 +102,11 @@ tracer_kernel.skel.h: tracer_kernel_bpf.o
 progs-skeletons:
 	$(MAKE) -C progs all
 
-tracer_daemon: tracer_daemon.c tracer_kernel.skel.h daemon/daemon_types.h daemon/daemon_preflight.h daemon/daemon_sweeper.h daemon/daemon_formatter.h $(PROGS_SRCS)
-	$(CC) -O2 -g -Wall -Werror $< -lbpf -lelf -lz -o $@
+tracer_daemon: tracer_daemon.c tracer_kernel.skel.h daemon/daemon_types.h daemon/daemon_preflight.h daemon/daemon_sweeper.h daemon/daemon_hist.h daemon/daemon_formatter.h $(PROGS_SRCS)
+	$(CC) -O2 -g -Wall -Werror $< $(LIBBPF_LDFLAGS) -o $@
 
 test_progs: test_progs.c tracer_kernel.skel.h progs-skeletons
-	$(CC) -O2 -g -Wall -Werror $< -lbpf -lelf -lz -lpthread -o $@
+	$(CC) -O2 -g -Wall -Werror $< $(LIBBPF_LDFLAGS) -lpthread -o $@
 
 mock-binaries: libcrypto_mock.so mock_server
 
@@ -91,7 +119,7 @@ mock_server: mock_server.cpp
 
 sim-lib: libtracer_kernel_sim.$(DYLIB_EXT)
 
-libtracer_kernel_sim.$(DYLIB_EXT): kernel_sim_harness.c tracer_kernel.c mock_bpf_runtime.h $(PROGS_SRCS)
+libtracer_kernel_sim.$(DYLIB_EXT): kernel_sim_harness.c tracer_kernel.c mock_bpf_runtime.h daemon/daemon_hist.h $(PROGS_SRCS)
 	$(CC) -std=gnu11 -O2 -Wall -Werror -fPIC $(SHLIB_FLAGS) $< -o $@
 
 test: all
@@ -115,14 +143,46 @@ vmtest-trace:
 vmtest-daemon:
 	./krayctl trace
 
-install:
-	./krayctl install
+install-cli:
+	install -d "$(BINDIR)" "$(LIBDIR)/kray" "$(COMPDIR_ZSH)" "$(COMPDIR_BASH)"
+	rm -rf "$(LIBDIR)/kray"
+	mkdir -p "$(LIBDIR)/kray"
+	cp -R kray/. "$(LIBDIR)/kray/"
+	find "$(LIBDIR)/kray" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+	find "$(LIBDIR)/kray" -type f -name "*.bak" -delete 2>/dev/null || true
+	install -m 0755 bin/kray "$(BINDIR)/kray"
+	install -m 0755 krayctl "$(BINDIR)/krayctl"
+	"$(BINDIR)/kray" completion zsh > "$(COMPDIR_ZSH)/_kray"
+	"$(BINDIR)/kray" completion bash > "$(COMPDIR_BASH)/kray"
+	@echo "[+] Installed kray & krayctl CLI to $(BINDIR) (lib: $(LIBDIR))"
+
+install-daemon:
+ifeq ($(UNAME_S),Linux)
+	$(MAKE) tracer_daemon
+	install -d "$(BINDIR)"
+	install -m 0755 tracer_daemon "$(BINDIR)/kray-daemon"
+	ln -sf kray-daemon "$(BINDIR)/tracer_daemon"
+	@echo "[+] Installed CO-RE eBPF daemon to $(BINDIR)/kray-daemon (alias: tracer_daemon)"
+else
+	@echo "[*] Skipping Linux CO-RE eBPF daemon build on $(UNAME_S) (use 'kray --host <linux-host> trace ...')"
+endif
+
+install: install-cli install-daemon
+
+release-dist:
+ifeq ($(UNAME_S),Linux)
+	$(MAKE) tracer_daemon
+endif
+	python3 scripts/package_release.py --out-dir dist
 
 uninstall:
-	./krayctl uninstall
+	rm -f "$(BINDIR)/kray" "$(BINDIR)/krayctl" "$(BINDIR)/kray-daemon" "$(BINDIR)/tracer_daemon"
+	rm -rf "$(LIBDIR)"
+	rm -f "$(COMPDIR_ZSH)/_kray" "$(COMPDIR_BASH)/kray" "$(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/kray.fish"
+	@echo "[+] Uninstalled kray from $(DESTDIR)$(PREFIX)"
 
 clean:
-	rm -f tracer_kernel_bpf.o tracer_kernel.skel.h
+	rm -f tracer_kernel_bpf.o tracer_kernel.skel.h vmlinux.h vmlinux.h.tmp
 	rm -f libcrypto_mock.so mock_server
 	rm -f libtracer_kernel_sim.dylib libtracer_kernel_sim.so
 	rm -f test_progs tracer_daemon progs/*.skel.h progs/*.o

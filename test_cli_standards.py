@@ -1,4 +1,20 @@
 #!/usr/bin/env python3
+# ---
+# title: test_cli_standards
+# description: Michael Kerrisk TLPI·POSIX CLI 규약 및 tracer_daemon 종료 코드(EX_OK/EX_USAGE/EX_NOPERM) 검증
+# authors: [coralstay]
+# license: AGPL-3.0-only
+# status: draft
+# created_date: '2026-11-04'
+# updated_date: '2026-12-12'
+# ---
+# [왜] tracer_daemon의 POSIX 옵션 파싱, 비권한 EX_NOPERM 차단, BSD sysexits.h 종료 코드 규약을
+#   자동 검증한다(POSIX IEEE Std 1003.1-2024, Michael Kerrisk TLPI, BSD <sysexits.h>).
+# [동작] 입력: tracer_daemon CLI 인자 → 처리: Linux 로컬 또는 원격 VM 실행 후 종료 코드·출력 단언 →
+#   출력: unittest 결과.
+# [확인] Rocky Linux 9.8 aarch64 VM 대상 test_cli_standards.py 실행으로 검증.
+# [한계] macOS 호스트 오프라인 샌드박스에서는 원격 SSH 대상(ebpf-vm) 접속이 필요하다.
+
 """
 ================================================================================
 test_cli_standards.py — Michael Kerrisk TLPI & POSIX CLI Standards Verification
@@ -12,11 +28,11 @@ Target Architecture: Rocky Linux 9.8 aarch64 (5.14.0-687.10.1.el9_8.0.1.aarch64)
 ================================================================================
 """
 
+import os
 import shlex
 import subprocess
-import unittest
 import sys
-import os
+import unittest
 
 EX_OK = 0
 EX_USAGE = 64
@@ -54,16 +70,17 @@ def run_daemon_remote(args_str: str) -> subprocess.CompletedProcess:
         if os.geteuid() == 0:
             preexec = lambda: _drop_to_invoking_user(local_bin)
     else:
+        from kray.transport.ssh_transport import build_ssh_control_opts
         remote_bin = f"{REMOTE_DIR}/tracer_daemon"
-        cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", SSH_TARGET, remote_bin, *shlex.split(args_str)]
+        cmd = ["ssh", "-q", "-o", "LogLevel=QUIET", *build_ssh_control_opts(), SSH_TARGET, remote_bin, *shlex.split(args_str)]
     res = subprocess.run(
         cmd,
         shell=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         preexec_fn=preexec,
         timeout=DAEMON_TIMEOUT_S,
+        check=False,
     )
     # Filter any SSH transport warnings if present
     clean_stderr = "\n".join(
@@ -84,6 +101,8 @@ class TestCliStandards(unittest.TestCase):
             self.assertEqual(res.returncode, EX_OK, f"Expected EX_OK (0) for {flag}, got {res.returncode}")
             self.assertIn("Usage:", res.stdout, f"{flag} stdout must contain usage synopsis")
             self.assertIn("Options:", res.stdout, f"{flag} stdout must contain options documentation")
+            self.assertIn("--ringbuf-mb", res.stdout, f"{flag} stdout must document --ringbuf-mb")
+            self.assertIn("--always-on", res.stdout, f"{flag} stdout must document --always-on")
             self.assertEqual(len(res.stderr.strip()), 0, f"{flag} stderr must be empty, got: {res.stderr}")
 
     def test_02_version_stdout_and_ex_ok(self):
@@ -96,7 +115,7 @@ class TestCliStandards(unittest.TestCase):
 
     def test_03_missing_required_arguments_ex_usage(self):
         """Verify options requiring arguments return EX_USAGE (64) when missing."""
-        flags_requiring_args = ["-p", "-t", "-L", "-i", "-b", "-o"]
+        flags_requiring_args = ["-p", "-t", "-L", "-i", "-b", "-o", "--ringbuf-mb"]
         for flag in flags_requiring_args:
             res = run_daemon_remote(flag)
             self.assertEqual(res.returncode, EX_USAGE, f"Expected EX_USAGE (64) for missing arg on {flag}, got {res.returncode}")
@@ -121,19 +140,30 @@ class TestCliStandards(unittest.TestCase):
             self.assertEqual(len(res.stdout.strip()), 0)
 
     def test_06_out_of_range_layer_values_ex_usage(self):
-        """Verify out-of-range layers return EX_USAGE (64)."""
+        """Verify out-of-range layers and invalid --ringbuf-mb values return EX_USAGE (64)."""
         for bad_layer in ["0", "1", "8", "99", "invalid"]:
             res = run_daemon_remote(f"-L {bad_layer}")
             self.assertEqual(res.returncode, EX_USAGE, f"Expected EX_USAGE for layer {bad_layer}, got {res.returncode}")
             self.assertIn("invalid layer", res.stderr)
             self.assertEqual(len(res.stdout.strip()), 0)
+        for bad_rb in ["0", "-1", "-2", "3", "5", "6", "512", "4abc", "abc"]:
+            res = run_daemon_remote(f"--ringbuf-mb {bad_rb}")
+            self.assertEqual(res.returncode, EX_USAGE, f"Expected EX_USAGE for --ringbuf-mb {bad_rb}, got {res.returncode}")
+            self.assertIn("invalid ringbuf-mb value", res.stderr)
+            self.assertEqual(len(res.stdout.strip()), 0)
 
     def test_07_valid_layer_names_parse_cleanly(self):
-        """Verify named layers (l2, xdp, l3, ip, l4, tcp, l5, socket, l6, sched, l7, uprobe) parse cleanly."""
+        """Verify named layers and valid power-of-2 --ringbuf-mb values parse cleanly."""
         for layer_name in ["l2", "xdp", "l3", "ip", "l4", "tcp", "l5", "socket", "l6", "sched", "l7", "uprobe"]:
             res = run_daemon_remote(f"-L {layer_name}")
             # Non-root user should advance to preflight check and return EX_NOPERM (77)
             self.assertEqual(res.returncode, EX_NOPERM, f"Layer {layer_name} should parse cleanly and fail at preflight (EX_NOPERM)")
+        for valid_rb in ["1", "2", "4", "8"]:
+            res = run_daemon_remote(f"--ringbuf-mb {valid_rb}")
+            self.assertEqual(res.returncode, EX_NOPERM, f"--ringbuf-mb {valid_rb} should parse cleanly and fail at preflight (EX_NOPERM)")
+        for ao_args in ["--always-on", "--always-on -m 25000"]:
+            res = run_daemon_remote(ao_args)
+            self.assertEqual(res.returncode, EX_NOPERM, f"{ao_args} should parse cleanly and fail at preflight (EX_NOPERM)")
 
     def test_08_option_clustering_and_stream_separation(self):
         """Verify short option clustering (-jv) and absolute stream separation."""

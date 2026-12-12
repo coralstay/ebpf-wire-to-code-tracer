@@ -6,7 +6,7 @@
 # license: AGPL-3.0-only
 # status: draft
 # created_date: '2026-12-11'
-# updated_date: '2026-12-11'
+# updated_date: '2026-12-12'
 # ---
 # [왜] 기존 테스트는 고정 샘플 위주여서 임의 바이트·경계값·반복 실행 시 숨어 있던
 #   파서 크래시(HTTP/2 짧은 DATA, PostgreSQL StartupMessage 도달 불가), 0-CPU 나눗셈,
@@ -24,10 +24,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
+import io
 import json
 import os
 import random
+import statistics
 import struct
 import subprocess
 import sys
@@ -835,11 +838,33 @@ class TestSlaBenchmarkPropertiesAndRegression(unittest.TestCase):
             mzd1, rated1 = ksb.select_sla_tiers(sweep, fallback_rps=500)
             mzd2, rated2 = ksb.select_sla_tiers(list(reversed(sweep)), fallback_rps=500)
             self.assertEqual((mzd1, rated1), (mzd2, rated2))
-            if any(t["zero_drop"] and t["achieved_rps"] >= 0.95 * t["target_rps"] for t in sweep):
+            if not sweep:
+                expected_tiers = (500, 500)
+            else:
+                valid_tiers = [
+                    t
+                    for t in sweep
+                    if t["target_rps"] > 0
+                    and t["zero_drop"]
+                    and t.get("dropped_samples", 0) == 0
+                    and t["achieved_rps"] >= 0.95 * t["target_rps"]
+                ]
+                if not valid_tiers:
+                    expected_tiers = (0, 0)
+                else:
+                    exp_mzd = max(t["target_rps"] for t in valid_tiers)
+                    elig = [t for t in valid_tiers if t["bpf_cpu_pct_all_cores"] < 2.5]
+                    if not elig:
+                        elig = [t for t in valid_tiers if t["bpf_cpu_pct_all_cores"] < 3.0]
+                    exp_rated = max(t["target_rps"] for t in elig) if elig else exp_mzd
+                    expected_tiers = (exp_mzd, exp_rated)
+            self.assertEqual((mzd1, rated1), expected_tiers)
+            if valid_tiers if sweep else False:
                 self.assertLessEqual(rated1, mzd1)
 
+            self.assertEqual(len(drops), len(cpus))
             rounds: list[dict[str, Any]] = []
-            for idx, (dr, cpu) in enumerate(zip(drops, cpus, strict=True), 1):
+            for idx, (dr, cpu) in enumerate(zip(drops, cpus), 1):
                 base = {
                     "round": idx,
                     "total_ok": 100,
@@ -857,16 +882,20 @@ class TestSlaBenchmarkPropertiesAndRegression(unittest.TestCase):
                     "rfc8239_ipdv_p99_ms": 0.25,
                 }
                 rounds.append({**base, "mode": "OFF", "ringbuf_drops": 0, "bpf_cpu_pct_all_cores": 0.0, "bpf_cpu_pct_single_core": 0.0})
-                rounds.append({**base, "mode": "ON", "ringbuf_drops": dr, "bpf_cpu_pct_all_cores": cpu, "bpf_cpu_pct_single_core": cpu * 4.0})
+                rounds.append({**base, "mode": "ON", "intended_p99_ms": 1.0, "ringbuf_drops": dr, "bpf_cpu_pct_all_cores": cpu, "bpf_cpu_pct_single_core": cpu * 4.0})
 
             summary = ksb.summarize_ababab_rounds(rounds)
             self.assertEqual(summary, ksb.summarize_ababab_rounds(rounds))
+            expected_cpu_mean = round(statistics.mean(cpus), 4)
+            self.assertEqual(summary["on_bpf_cpu_pct_all_cores_mean"], expected_cpu_mean)
             self.assertEqual(summary["on_total_ringbuf_drops"], sum(drops))
             self.assertEqual(summary["sla_zero_drop"], sum(drops) == 0)
-            self.assertEqual(summary["sla_bpf_cpu_under_3pct"], summary["on_bpf_cpu_pct_all_cores_mean"] < 3.0)
-            # Identical OFF and ON latencies yield 0 delta
+            self.assertEqual(summary["sla_bpf_cpu_under_3pct"], expected_cpu_mean < 3.0)
+            # Identical OFF and ON p999 yield 0 delta; non-identical p99 (0.8 -> 1.0) yields +25.0%
             self.assertEqual(summary["deltas"]["intended_p999_ms"]["delta_median_ms"], 0.0)
             self.assertEqual(summary["deltas"]["intended_p999_ms"]["delta_mean_ms"], 0.0)
+            self.assertEqual(summary["deltas"]["intended_p99_ms"]["delta_median_pct"], 25.0)
+            self.assertEqual(summary["deltas"]["intended_p99_ms"]["delta_mean_pct"], 25.0)
 
         if HAS_HYPOTHESIS:
 
@@ -910,6 +939,12 @@ class TestSlaBenchmarkPropertiesAndRegression(unittest.TestCase):
 
     def test_reg_02_sla_cli_validation_boundaries_and_render_idempotency(self) -> None:
         """REG-02: Invalid SLA CLI flags/corrupt JSON exit 2 cleanly; --render-only is byte-identical across 2 runs."""
+        from kray.sla import runner as sla_runner
+
+        # Valid boundary values accepted directly in-process
+        self.assertEqual(sla_runner.parse_args(["--conns", "1", "--sweep-sec", "0.01", "--ababab-sec", "0.01"]).conns, 1)
+        self.assertEqual(sla_runner.parse_args(["--conns", "256"]).conns, 256)
+
         bad_arg_vectors = [
             ["--tiers", ""],
             ["--tiers", "0,1000"],
@@ -922,14 +957,26 @@ class TestSlaBenchmarkPropertiesAndRegression(unittest.TestCase):
             ["--sweep-sec", "0"],
             ["--sweep-sec", "-1.5"],
             ["--sweep-sec", "nan"],
+            ["--ababab-sec", "0"],
+            ["--ababab-sec", "-1"],
             ["--ababab-sec", "inf"],
         ]
         for argv in bad_arg_vectors:
             with self.subTest(argv=argv):
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf), self.assertRaises(SystemExit) as ctx:
+                    sla_runner.parse_args(argv)
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertIn("error:", err_buf.getvalue())
+                self.assertIn(argv[0], err_buf.getvalue())
+
                 r1, r2 = _run_subprocess_twice([sys.executable, str(ROOT_DIR / "kray_sla_benchmark.py"), *argv])
                 self.assertEqual(r1.returncode, 2)
                 self.assertEqual(r2.returncode, 2)
                 self.assertEqual(r1.stderr, r2.stderr)
+                self.assertIn("error:", r1.stderr)
+                self.assertIn(argv[0], r1.stderr)
+                self.assertNotIn("Local execution requires Linux", r1.stderr)
 
         # Missing & corrupt JSON in --render-only exit cleanly with code 2
         with tempfile.TemporaryDirectory(prefix="kray_sla_reg_") as td:
@@ -1033,11 +1080,12 @@ class TestCliAndRuntimePropertiesAndRegression(unittest.TestCase):
             self.assertEqual((d1, u1, j1), (d2, u2, j2))
             self.assertEqual(j1, json_flag)
             self.assertEqual(u1, url)
-            self.assertIn("-L", d1)
-            self.assertIn("-p", d1)
-            self.assertIn(str(port), d1)
-            self.assertIn("--ringbuf-mb", d1)
-            self.assertIn(str(ringbuf_mb), d1)
+            expected_d1 = ["-L", layer, "-p", str(port), "--ringbuf-mb", str(ringbuf_mb)]
+            if json_flag:
+                expected_d1.append("--json")
+            if verbose_flag:
+                expected_d1.append("-v")
+            self.assertEqual(d1, expected_d1)
 
             rem_tokens = ["--custom-url", url, f"--proto={proto}", *d1]
             if no_autostart:
@@ -1047,6 +1095,7 @@ class TestCliAndRuntimePropertiesAndRegression(unittest.TestCase):
             r2 = remote_target.parse_remote_trace_args(rem_tokens, resolve_offset=False)
             self.assertEqual(rem_tokens, rem_snap)
             self.assertEqual(r1, r2)
+            self.assertEqual(r1[0], expected_d1)
             self.assertEqual(r1[1], url)
             self.assertEqual(r1[2], json_flag)
             self.assertEqual(r1[3], no_autostart)

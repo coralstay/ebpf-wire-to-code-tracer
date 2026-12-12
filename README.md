@@ -36,7 +36,7 @@ eBPF Wire-to-Code Tracer(`kray`)는 물리 NIC에 패킷이 도착하는 순간(
 
 ### 왜 Java / Go / Node.js 등 언어 차원의 I/O API와 APM만으로는 부족한가?
 
-현대 프로그래밍 언어(Java NIO/Netty/Virtual Thread, Go netpoll, Node.js libuv, Rust Tokio 등)는 훌륭한 고수준 비동기 I/O API와 프로파일러를 제공합니다. 그럼에도 불구하고 이 프로젝트가 존재하는 핵심 이유는 **"언어 런타임의 시계는 패킷이 물리 NIC에 도착했을 때 켜지지 않기 때문"**입니다.
+현대 프로그래밍 언어(Java NIO/Netty/Virtual Thread, Go netpoll, Node.js libuv, Rust Tokio 등)는 훌륭한 고수준 비동기 I/O API와 프로파일러를 제공합니다. 그럼에도 불구하고 이 프로젝트가 존재하는 핵심 이유는 "**언어 런타임의 시계는 패킷이 물리 NIC에 도착했을 때 켜지지 않기 때문**"입니다.
 
 실무에서 가장 흔히 겪는 **"클라이언트는 응답이 100ms 걸렸다고 불평하는데, 서버 애플리케이션(Java/Go/C++) 로그에는 처리 시간이 2ms로 찍히는 유령 지연(Phantom Latency)"** 현상은 아래 4가지 구조적 사각지대에서 발생합니다:
 
@@ -60,7 +60,7 @@ krayctl verify list
 
 ### 검증 1: 소켓 수신 버퍼 적체(`sk_rcvbuf` Dwell Time) vs 애플리케이션 읽기 지연 검증
 * **검증 질문**: *"응답 지연의 원인이 내 비즈니스 로직 때문인가, 아니면 GC/이벤트 루프 포화로 패킷이 커널 소켓 버퍼에서 대기했기 때문인가?"*
-* **커널 계측 원리**: [`progs/tracer_l5_syscall.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L57-L81)에서 패킷이 커널 L4 TCP 스택에 도착한 시각(`state->tcp_rcv_ts`)과 애플리케이션 스레드가 `read()`/`recvmsg()`를 호출해 꺼내간 시각(`now`)의 차이인 **`dwell_ns`**를 `L5:SOCKET_RECV` 이벤트의 `dur` 필드로 산출합니다.
+* **커널 계측 원리**: [`progs/tracer_l5_syscall.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L57-L81)에서 패킷이 커널 L4 TCP 스택에 도착한 시각(`state->tcp_rcv_ts`)과 애플리케이션 스레드가 `read()`/`recvmsg()`를 호출해 꺼내간 시각(`now`)의 차이인 <strong>`dwell_ns`</strong>를 `L5:SOCKET_RECV` 이벤트의 `dur` 필드로 산출합니다.
 * **실행 명령어**:
   ```bash
   krayctl verify 1              # 검증 시나리오 1 메커니즘 및 해석 가이드 출력
@@ -70,7 +70,7 @@ krayctl verify list
 
 ### 검증 2: I/O 모델 간 스레드 핸드오프 비용 검증 (Reactor Epoll → Worker Thread Pool)
 * **검증 질문**: *"Epoll 이벤트 루프 스레드가 직접 요청을 처리할 때와, Futex/Condition Variable을 통해 워커 스레드 풀로 작업을 넘길 때(Netty EventLoop → ExecutorService 패턴) 스케줄러와 락 비용이 실제로 몇 마이크로초 발생하는가?"*
-* **커널 계측 원리**: [`progs/tracer_l6_sched.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c)에서 [`pending_handoff_map`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L341)의 64-슬롯 락프리 링(`HANDOFF_RING_SIZE = 64`)을 통해 리스너 스레드(`waker_tid`)가 워커 스레드(`tid`)로 `req_id`를 넘기는 과정을 추적하고, **Futex 락 대기 시간(`lock_wait_ns`) + OS 런큐 대기 시간(`runq_ns = t_switch - t_wakeup`) + 코어 간 마이그레이션(`prev_cpu_id` → `target_cpu_id`)**을 `L6:PRE_COMPUTE` 이벤트로 증명합니다.
+* **커널 계측 원리**: [`progs/tracer_l6_sched.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c)에서 [`pending_handoff_map`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L341)의 64-슬롯 락프리 링(`HANDOFF_RING_SIZE = 64`)을 통해 리스너 스레드(`waker_tid`)가 워커 스레드(`tid`)로 `req_id`를 넘기는 과정을 추적하고, <strong>Futex 락 대기 시간(`lock_wait_ns`) + OS 런큐 대기 시간(`runq_ns = t_switch - t_wakeup`) + 코어 간 마이그레이션(`prev_cpu_id` → `target_cpu_id`)</strong>을 `L6:PRE_COMPUTE` 이벤트로 증명합니다.
 * **실행 명령어**:
   ```bash
   krayctl verify 2              # 검증 시나리오 2 메커니즘 및 해석 가이드 출력
@@ -110,28 +110,70 @@ krayctl verify list
 
 ---
 
-## 3. 휴먼 운영자 도구: krayctl 퀵스타트
+## 3. 휴먼 운영자 도구: 독립 설치형 `kray` CLI & `krayctl` 퀵스타트
 
-POSIX IEEE Std 1003.1 및 GNU 유틸리티 아규먼트 벡터 명명 규격을 준수하는 전용 CLI 도구 [krayctl](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/krayctl)을 제공합니다.
-설치 후 어느 디렉터리에서나 `./` 접두사 없이 직접 `krayctl`로 실행할 수 있습니다.
+소스 저장소나 데모 서버(`mock_server`) 없이도 리눅스 프로덕션 서버·macOS 운영 워크스테이션 어디서나 단독 실행할 수 있는 **독립 설치형 CLI [`kray`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/bin/kray)**와 100% 하위 호환 래퍼 [`krayctl`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/krayctl)을 제공합니다. POSIX IEEE Std 1003.1 및 GNU/clig.dev CLI 규격을 준수하며, 외부 서드파티 의존성이 전혀 없는(Zero-Dependency Python 3.9+ stdlib) [pyproject.toml](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/pyproject.toml) / [install.sh](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/install.sh) / [Makefile](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/Makefile) 하이브리드 설치를 지원합니다.
 
-### 시스템 전역 또는 사용자 PATH 설치
+### 설치 및 제거 (macOS / Linux 공통)
 ```bash
-# 사용자 PATH(~/.local/bin)에 설치 (기본값)
-./krayctl install
+# 1) 원격 한 줄 즉시 설치 (권장: GitHub Releases 사전 빌드 바이너리 + SHA256SUMS 검증, 리눅스 컴파일러 불필요)
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sh
+# 시스템 전역(/usr/local/bin) 또는 특정 버전 고정 설치 / 원격 제거:
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sudo sh -s -- --system
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sh -s -- --version v2.0.0 --user
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sh -s -- --uninstall --user
 
-# 또는 Makefile로 설치
-make install
+# 2) 저장소 클론 후 로컬 빌드 설치 (CLI kray/krayctl + 리눅스 kray-daemon + zsh/bash 자동완성)
+./install.sh --user                     # ~/.local/bin (권한 불필요)
+sudo ./install.sh --system              # /usr/local/bin (시스템 전역)
+./install.sh --prefix /opt/kray         # 커스텀 PREFIX 설치
+./install.sh --uninstall --user         # 깔끔한 제거
 
-# 도움말 및 버전 확인
-krayctl --help
-krayctl --version
+# 3) Python 표준 패키징 (오프라인 환경 포함 Zero-Dependency PEP 517)
+pip install --no-build-isolation --no-deps .
+# 또는 GitHub에서 직접 CLI 설치:
+# pip install --no-build-isolation --no-deps "git+https://github.com/coralstay/ebpf-wire-to-code-tracer.git"
+
+# 4) Makefile 설치 및 릴리즈 아카이브 빌드
+make install PREFIX=~/.local
+make release-dist                       # dist/kray-v2.0.0-*.tar.gz + SHA256SUMS 생성
+make uninstall PREFIX=~/.local
+
+# 5) 기존 호환 심링크 설치
+./krayctl install                       # ~/.local/bin에 kray 및 krayctl 심링크 설치
+
+# 버전 · 도움말 · 셸 자동완성 설정
+kray --version
+kray --help
+kray completion zsh  > "${fpath[1]}/_kray"    # zsh 자동완성
+kray completion bash > /etc/bash_completion.d/kray
+kray completion fish > ~/.config/fish/completions/kray.fish
+```
+릴리즈 아카이브 패키징과 멀티 아키텍처 자동 배포 파이프라인은 [package_release.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/scripts/package_release.py)와 [release.yml](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/.github/workflows/release.yml)에 정의되어 있습니다.
+
+### 실무 프로덕션 기본 워크플로우 (`kray`, 저장소/데모 불필요)
+```bash
+# 환경·커널 BTF·권한·kray-daemon 사전 진단 (로컬 리눅스 또는 원격 SSH)
+kray doctor
+kray --host ebpf-vm doctor --json
+
+# 리눅스 서버 로컬에서 실서비스 포트/PID 직접 트레이싱 (Always-On 히스토그램 + Tail Exemplar)
+sudo kray trace --always-on -p 8080 -d 10
+sudo kray trace --always-on -m 50000 -p 8080 -j   # 50ms 이상 꼬리 지연 + L2~L7 커널 히스토그램 JSON
+
+# macOS/운영 단말에서 rsync 없이 원격 리눅스 서버의 설치된 kray-daemon 직접 스트리밍
+kray --host prod-api-01 trace --always-on -p 443 -d 15
+kray --host prod-api-01 trace -L 4 -p 8080 -c 20 -j
+
+# 기존 데모/랩 워크플로우 (mock_server 자동 기동)
+kray trace --demo -L 4
 ```
 
-### 주요 명령어
+### 주요 서브커맨드 (`kray` / `krayctl` 100% 호환)
 * **환경 상태 점검**:
   ```bash
-  krayctl status
+  kray doctor                        # 로컬/원격 BTF·JIT·권한·kray-daemon 종합 진단 (--json 지원)
+  krayctl status                     # 타겟 VM 동기화 + 커널 환경 상태 점검
   ```
   타겟 VM 연결, 리눅스 커널 버전, BPF JIT 활성화(`bpf_jit_enable`), BTF(`vmlinux`), `/sys/fs/bpf` 마운트 상태를 즉시 진단합니다.
 
@@ -144,7 +186,7 @@ krayctl --version
   krayctl trace -m 100 -c 5 -d 3                                    # 100µs 미만 정상 패킷은 무시(-m 100)하고 스파이크 5건(-c 5)만 캡처 후 자동 탈착(-d 3)
   krayctl trace -j                                                  # 기계 판독용 순수 JSON 라인 스트림 출력 (jq 파이프라인 연동)
   ```
-  타겟 VM에서 다중 스레드 `mock_server`를 실행하고, `tracer_daemon`을 커널 훅에 부착한 뒤, 실시간 HTTP 요청(`curl`)을 보내 L2부터 L7까지의 7계층 지연 시간을 실시간 컬러 스트림으로 출력하며 종료 시 **계층별 지연 요약표 및 1순위 병목 판정(`[VERDICT]`)**을 제공합니다.
+  `kray trace`는 리눅스 로컬 `kray-daemon` 또는 원격 SSH(`--host`)의 설치된 데몬을 **저장소 동기화나 `mock_server` 없이** 직접 실행합니다. 데모/랩 환경이 필요할 때는 `kray trace --demo` 또는 `krayctl trace`를 사용하면 타겟 VM에서 다중 스레드 `mock_server`를 실행하고 실시간 HTTP 요청(`curl`)을 보내 L2~L7 지연 시간과 종료 시 <strong>계층별 지연 요약표 및 1순위 병목 판정(`[VERDICT]`)</strong>을 제공합니다.
 
 * **22종 통신 프로토콜 및 IEEE 802 규격 인스펙터**:
   ```bash
@@ -307,7 +349,7 @@ ssh ebpf-vm "sudo cat /sys/kernel/debug/tracing/trace_pipe"
 1. **쿠버네티스(K8s) 컨테이너 CFS CPU 스로틀링(`cpu.max`)으로 인한 ‘가짜 네트워크 지연’ 규명**:
    * 패킷은 이미 커널에 도착해 `epoll`이 워커 스레드를 깨웠으나([`sched_wakeup`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L260-L267)), 컨테이너 CPU 쿼터 제한에 걸려 스레드가 런큐에서 수백 ms 동안 잠든 현상을 `L5:SOCKET_RECV` + `L6:PRE_COMPUTE` 결합으로 즉시 입증합니다.
 2. **AI 추론 서버(Python ↔ C++/CUDA/ONNX) 및 JNI/FFI 암호화 경계 병목 진단**:
-   * 파이썬/자바 앱이 호출하는 스트립된 네이티브 공유 라이브러리(`.so`)의 함수를 [daemon/daemon_preflight.h (`resolve_elf_symbol_offset`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L211-L310)의 `-b <.so> -s <함수명>`으로 자동 추적하여, 특정 HTTP 요청(`req_id`)의 네이티브 연산 시간(On-CPU)과 스케줄러 선점 시간(Off-CPU)을 분리합니다.
+   * 파이썬/자바 앱이 호출하는 스트립된 네이티브 공유 라이브러리(`.so`)의 함수를 [daemon/daemon_preflight.h (`resolve_elf_symbol_offset`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L267-L366)의 `-b <.so> -s <함수명>`으로 자동 추적하여, 특정 HTTP 요청(`req_id`)의 네이티브 연산 시간(On-CPU)과 스케줄러 선점 시간(Off-CPU)을 분리합니다.
 3. **데이터베이스 & 인메모리 캐시(Redis / PostgreSQL / MySQL / Kafka) 스파이크 해부**:
    * [kray_proto_dissector.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray_proto_dissector.py)의 DB 와이어 프로토콜 파서와 [progs/tracer_l5_syscall.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c)의 블록 I/O(`block_rq_issue`→`complete`) 및 페이지 폴트(`handle_mm_fault`) 훅을 결합하여, DB 응답 지연이 네트워크 드롭 때문인지 디스크 플러시/스왑 스톨 때문인지 DB 재시작 없이 밝혀냅니다.
 4. **외주 솔루션·레거시 블랙박스 바이너리 무수정 감사 (Zero-Code Blackbox Audit)**:
@@ -319,7 +361,7 @@ ssh ebpf-vm "sudo cat /sys/kernel/debug/tracing/trace_pipe"
 6. **[클라우드 FinOps] “서버 증설(Scale-Out)이 필요한가, 커널/락 튜닝이 필요한가?” 투자 대비 효과 판별**:
    * `[VERDICT]` 리포트에서 실제 L7 유저 함수 연산은 `100µs` 미만인데 `L5(sk_rcvbuf)`나 `L6(futex 락 대기)`가 지배적이라면, 값비싼 클라우드 인스턴스를 증설해도 빨라지지 않음을 증명하고 소켓 버퍼(`net.core.rmem_max`)나 락 구조 튜닝으로 불필요한 서버 증설 비용을 절감합니다.
 7. **[보안 침해 사고 & 백도어 포렌식] 외부 패킷(`4-tuple`) ↔ 내부 실행 함수(`fn:0x...`) 1:1 인과 추적**:
-   * TLS 등으로 페이로드가 암호화된 환경에서도, **“어느 외부 IP:Port에서 들어온 패킷(`req_id`)이 프로세스 내부의 어떤 비정상 함수 오프셋(`L7:USER_ENTRY`)과 16단계 콜스택을 트리거했는가”**를 연결하여 원격 코드 실행(RCE) 시도나 비정상 실행 경로를 네트워크 발신지와 함께 특정합니다.
+   * TLS 등으로 페이로드가 암호화된 환경에서도, “**어느 외부 IP:Port에서 들어온 패킷(`req_id`)이 프로세스 내부의 어떤 비정상 함수 오프셋(`L7:USER_ENTRY`)과 16단계 콜스택을 트리거했는가**”를 연결하여 원격 코드 실행(RCE) 시도나 비정상 실행 경로를 네트워크 발신지와 함께 특정합니다.
 8. **[고성능 서버 아키텍처 벤치마킹] Thread-per-Request vs Async EventLoop(Reactor) 정량 비교**:
    * 아키텍처 전환(예: 블로킹 스레드 모델 → 비동기 이벤트 루프 + 워커 풀) 시 단순 RPS만 비교하는 대신, 스레드 핸드오프 비용(`waker_tid -> tid`), `futex` 경합, CPU 캐시 마이그레이션 비용이 실제로 얼마나 줄어들었는지 나노초 단위로 비교 검증합니다.
 
@@ -364,7 +406,7 @@ ssh ebpf-vm "sudo cat /sys/kernel/debug/tracing/trace_pipe"
 
 ### 4) 실무 장애 20선(Top 20 Real-World Production Incidents) 단일 VM 시나리오 검증 (`inc1..inc20`)
 
-11대 활용 방안에 더해, 실제 프로덕션 현장에서 가장 빈번하게 발생하는 **L2~L7 계층별 대표 실무 장애 20선(`inc1`~`inc20`, 별칭 `p1`~`p20` 또는 `12`~`31`)**을 [kray/catalog_100.py (`SCENARIOS_100`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/catalog_100.py#L10-L302)에 내장하여 단일 VM에서 즉시 재현·검증할 수 있습니다.
+11대 활용 방안에 더해, 실제 프로덕션 현장에서 가장 빈번하게 발생하는 <strong>L2~L7 계층별 대표 실무 장애 20선(`inc1`~`inc20`, 별칭 `p1`~`p20` 또는 `12`~`31`)</strong>을 [kray/catalog_100.py (`SCENARIOS_100`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/catalog_100.py#L10-L302)에 내장하여 단일 VM에서 즉시 재현·검증할 수 있습니다.
 
 ```bash
 # 실무 장애 20선 전체 카탈로그 출력
@@ -402,7 +444,7 @@ ssh ebpf-vm "sudo cat /sys/kernel/debug/tracing/trace_pipe"
 
 ### 5) 실무 프로덕션 100대 핸즈온 랩 마스터 카탈로그 및 단계별 실행 매뉴얼 (`1..100`)
 
-위 **11대 핵심 활용 시나리오(`Lab 1`~`Lab 11`)**와 **실무 장애 20선(`Lab 12`~`Lab 31` / `inc1`~`inc20`)**에 더해, **69개의 심화 프로덕션 시나리오(`Lab 32`~`Lab 100`)**를 추가하여 총 **10개 도메인 · 100가지 실무 핸즈온 랩(`1..100`)**을 [kray/catalog_100.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/catalog_100.py#L1-L953) 및 [kray/remote_target.py (`remote_verify_batch`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/remote_target.py#L703-L877)에 구축했습니다.
+위 <strong>11대 핵심 활용 시나리오(`Lab 1`~`Lab 11`)</strong>와 <strong>실무 장애 20선(`Lab 12`~`Lab 31` / `inc1`~`inc20`)</strong>에 더해, <strong>69개의 심화 프로덕션 시나리오(`Lab 32`~`Lab 100`)</strong>를 추가하여 총 <strong>10개 도메인 · 100가지 실무 핸즈온 랩(`1..100`)</strong>을 [kray/catalog_100.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/catalog_100.py#L1-L953) 및 [kray/remote_target.py (`remote_verify_batch`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/cli/remote_verify_ops.py#L42-L380)에 구축했습니다.
 
 #### A. 사용자가 그대로 따라 할 수 있는 시나리오별 3단계 표준 실행 순서 (Step-by-Step Execution Procedure)
 
@@ -505,7 +547,7 @@ ssh ebpf-vm "sudo cat /sys/kernel/debug/tracing/trace_pipe"
 
 #### C. 20인 제로-컨텍스트 서브에이전트 감사(Zero-Context Audit) 및 Non-Vacuous 실증 검증 요약
 
-독립된 **20대의 서브에이전트(`Auditor #01` ~ `Auditor #20`)**를 투입해 100대 시나리오(`5개 × 20팀`)의 커널 eBPF 코드·유저 공간 데몬·워크로드 서버·검증 하네스를 전수 감사하여, 단순 종료 코드(`rc == 0`)만 확인하던 해피패스(Happy-Path) 통과를 전면 차단하고 실제 커널 현상과 1:1 일치하도록 보강했습니다:
+독립된 <strong>20대의 서브에이전트(`Auditor #01` ~ `Auditor #20`)</strong>를 투입해 100대 시나리오(`5개 × 20팀`)의 커널 eBPF 코드·유저 공간 데몬·워크로드 서버·검증 하네스를 전수 감사하여, 단순 종료 코드(`rc == 0`)만 확인하던 해피패스(Happy-Path) 통과를 전면 차단하고 실제 커널 현상과 1:1 일치하도록 보강했습니다:
 
 * **커널/유저 공간 핵심 보강 사항**:
   1. **워크로드 경로 분리 ([mock_server.cpp](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp), [libcrypto_mock.cpp](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/libcrypto_mock.cpp))**:
@@ -533,8 +575,8 @@ ssh ebpf-vm "sudo cat /sys/kernel/debug/tracing/trace_pipe"
 2. **Dry-Run 카탈로그 출력과 `--live` 실제 커널 실행의 엄격한 분리 ([kray/verify_scenarios.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/verify_scenarios.py#L80-L92))**:
    * `--live` 플래그 없이 `krayctl verify`를 호출할 경우 절대 `PASSED`를 출력하지 않으며, `[*] CATALOG SPECIFICATION ONLY (NOT EXECUTED)`로 명시합니다. 오직 타겟 VM(`ebpf-vm`) 커널에서 `verify-batch`가 통과했을 때만 `PASSED`가 출력됩니다.
 3. **단일 `epoll` 멀티플렉서 배치 읽기 시의 `Context Bleed` 방어(64-Slot FIFO Ring, `HANDOFF_RING_SIZE=64`)와 구조적 한계 ([progs/tracer_l6_sched.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L168-L210))**:
-   * **문제 정의**: Netty, Nginx, Go 등 단일 `epoll` 이벤트 루프 스레드(`waker_tid`)가 한 번의 `epoll_wait` 깨움에서 여러 소켓(`fd_1`, `fd_2`, `fd_3`)을 연속으로 `read()`한 뒤 워커 스레드들을 깨우면, 스레드 ID(`tid`)만을 키로 삼는 단일 `active_ctx_map[waker_tid]`는 마지막에 읽은 `fd_3`의 `req_id`로 덮어써지는 **컨텍스트 오염(`Context Bleed`)**이 발생할 수 있습니다.
-   * **본 프로젝트의 커널 방어 구현 (`64-Slot Lock-Free FIFO Handoff Ring`, `HANDOFF_RING_SIZE = 64`)**: `kprobe__tcp_recvmsg`가 호출될 때마다 `publish_handoff_slot()`이 프로세스(`tgid`)별 64-슬롯 링버퍼(`pending_handoff_map`)에 `req_id_1`, `req_id_2`, `req_id_3`을 순서대로 적재하고, `tracepoint:sched:sched_waking` 및 `trace_uprobe_entry`에서 덮어써진 `wctx->req_id` 대신 **`claim_handoff_slot()`이 `ring->slots[cur & HANDOFF_RING_MASK]`에서 미할당(`claimed == 0`) 슬롯을 FIFO 순서로 디큐(Dequeue)**하여 워커 스레드에 매핑합니다.
+   * **문제 정의**: Netty, Nginx, Go 등 단일 `epoll` 이벤트 루프 스레드(`waker_tid`)가 한 번의 `epoll_wait` 깨움에서 여러 소켓(`fd_1`, `fd_2`, `fd_3`)을 연속으로 `read()`한 뒤 워커 스레드들을 깨우면, 스레드 ID(`tid`)만을 키로 삼는 단일 `active_ctx_map[waker_tid]`는 마지막에 읽은 `fd_3`의 `req_id`로 덮어써지는 <strong>컨텍스트 오염(`Context Bleed`)</strong>이 발생할 수 있습니다.
+   * **본 프로젝트의 커널 방어 구현 (`64-Slot Lock-Free FIFO Handoff Ring`, `HANDOFF_RING_SIZE = 64`)**: `kprobe__tcp_recvmsg`가 호출될 때마다 `publish_handoff_slot()`이 프로세스(`tgid`)별 64-슬롯 링버퍼(`pending_handoff_map`)에 `req_id_1`, `req_id_2`, `req_id_3`을 순서대로 적재하고, `tracepoint:sched:sched_waking` 및 `trace_uprobe_entry`에서 덮어써진 `wctx->req_id` 대신 <strong>`claim_handoff_slot()`이 `ring->slots[cur & HANDOFF_RING_MASK]`에서 미할당(`claimed == 0`) 슬롯을 FIFO 순서로 디큐(Dequeue)</strong>하여 워커 스레드에 매핑합니다.
    * **남아있는 구조적 한계 (Architectural Boundary)**:
      * **① 8개 초과 배치 또는 비-FIFO 스케줄링**: 한 번의 `epoll` 루프에서 워커를 깨우지 않고 8개를 초과하는 소켓을 연속 `read()`하거나, 유저 공간 우선순위 큐(Priority Queue)에서 읽기 순서와 다른 순서로 작업을 꺼낼 경우 커널의 FIFO 링만으로는 인과관계가 어긋납니다.
      * **② 단일 스레드 비동기 서버 (Nginx / Node.js) 및 유저 공간 M:N 코루틴 (Go `goroutine` / Java 21 `VirtualThread`)**: OS 커널 스레드(`tid`) 전환이나 `futex` 시스콜 없이 단일 `tid` 내부에서 유저 공간 스택/상태 머신만 교체하며 수천 개의 소켓을 인터리빙 처리하는 환경에서는, 커널 `tid` 기반 맵(`active_ctx_map[tid]`)만으로는 현재 어느 소켓의 코루틴이 실행 중인지 식별할 수 없습니다. 이 경우 `(tgid, fd)` 또는 `sock_ptr` 기반 컨텍스트 맵과 언어 런타임 스케줄러 함수(예: Go `runtime.execute`, JVM Continuation) Uprobe 결합이 필수적입니다.
@@ -543,7 +585,7 @@ ssh ebpf-vm "sudo cat /sys/kernel/debug/tracing/trace_pipe"
 
 ### 6) 애플리케이션 레벨(Java Spring vs Python FastAPI)에서의 eBPF L2~L7 계층별 1:1 해석 가이드
 
-**Spring (`Filter` / `HandlerInterceptor`)**이나 **FastAPI (`@app.middleware("http")`)**가 기록하는 응답 시간 로그는 패킷이 서버에 도착한 시점이 아니라, **커널 소켓 수신 버퍼(`sk_rcvbuf`)에서 애플리케이션 스레드가 `read()` 시스콜로 바이트를 꺼내간 직후**에야 측정이 시작됩니다. 따라서 `kray`의 L2~L7 텔레메트리는 각 언어/프레임워크에서 다음과 같이 1:1로 번역됩니다.
+<strong>Spring (`Filter` / `HandlerInterceptor`)</strong>이나 <strong>FastAPI (`@app.middleware("http")`)</strong>가 기록하는 응답 시간 로그는 패킷이 서버에 도착한 시점이 아니라, **커널 소켓 수신 버퍼(`sk_rcvbuf`)에서 애플리케이션 스레드가 `read()` 시스콜로 바이트를 꺼내간 직후**에야 측정이 시작됩니다. 따라서 `kray`의 L2~L7 텔레메트리는 각 언어/프레임워크에서 다음과 같이 1:1로 번역됩니다.
 
 | eBPF 관측 계층 (`kray` 이벤트) | 커널 내부의 물리적 사건 | ☕ **Java Spring (Tomcat / WebFlux Netty)** 레벨의 해석 | 🐍 **Python FastAPI (Uvicorn / asyncio)** 레벨의 해석 |
 | :--- | :--- | :--- | :--- |
@@ -565,7 +607,7 @@ ssh ebpf-vm "sudo cat /sys/kernel/debug/tracing/trace_pipe"
 
 ## 1. 사용한 UTM 하이퍼바이저 및 가상머신 하드웨어·네트워크 상세 명세
 
-본 프로젝트의 타겟 리눅스 환경은 macOS Apple Silicon(M-시리즈 ARM64) 호스트 위에서 **UTM (`v4.7.5`, Build `118`)**의 **Apple Virtualization.framework (`Apple Virtualization Generic Platform`)** 네이티브 하이퍼바이저 백엔드로 구동됩니다. QEMU 소프트웨어 에뮬레이션과 달리 CPU 명령어 변환 오버헤드가 전혀 없으며, 하드웨어 ARMv8.1-A LSE 원자적 명령어(`dmb ishld`, `casal`)와 VirtIO 네트워크/블록 디바이스가 네이티브 속도로 동작합니다.
+본 프로젝트의 타겟 리눅스 환경은 macOS Apple Silicon(M-시리즈 ARM64) 호스트 위에서 <strong>UTM (`v4.7.5`, Build `118`)</strong>의 **Apple Virtualization.framework (`Apple Virtualization Generic Platform`)** 네이티브 하이퍼바이저 백엔드로 구동됩니다. QEMU 소프트웨어 에뮬레이션과 달리 CPU 명령어 변환 오버헤드가 전혀 없으며, 하드웨어 ARMv8.1-A LSE 원자적 명령어(`dmb ishld`, `casal`)와 VirtIO 네트워크/블록 디바이스가 네이티브 속도로 동작합니다.
 
 | 구분 | 항목 | 실제 설정 및 확인 값 (Live Verified Value) | 확인 명령어 |
 | :--- | :--- | :--- | :--- |
@@ -761,21 +803,21 @@ flowchart TD
 * **실행 주체**: [test_progs.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_progs.c) (`./krayctl selftest`) 및 [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c)
 * **커널 내부 동작**:
   1. Clang(`-target bpf -D__TARGET_ARCH_arm64`)으로 컴파일된 6개 계층별 마이크로 모듈([`progs/tracer_l2_xdp.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c) ~ [`progs/tracer_l7_uprobe.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c))과 통합 모듈([`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c))을 `bpf(BPF_PROG_LOAD)` 시스템 콜로 리눅스 커널에 로드합니다.
-  2. 커널 내부의 **eBPF Verifier ([`kernel/bpf/verifier.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/kernel/bpf/verifier.c))**가 `/sys/kernel/btf/vmlinux`(`5,926,489` bytes) 타입 정보와 대조하여 **널 포인터 역참조 여부, 512바이트 스택 한도 준수 여부(`zero_ctx_map` Per-CPU 힙 할당), 유한 루프 종료 여부(`#pragma unroll`), 헬퍼 함수 인자 타입 일치 여부**를 모든 분기 경로에 대해 수학적으로 증명합니다.
-  3. 검증을 통과한 바이트코드는 **ARM64 BPF JIT 컴파일러 ([`arch/arm64/net/bpf_jit_comp.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/arch/arm64/net/bpf_jit_comp.c))**에 의해 네이티브 ARM64 기계어로 변환됩니다. 커널 구조체 필드나 함수 시그니처가 하나라도 실제 커널과 다르면 이 단계에서 커널이 로드를 즉시 거부(`-EINVAL` / `-EACCES`)하므로 거짓 통과가 원천 불가능합니다.
+  2. 커널 내부의 <strong>eBPF Verifier ([`kernel/bpf/verifier.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/kernel/bpf/verifier.c))</strong>가 `/sys/kernel/btf/vmlinux`(`5,926,489` bytes) 타입 정보와 대조하여 **널 포인터 역참조 여부, 512바이트 스택 한도 준수 여부(`zero_ctx_map` Per-CPU 힙 할당), 유한 루프 종료 여부(`#pragma unroll`), 헬퍼 함수 인자 타입 일치 여부**를 모든 분기 경로에 대해 수학적으로 증명합니다.
+  3. 검증을 통과한 바이트코드는 <strong>ARM64 BPF JIT 컴파일러 ([`arch/arm64/net/bpf_jit_comp.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/arch/arm64/net/bpf_jit_comp.c))</strong>에 의해 네이티브 ARM64 기계어로 변환됩니다. 커널 구조체 필드나 함수 시그니처가 하나라도 실제 커널과 다르면 이 단계에서 커널이 로드를 즉시 거부(`-EINVAL` / `-EACCES`)하므로 거짓 통과가 원천 불가능합니다.
 
 ### ② 2단계: 실제 커널 함수(Kprobe/Tracepoint/XDP) 및 ELF 오프셋(Uprobe) 실장착
-* **실행 주체**: [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L404-L557) 및 [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L211-L310)
+* **실행 주체**: [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L470-L623) 및 [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L267-L366)
 * **커널 내부 동작**:
   1. `bpf_program__attach()`(`perf_event_open` 및 `BPF_LINK_CREATE`)를 호출하여 실제 커널 심볼([`ip_rcv`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L549-L569), [`tcp_v4_rcv`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945-L2150), [`tcp_recvmsg`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742-L2772), `handle_mm_fault`)과 커널 트레이스포인트(`netif_receive_skb`, `kfree_skb`, `sched_wakeup`, `sched_switch`), 그리고 루프백 인터페이스(`lo`)의 XDP 훅(`bpf_xdp_attach`)에 프로브를 직접 장착합니다.
   2. `-L <2..7>` 선택적 계층 격리 지정 시에는 불필요한 고빈도 L6 스케줄러/Futex 커널 훅 6개의 장착을 건너뛰어(`Selective Layer Isolation`) 프로덕션 커널 오버헤드를 차단합니다.
   3. 유저 공간 바이너리([`mock_server.cpp`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp) 및 스트립된 공유 라이브러리 [`libcrypto_mock.cpp`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/libcrypto_mock.cpp))에 대해서는 `resolve_elf_symbol_offset()`이 `libelf`/`gelf`로 `.symtab` 및 `.dynsym` 섹션을 스캔하여 산출한 파일 오프셋(`0x3200`, `0x6e4`)을 `bpf_program__attach_uprobe()`로 커널 `uprobe` 서브시스템에 등록합니다.
 
 ### ③ 3단계: 실제 소켓 트래픽 발생 및 커널 내부 타임스탬프·요청 ID(`req_id`) 코릴레이션
-* **실행 주체**: [kray/remote_target.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/remote_target.py#L151-L411) 및 [test_live_packets.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_live_packets.py)
+* **실행 주체**: [kray/remote_target.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/remote_target.py) 및 [test_live_packets.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_live_packets.py)
 * **커널 내부 동작**:
   1. 타겟 VM 내부에서 실제 멀티스레드 C++ 서버(`mock_server` — Acceptor 스레드 + Futex 조건변수 큐 + Worker 스레드 풀 + `dlopen("libcrypto_mock.so")`)를 구동하고, `curl` 및 Raw/UDP/ICMP/AF_UNIX 소켓으로 실제 패킷을 루프백(`lo`) 네트워크 스택에 전송합니다.
-  2. 패킷이 커널 네트워크 스택을 통과할 때마다 각 계층의 BPF 프로그램이 실행되어 `bpf_ktime_get_ns()`로 나노초 타임스탬프를 기록하고, 커널 내부 LRU 해시맵([`ingress_flow_map` -> `pending_handoff_map` -> `active_ctx_map`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L337-L355))을 통해 **동일한 64비트 `req_id`**를 L2 NIC 진입부터 L7 공유 라이브러리 C 함수 반환(`uretprobe`)까지 바통 터치하며 64바이트 바이너리 이벤트(`struct kray_event_t`)를 커널 BPF 링버퍼(`events`)로 방출합니다.
+  2. 패킷이 커널 네트워크 스택을 통과할 때마다 각 계층의 BPF 프로그램이 실행되어 `bpf_ktime_get_ns()`로 나노초 타임스탬프를 기록하고, 커널 내부 LRU 해시맵([`ingress_flow_map` -> `pending_handoff_map` -> `active_ctx_map`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L337-L355))을 통해 <strong>동일한 64비트 `req_id`</strong>를 L2 NIC 진입부터 L7 공유 라이브러리 C 함수 반환(`uretprobe`)까지 바통 터치하며 64바이트 바이너리 이벤트(`struct kray_event_t`)를 커널 BPF 링버퍼(`events`)로 방출합니다.
 
 ### ④ 4단계: BPF 링버퍼 수거, 자동 병목 판정(`[VERDICT]`) 및 테스트 어설션 검증
 * **실행 주체**: [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h#L179-L464) 및 [test_all_command_scenarios.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_all_command_scenarios.py)
@@ -787,7 +829,7 @@ flowchart TD
 | :--- | :--- | :---: |
 | `./krayctl selftest` ([test_progs.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_progs.c)) | 6개 계층별 마이크로 BPF 스켈레톤 + 1개 통합 스켈레톤(54 BPF 프로그램: 48 정적 실부착 + 6 동적·스킵)의 커널 Verifier 로드 및 커널 심볼 부착 | **7/7 PASS** |
 | `./krayctl verify [1..5] --live` ([kray/verify_scenarios.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/verify_scenarios.py)) | 5대 실전 사각지대(`sk_rcvbuf` 체류, Futex/런큐 핸드오프, On-CPU vs Off-CPU, 페이지 폴트, `kfree_skb` 드롭) 라이브 패킷 실측 및 `[VERDICT]` 판정 | **5/5 PASS** |
-| `./krayctl claims` ([kray/remote_target.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/remote_target.py#L414-L488), [kray/host_ops.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/host_ops.py#L273-L287)) | (1) Rocky Linux 9.8 aarch64 커널 환경 확인, (2) `objdump -d tracer_daemon` 내 ARM64 `dmb ishld` 하드웨어 메모리 배리어 명령어 확인, (3) `bpftool btf dump` 내 방어용 BPF 맵(`uprobe_rate_limit_map`, `kprobe_recursion_guard`) BTF 타입 확인, (4) `bpftool prog show` 라이브 커널 7계층 eBPF 프로그램 로드 확인, (5) TLPI `getopt_long`·`<sysexits.h>`(`0/64/77`)·스트림 분리 규격 확인, (6) `test_failure_conditions.py --iterations 5` 연속 실패 조건 방어 스위트 통과 | **6/6 PASS** |
+| `./krayctl claims` ([kray/remote_target.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/remote_target.py), [kray/host_ops.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/host_ops.py#L273-L287)) | (1) Rocky Linux 9.8 aarch64 커널 환경 확인, (2) `objdump -d tracer_daemon` 내 ARM64 `dmb ishld` 하드웨어 메모리 배리어 명령어 확인, (3) `bpftool btf dump` 내 방어용 BPF 맵(`uprobe_rate_limit_map`, `kprobe_recursion_guard`) BTF 타입 확인, (4) `bpftool prog show` 라이브 커널 7계층 eBPF 프로그램 로드 확인, (5) TLPI `getopt_long`·`<sysexits.h>`(`0/64/77`)·스트림 분리 규격 확인, (6) `test_failure_conditions.py --iterations 5` 연속 실패 조건 방어 스위트 통과 | **6/6 PASS** |
 | `python3 test_all_command_scenarios.py` | 59개 unittest 메서드 / 111개 CLI 시나리오 (POSIX/TLPI 옵션 파싱, `SIGKILL` 고아 XDP 자동 복구, JSON 스트림 순수성, `.symtab`/`.dynsym` 자동 해석, `-L` 훅 격리, `-c`/`-d` 자동 탈착, 문서 링크 전수 검사, 100개 실무 랩 카탈로그) | **59/59 PASS (111/111 시나리오)** |
 | `python3 test_verification_suite.py` | 24개 아키텍처 불변식 + 22종 프로토콜 비트 파서(242종 퍼징) + 23개 라이브 커널 네트워크 패킷 송수신 테스트 | **100% PASS** |
 
@@ -866,7 +908,7 @@ eBPF Wire-to-Code Tracer(`kray`)는 물리 NIC 수신부터 CPU ALU 연산 완�
 ### Layer 5: L5 Syscall & Socket Queue (OSI_L4_SOCKET = 5, OSI_L5_SYSCALL_MEM = 6)
 * **주요 훅**: `SEC("kprobe/tcp_recvmsg")`, `SEC("kretprobe/tcp_recvmsg")`, `SEC("tp/skb/skb_copy_datagram_iovec")`, `SEC("kprobe/handle_mm_fault")`, `SEC("tp/block/block_rq_*")`
 * **동작 원리**:
-  * 패킷이 소켓 수신 버퍼(`sk_rcvbuf`)에 도착한 시간과 애플리케이션이 `read()`/`recvmsg()`로 데이터를 꺼내간 시간의 차이를 계산하여 **소켓 버퍼 정체 시간(Dwell Time)**을 산출합니다.
+  * 패킷이 소켓 수신 버퍼(`sk_rcvbuf`)에 도착한 시간과 애플리케이션이 `read()`/`recvmsg()`로 데이터를 꺼내간 시간의 차이를 계산하여 <strong>소켓 버퍼 정체 시간(Dwell Time)</strong>을 산출합니다.
   * 커널 버퍼에서 유저 버퍼로 복사되는 동안 발생하는 페이지 폴트(`handle_mm_fault`) 및 디스크 I/O 대기(`block_rq_issue` -> `block_rq_complete`)를 추적합니다.
 
 ### Layer 6: L6 Pre-Compute Gate (OSI_L6_PRE_COMPUTE = 8)
@@ -911,7 +953,7 @@ eBPF Wire-to-Code Tracer(`kray`)는 물리 NIC 수신부터 CPU ALU 연산 완�
 
 ## 5. 리눅스 업스트림 Selftests 및 3계층 모듈화 아키텍처 (Zero-`.sh` Design)
 
-사람이 읽기 쉽고 유지보수하기 쉽도록 **커널 BPF(`progs/`) · 유저 공간 C 데몬(`daemon/`) · 파이썬 컨트롤 플레인(`kray/`)**의 3계층으로 모듈화되어 있으며, 셸 스크립트(`.sh` 및 `/bin/sh`) 의존성을 완전히 배제했습니다:
+사람이 읽기 쉽고 유지보수하기 쉽도록 <strong>커널 BPF(`progs/`) · 유저 공간 C 데몬(`daemon/`) · 파이썬 컨트롤 플레인(`kray/`)</strong>의 3계층으로 모듈화되어 있으며, 셸 스크립트(`.sh` 및 `/bin/sh`) 의존성을 완전히 배제했습니다:
 
 * **커널 마이크로 BPF 모듈 ([progs/](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/))**: 각 OSI 레이어가 200줄 내외의 독립적인 `.bpf.c` 파일([`tracer_l2_xdp.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c) ~ [`tracer_l7_uprobe.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c))로 분리되어 있어, 개발자가 계층별 커널 훅 로직을 즉시 파악하고 단독 컴파일할 수 있습니다.
 * **유저 공간 C 데몬 모듈 ([daemon/](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/) & [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c))**:
@@ -1240,7 +1282,7 @@ Operating high-velocity eBPF tracing on Rocky Linux 9.8 aarch64 introduces speci
 * **Root Cause 2: Single-Buffer MTU Truncation in Kernel 5.14**:
   - Rocky Linux 9.8 (Kernel 5.14) lacks multi-buffer XDP (`XDP_FLAGS_FRAGS`, upstream in 5.18+). Packets exceeding a single 4KB page (minus 256B headroom) cause driver drops or pointer truncation.
 * **Tracer Hardening**:
-  - [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L441-L468): Inspects XDP attachment return codes. When `-EOPNOTSUPP` is returned, logs an explicit operator advisory before transitioning to `XDP_FLAGS_SKB_MODE`.
+  - [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L507-L534): Inspects XDP attachment return codes. When `-EOPNOTSUPP` is returned, logs an explicit operator advisory before transitioning to `XDP_FLAGS_SKB_MODE`.
   - Clean detachment logic handles both native links and generic SKB modes.
   - Boundary guards reject packets exceeding 3,500 bytes before attempting protocol parsing.
 
@@ -1251,7 +1293,7 @@ Operating high-velocity eBPF tracing on Rocky Linux 9.8 aarch64 introduces speci
   - Execution triggers a hardware debug exception (`ESR_EL1` 0x3C), an EL0 (User) to EL1 (Kernel) context switch, saving all 31 general-purpose registers (X0-X30) onto the thread's kernel stack (`struct pt_regs`).
   - Execute-Out-Of-Line (XOL) copies the original instruction to a dedicated page, sets hardware single-stepping in `SPSR_EL1`, returns to EL0, executes one instruction, triggers a second exception back to EL1, clears single-stepping, and returns to EL0.
   - Latency cost: 3.5 to 8.0 microseconds per uprobe hit.
-  - At 25,000 requests/sec with 4 probed functions: $25,000 \times 4 \times 6\,\mu\text{s} = 600,000\,\mu\text{s} = 0.60\,\text{CPU seconds per second}$. With worker threads, CPU saturates at 100% purely handling `el0_sync` traps.
+  - At 25,000 requests/sec with 4 probed functions: $`25,000 \times 4 \times 6\,\mu\text{s} = 600,000\,\mu\text{s} = 0.60\,\text{CPU seconds per second}`$. With worker threads, CPU saturates at 100% purely handling `el0_sync` traps.
   - Function returns (uretprobes) double this penalty by hijacking the Link Register (`LR` / `X30`).
 * **Tracer Hardening**:
   - Implemented an in-kernel sliding-window rate limiter ([`uprobe_rate_limit_map`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L357-L363)).
@@ -1280,8 +1322,8 @@ Operating high-velocity eBPF tracing on Rocky Linux 9.8 aarch64 introduces speci
   - Large flow maps and ring buffers allocate over 120MB of unevictable kernel slab memory.
   - Under microburst traffic, container memory usage hits `memory.max`, triggering the cgroup OOM-killer.
 * **Tracer Hardening**:
-  - [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L118-L165): Inspects `/sys/fs/cgroup/memory.max` and `memory.current`.
-  - If headroom is under 64MB, [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L330-L340) dynamically scales 7 LRU maps to 2,048 entries before calling `bpf_prog_load()`.
+  - [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L71-L221): Walks the active `/proc/self/cgroup` v2 ancestor hierarchy to inspect `memory.max` and `memory.current` (with fallback to `/sys/fs/cgroup/memory.max`).
+  - Default BPF RingBuf size is rationalized to `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, overridable via `--ringbuf-mb <1..256 power of 2>`). If headroom is under 64MB or `memory.max <= 128MB`, [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L384-L426) dynamically scales 8 LRU maps (`req_exemplar_map` included) to 2,048 entries and clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
 
 #### 6. TCP RST Abrupt Teardown Leaking Unclosed Connection State
 * **Incident Scope**: High-frequency microservices showing artificially inflated latencies (jumping from 50µs to 4 hours).
@@ -1313,12 +1355,12 @@ The table of code implementations across the repository:
 * **Kernel & Handoff**: [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) and [`progs/kray_common.h`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L560-L567) enforce `asm volatile("dmb ish" ::: "memory")` on aarch64 and `barrier()` in BPF bytecode prior to updating `ring->write_idx`.
 
 #### 2. XDP Driver Fallback to Generic SKB Mode
-* **Implementation**: [`tracer_daemon.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L441-L468).
+* **Implementation**: [`tracer_daemon.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L507-L534).
 * **Behavior**: Detects `-EOPNOTSUPP` / `-EINVAL` on `bpf_program__attach_xdp()`, logs an advisory banner to `stderr`, and calls `bpf_xdp_attach(ifindex, prog_fd, XDP_FLAGS_SKB_MODE, NULL)`. Clean detachment executes `bpf_xdp_detach()`.
 
-#### 3. Cgroups v2 Memory Headroom Guard
-* **Implementation**: [`daemon/daemon_preflight.h`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L118-L165) and [`tracer_daemon.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L330-L340).
-* **Behavior**: Evaluates available headroom (`memory.max - memory.current`). If < 64MB, scales high-memory LRU maps down to 2,048 entries before calling `bpf_prog_load()`.
+#### 3. Cgroups v2 Memory Headroom Guard & `--ringbuf-mb` RingBuf Sizing
+* **Implementation**: [`daemon/daemon_preflight.h`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L71-L221) and [`tracer_daemon.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L384-L426).
+* **Behavior**: Evaluates effective cgroup v2 memory limits across `/proc/self/cgroup` ancestors (`memory.max - memory.current` and total `memory.max`). Default `__bpf_rb_events` is `4 MiB` (`1 << 10` 4 KiB pages, tunable via `--ringbuf-mb <MB>`). If headroom `< 64MB` or `memory.max <= 128MB`, scales 8 high-memory LRU maps (`req_exemplar_map` included) down to 2,048 entries and clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) before calling `tracer_kernel_bpf__load()`.
 
 #### 4. Adaptive Uprobe Rate-Limiting Guard
 * **Implementation**: [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) and [`progs/tracer_l7_uprobe.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L103-L125).
@@ -1331,6 +1373,14 @@ The table of code implementations across the repository:
 #### 6. Immediate TCP RST Flow Eviction
 * **Implementation**: [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) and [`progs/tracer_l2_xdp.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L246-L265).
 * **Behavior**: Detects `FLAG_TCP_RST (0x04)`, immediately deletes key from `ingress_flow_map`, and emits a teardown event.
+
+#### 7. High-Concurrency `kretprobe` `maxactive` Pool Guard & Linux Standard SLA Scorecard (`DRAFT-2`)
+* **Implementation**: [`kray_attach_kernel_program`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_sweeper.h#L159-L171), [`tracer_daemon.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L500-L530), and reproducible benchmark harness [kray_sla_benchmark.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray_sla_benchmark.py).
+* **Behavior**: Prevents Rocky Linux 9.8 (`5.14`) default `max(10, 2 * NR_CPUS)` kretprobe pool exhaustion (`54` silent return misses at 64 concurrent blocking `tcp_recvmsg` sockets) by attaching `kretprobe/*` via tracefs `r2048:` (`r256:` under `s_cgroup_low_headroom`) + `perf_event_open`, verified empirically to achieve `nmissed == 0` at 128 concurrent blocking sockets, `2.209%` 4-core BPF CPU at `1,000 RPS`, `21.21 MiB` total locked kernel BPF memory, and `8,000 RPS` Zero-Drop Open-Loop throughput in [03_bpf_profiling_and_zero_drop_sla_benchmark.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) ([bpf_sla_benchmark_report.json](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/audit_and_verification/bpf_sla_benchmark_report.json)).
+
+#### 8. Always-On In-Kernel `log2` Latency Histogram & Tail Exemplar Engine (`DRAFT-3`, `--always-on`)
+* **Implementation**: [`kray_always_on_handle`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L685-L809) (6 Always-On BPF maps raising total to **24 BPF maps**: `always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`), [`print_always_on_kernel_histogram`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h#L510-L614), and `--always-on` CLI option in [`tracer_daemon.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L120-L240).
+* **Behavior**: Aggregates per-layer (`L2_DATALINK`..`L7_APP`) `log2(us)` latency histograms in `BPF_PERCPU_ARRAY` (`layer_hist_map`) in `O(1)` time with `0 B` RingBuf traffic for fast normal requests, and emits causally backfilled multi-layer Exemplar traces only when latency exceeds `-m` (default `10,000 us`) or an anomaly flag (`DROP 0x08`, `RETRANS 0x04`, network `RST 0x02`) fires. Verified on Rocky Linux 9.8 (`5.14` aarch64): `-Wframe-larger-than=320 -Wall -Werror` `0` warnings, `test_progs` `7/7`, **`95.18%` RingBuf reduction** (`6,433 -> 310`, kernel suppression `95.49%`) with **`5/5 (100%)`** `50ms` tail spikes captured + `[2..7]` causal backfill, `iptables INPUT DROP` (`0xb`) anomaly bypass under `-m 50000`, and `MemoryMax=96M` cgroup v2 `0 ENOMEM`.
 
 ---
 
@@ -1462,8 +1512,8 @@ Every module, header, algorithm, and defense mechanism in this codebase is direc
     * Source Mapping: [progs/kray_common.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L67-L89), [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L1-L35)
   - Chapter 63 (Alternative I/O Models & Epoll): Event-loop architecture, epoll edge/level trigger mechanics, worker thread pool dispatching, and inter-thread context handoff.
     * Source Mapping: [progs/tracer_l6_sched.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L13-L50), [mock_server.cpp](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp)
-  - Appendix B (Command-Line Options & `getopt_long(3)`): Strict option parsing conventions, option string leading-colon (`":p:t:L:i:b:o:jvVh"`) for error code discrimination, and end-of-options delimiter (`--`).
-    * Source Mapping: [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L60-L165), [daemon/daemon_types.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_types.h)
+  - Appendix B (Command-Line Options & `getopt_long(3)`): Strict option parsing conventions, option string leading-colon (`":p:t:L:i:b:s:o:m:d:c:jvVh"` + `--ringbuf-mb` + `--always-on`) for error code discrimination, and end-of-options delimiter (`--`).
+    * Source Mapping: [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L54-L249), [daemon/daemon_types.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_types.h)
   - Local Specification Document: [cli-argument-standards-and-conventions.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
 * **POSIX IEEE Std 1003.1-2017 & BSD `<sysexits.h>`**:
   - Utility Syntax Guidelines 1 through 13: Option argument separation, single-letter clustering, long options, unbuffered diagnostic stream separation.
@@ -1477,7 +1527,7 @@ Every module, header, algorithm, and defense mechanism in this codebase is direc
   - XDP Parsing & VLAN Unrolling: [test_xdp_vlan.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/upstream-kernel-bpf-docs/selftests/) informs the dual-tag unrolling in [progs/tracer_l2_xdp.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L26-L36).
   - VM Automated Control & Sync Modules: [kray/host_ops.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/host_ops.py) and [kray/remote_target.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/remote_target.py) replace legacy shell scripts with `shell=False` remote compilation, artifact syncing, and headless verification.
 * **Modern BPF CO-RE & Libbpf-Bootstrap**:
-  - Ring Buffer Consumer & Skeleton Lifecycle: [bootstrap.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/libbpf-bootstrap/examples/c/bootstrap.c#L115-L165) provides the basis for `ring_buffer__new` and `ring_buffer__poll` in [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L298-L325) and [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h).
+  - Ring Buffer Consumer & Skeleton Lifecycle: [bootstrap.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/libbpf-bootstrap/examples/c/bootstrap.c#L115-L165) provides the basis for `ring_buffer__new` and `ring_buffer__poll` in [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L630-L669) and [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h).
   - Uprobe Attachment & Binary Offset: [uprobe.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/libbpf-bootstrap/examples/c/uprobe.c) provides the basis for userspace symbol probing in [progs/tracer_l7_uprobe.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c).
 
 #### 3. Target Host Kernel Release & BTF Types (Rocky Linux 9.8 aarch64)
@@ -1491,8 +1541,8 @@ Every module, header, algorithm, and defense mechanism in this codebase is direc
 * **Reference Document**: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
   - CrowdStrike 2024 Null Pointer & RingBuffer Boundary: Interception of null map pointers and ring buffer drop alert banner in [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h#L286-L299).
   - Datadog / Meta Verifier Limits & LRU Cache Churn: BPF zero-template allocation and periodic TTL sweep in [daemon/daemon_sweeper.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_sweeper.h#L25-L60).
-  - Cloudflare / Cilium XDP Driver Fallback: Automatic fallback from Native Driver Mode to Generic SKB Mode (`XDP_FLAGS_SKB_MODE`) in [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L441-L468).
-  - Container Cgroups v2 Memory Headroom Guard: Detection of memory headroom `< 64MB` to dynamically scale map entries and prevent container OOM in [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L118-L165).
+  - Cloudflare / Cilium XDP Driver Fallback: Automatic fallback from Native Driver Mode to Generic SKB Mode (`XDP_FLAGS_SKB_MODE`) in [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L507-L534).
+  - Container Cgroups v2 Memory Headroom Guard: Detection of memory headroom `< 64MB` or `memory.max <= 128MB` to dynamically scale 7 LRU maps (`2048`) and `__bpf_rb_events` (`<= 2 MB`, default `1 MB`) and prevent container OOM in [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L71-L221) and [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L366-L407).
   - ARM64 Weakly Ordered Memory Barrier: Hardware memory fence `__atomic_thread_fence(__ATOMIC_ACQUIRE)` in [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h#L179-L200) and ARM64 `BRK #0x004` software breakpoint trapping awareness.
 
 #### 5. RFC & IEEE Communication Protocols Specifications
@@ -2728,11 +2778,11 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
 #### 2. CVE-2026-53036: ARM64 BPF JIT Signed Range Check Off-By-One
 * **Vulnerability Location**: `arch/arm64/net/bpf_jit_comp.c`, macro `check_imm(bits, imm)`.
 * **Underlying Failure Mechanism**:
-  * In the ARM64 JIT compiler, branch instructions (`B`, `B.cond`, `CBZ`, `CBNZ`) use signed immediate displacements. For conditional branches, the offset is a 19-bit signed integer (`check_imm19`), representing the range $[-262144, 262143]$.
+  * In the ARM64 JIT compiler, branch instructions (`B`, `B.cond`, `CBZ`, `CBNZ`) use signed immediate displacements. For conditional branches, the offset is a 19-bit signed integer (`check_imm19`), representing the range $`[-262144, 262143]`$.
   * The macro implementation is defined as:
     `#define check_imm(bits, imm) do { if ((((imm) > 0) && ((imm) >> (bits))) || (((imm) < 0) && (~(imm) >> (bits)))) return -EINVAL; } while (0)`
-  * Because `(imm) >> 19` shifts by 19 bits, an immediate value of $+262144$ (which requires 20 signed bits because bit 18 is 1) yields `262144 >> 19 == 0`.
-  * Consequently, $+262144$ erroneously passes validation.
+  * Because `(imm) >> 19` shifts by 19 bits, an immediate value of $`+262144`$ (which requires 20 signed bits because bit 18 is 1) yields `262144 >> 19 == 0`.
+  * Consequently, $`+262144`$ erroneously passes validation.
   * When encoded by `aarch64_insn_encode_immediate()`, bit 18 is placed into the sign bit of the instruction's 19-bit displacement field.
   * Hardware interprets the instruction as a large negative offset (backward jump) instead of a forward jump.
 * **Operational Impact**:
@@ -2762,7 +2812,7 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
 * **Underlying Failure Mechanism**:
   * In Linux 5.14, the BPF verifier tracks scalar register bounds across both 64-bit ranges (`smin_value`, `smax_value`, `umin_value`, `umax_value`) and 32-bit sub-register ranges (`s32_min_value`, `s32_max_value`, `u32_min_value`, `u32_max_value`).
   * When 32-bit arithmetic operations (e.g. packet length calculations or port shifts) are performed without explicit 64-bit sign- or zero-extension, the verifier's jump backtracking logic fails to synchronize the 32-bit and 64-bit bounds.
-  * If a subsequent instruction uses the register as an offset into a packet buffer or BPF map value, the verifier assumes the register could contain an unbounded 64-bit value ($[0, \text{U64\_MAX}]$) and rejects the program with:
+  * If a subsequent instruction uses the register as an offset into a packet buffer or BPF map value, the verifier assumes the register could contain an unbounded 64-bit value ($`[0, \text{U64\_MAX}]`$) and rejects the program with:
     `R2 unbounded memory access, make sure to mask or check bounds`.
 * **Tracer Defensive Mitigation**:
   * Explicitly mask all 16-bit and 32-bit arithmetic results with bitwise AND operations (`len &= 0xFFFF;`) immediately before using them in packet boundary checks or map lookups.
@@ -2787,19 +2837,19 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
 
 #### 2. BPF JIT Code Generation on Rocky Linux 9.8 aarch64
 * **Standard Memory Access Translation**:
-  * `BPF_STX` (BPF store) $\rightarrow$ Translated directly to ARM64 `STR` (Store Register).
-  * `BPF_LDX` (BPF load) $\rightarrow$ Translated directly to ARM64 `LDR` (Load Register).
+  * `BPF_STX` (BPF store) $`\rightarrow`$ Translated directly to ARM64 `STR` (Store Register).
+  * `BPF_LDX` (BPF load) $`\rightarrow`$ Translated directly to ARM64 `LDR` (Load Register).
   * Neither `STR` nor `LDR` emit memory barriers. They are completely relaxed instructions.
 * **BPF Atomic Instructions Translation**:
   * On ARMv8.1-A systems with Large System Extensions (LSE):
-    * `BPF_ADD` (without `BPF_FETCH`) $\rightarrow$ Emits `STADD` (Relaxed store-add; NO barrier, NO acquire, NO release).
-    * `BPF_ADD | BPF_FETCH` $\rightarrow$ Emits `LDADDAL` (Load-Add with Acquire and Release ordering).
-    * `BPF_XCHG` $\rightarrow$ Emits `SWPAL` (Swap with Acquire and Release ordering).
-    * `BPF_CMPXCHG` $\rightarrow$ Emits `CASAL` (Compare and Swap with Acquire and Release ordering).
+    * `BPF_ADD` (without `BPF_FETCH`) $`\rightarrow`$ Emits `STADD` (Relaxed store-add; NO barrier, NO acquire, NO release).
+    * `BPF_ADD | BPF_FETCH` $`\rightarrow`$ Emits `LDADDAL` (Load-Add with Acquire and Release ordering).
+    * `BPF_XCHG` $`\rightarrow`$ Emits `SWPAL` (Swap with Acquire and Release ordering).
+    * `BPF_CMPXCHG` $`\rightarrow`$ Emits `CASAL` (Compare and Swap with Acquire and Release ordering).
   * On legacy systems without LSE (Load-Linked / Store-Conditional LL/SC):
-    * `BPF_ADD` $\rightarrow$ Emits `LDXR` + `STXR` loop (Relaxed; NO barrier).
-    * `BPF_ADD | BPF_FETCH` $\rightarrow$ Emits `LDXR` + `STLXR` loop followed by `DMB ISH` (Full inner-shareable data memory barrier).
-    * `BPF_CMPXCHG` $\rightarrow$ Emits `LDXR` + `STLXR` loop followed by `DMB ISH`.
+    * `BPF_ADD` $`\rightarrow`$ Emits `LDXR` + `STXR` loop (Relaxed; NO barrier).
+    * `BPF_ADD | BPF_FETCH` $`\rightarrow`$ Emits `LDXR` + `STLXR` loop followed by `DMB ISH` (Full inner-shareable data memory barrier).
+    * `BPF_CMPXCHG` $`\rightarrow`$ Emits `LDXR` + `STLXR` loop followed by `DMB ISH`.
 
 #### 3. Specific Multi-Core Failure Mechanisms in eBPF Data Structures
 
@@ -2902,14 +2952,14 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
     * Upon execution, the single-step hardware immediately triggers a second exception back into EL1.
     * The kernel clears the single-step flag, adjusts the user PC to point to the next instruction in the binary, and returns to EL0.
 * **Quantitative Overhead Analysis**:
-  * Total context switches per uprobe hit: 2 full EL0 $\leftrightarrow$ EL1 transitions.
+  * Total context switches per uprobe hit: 2 full EL0 $`\leftrightarrow`$ EL1 transitions.
   * Latency cost per uprobe hit: 3.5 to 8.0 microseconds on ARM64 hardware.
   * If attached to a function handling 25,000 requests/sec with 4 internal calls probed:
-    $25,000 \times 4 \times 6.0\,\mu\text{s} = 600,000\,\mu\text{s} = 0.60\,\text{CPU seconds per second}$.
+    $`25,000 \times 4 \times 6.0\,\mu\text{s} = 600,000\,\mu\text{s} = 0.60\,\text{CPU seconds per second}`$.
   * With 8 worker threads, CPU consumption reaches 100% purely servicing `el0_sync` traps, completely starving the application.
 * **The uretprobe Double Penalty**:
   * Function returns instrumented via uretprobe hijack the Link Register (`LR` / `X30`) with a trampoline address.
-  * When the function executes `RET`, it branches to the trampoline, triggering a third EL0 $\rightarrow$ EL1 trap to record the return event and restore the original caller address.
+  * When the function executes `RET`, it branches to the trampoline, triggering a third EL0 $`\rightarrow`$ EL1 trap to record the return event and restore the original caller address.
 * **Key Lessons & Mitigations**:
   * Zero Uprobes on Inner Loops: Never attach uprobes to high-frequency internal application functions (such as serialization, math routines, or lock primitives).
   * Entry-Only or Syscall-Level Tracing: Prefer hooking the L5 syscall boundary (`sys_enter_recvfrom`, `sys_enter_write`) which carries zero breakpoint trap overhead.
@@ -2924,7 +2974,7 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
   * The map update invokes the kernel memory allocator (`__alloc_pages` / `kmem_cache_alloc`).
   * If memory pressure exists or an allocation boundary fails, the kernel deallocates an unused network buffer, invoking `kfree_skb`.
   * The newly invoked `kfree_skb` hits the exact same kprobe on the same CPU core.
-  * The sequence repeats indefinitely: `kfree_skb` $\rightarrow$ BPF kprobe $\rightarrow$ alloc $\rightarrow$ drop $\rightarrow$ `kfree_skb`.
+  * The sequence repeats indefinitely: `kfree_skb` $`\rightarrow`$ BPF kprobe $`\rightarrow`$ alloc $`\rightarrow`$ drop $`\rightarrow`$ `kfree_skb`.
   * On ARM64, the kernel stack is strictly limited to 16KB (`THREAD_SIZE = 16384`).
   * Within milliseconds, the stack pointer overflows the guard page, resulting in an unrecoverable kernel panic:
     `Kernel panic - not syncing: kernel stack overflow`.
@@ -2962,30 +3012,34 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
 
 #### 2. Exact BPF Map Memory Footprint Calculations
 * **Formula for BPF Hash Map / LRU Hash Map Memory**:
-  $$\text{RAM} = (\text{n\_buckets} \times \text{sizeof(struct bucket)}) + \text{max\_entries} \times (\text{sizeof(struct htab\_elem)} + \text{round\_up}(\text{key\_size}, 8) + \text{round\_up}(\text{value\_size}, 8))$$
+
+```math
+\text{RAM} = (\text{n\_buckets} \times \text{sizeof(struct bucket)}) + \text{max\_entries} \times (\text{sizeof(struct htab\_elem)} + \text{round\_up}(\text{key\_size}, 8) + \text{round\_up}(\text{value\_size}, 8))
+```
+
   * On a 64-bit kernel:
     * `sizeof(struct bucket)` = 16 bytes.
-    * `sizeof(struct htab_elem)` (including LRU list nodes) $\approx 64$ bytes.
+    * `sizeof(struct htab_elem)` (including LRU list nodes) $`\approx 64`$ bytes.
 * **Concrete Memory Breakdown for Tracer Maps**:
   * `ingress_flow_map` (LRU Hash, 65,536 entries, Key: 16B, Value: 96B):
-    * Buckets: $65,536 \times 16\,\text{B} = 1,048,576\,\text{B}$ (1.0 MB).
-    * Elements: $65,536 \times (64 + 16 + 96)\,\text{B} = 65,536 \times 176\,\text{B} = 11,534,336\,\text{B}$ (11.0 MB).
+    * Buckets: $`65,536 \times 16\,\text{B} = 1,048,576\,\text{B}`$ (1.0 MB).
+    * Elements: $`65,536 \times (64 + 16 + 96)\,\text{B} = 65,536 \times 176\,\text{B} = 11,534,336\,\text{B}`$ (11.0 MB).
     * Subtotal: **12.0 MB**.
   * `egress_flow_map` (LRU Hash, 65,536 entries): **12.0 MB**.
   * `active_ctx_map` (LRU Hash, 65,536 entries, Key: 4B, Value: 384B):
-    * Elements: $65,536 \times (64 + 8 + 384)\,\text{B} = 65,536 \times 456\,\text{B} = 29,884,416\,\text{B}$ (28.5 MB).
+    * Elements: $`65,536 \times (64 + 8 + 384)\,\text{B} = 65,536 \times 456\,\text{B} = 29,884,416\,\text{B}`$ (28.5 MB).
     * Subtotal: **29.5 MB**.
   * `skb_egress_map` (LRU Hash, 65,536 entries, Key: 8B, Value: 16B): **6.0 MB**.
   * `events` (BPF Ring Buffer, 64 MB):
     * Ring buffer requires contiguous power-of-two pages plus consumer/producer page: **64.0 MB**.
-* **Total BPF Kernel Memory Allocated**: $12.0 + 12.0 + 29.5 + 6.0 + 64.0 = \mathbf{123.5\,\text{MB}}$.
+* **Total BPF Kernel Memory Allocated**: $`12.0 + 12.0 + 29.5 + 6.0 + 64.0 = \mathbf{123.5\,\text{MB}}`$.
 
 #### 3. The OOM Killer Invocation Cascade
 * **The Failure Sequence**:
   * Container memory limit: **256.0 MB**.
   * Initial BPF map kernel allocation: **123.5 MB** charged to `memory.current`.
   * Daemon userspace process (runtime, libc, buffers): **80.0 MB**.
-  * Current cgroup usage: $123.5 + 80.0 = \mathbf{203.5\,\text{MB}}$.
+  * Current cgroup usage: $`123.5 + 80.0 = \mathbf{203.5\,\text{MB}}`$.
   * Headroom remaining: only **52.5 MB**.
   * When application traffic spikes or the daemon buffers telemetry records, `memory.current` reaches `memory.max` (256 MB).
   * The kernel memory controller invokes the in-kernel cgroup OOM killer:
@@ -3001,7 +3055,7 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
   * Application containers or unprivileged sidecars access maps via pinned file descriptors without incurring `__GFP_ACCOUNT` penalties against container cgroups.
 * **Pre-Flight Cgroup Headroom Auditing**:
   * Before allocating BPF maps, the daemon reads `/sys/fs/cgroup/memory.max` and `/sys/fs/cgroup/memory.current`.
-  * If the available headroom $(\text{memory.max} - \text{memory.current})$ is less than $2 \times$ the planned BPF map memory footprint, the daemon automatically scales down map capacities (e.g. reducing ring buffer from 64MB to 8MB) and emits an alert.
+  * If the available headroom $`(\text{memory.max} - \text{memory.current})`$ is less than $`2 \times`$ the planned BPF map memory footprint, the daemon automatically scales down map capacities (e.g. reducing ring buffer from 64MB to 8MB) and emits an alert.
 * **OOM Score Adjustment**:
   * Set `/proc/self/oom_score_adj` to `-999` during daemon startup to ensure that if system-wide memory exhaustion occurs, the kernel sacrifices other tasks before killing the telemetry agent.
 
@@ -3011,9 +3065,9 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
 
 #### 1. Graceful FIN vs Abrupt RST State Machine Divergence
 * **Graceful Teardown (Four-Way Handshake)**:
-  * Sequence: Client sends FIN $\rightarrow$ Server sends ACK $\rightarrow$ Server sends FIN $\rightarrow$ Client sends ACK.
-  * Socket State Transitions: `ESTABLISHED` $\rightarrow$ `FIN_WAIT_1` $\rightarrow$ `FIN_WAIT_2` $\rightarrow$ `TIME_WAIT` $\rightarrow$ `CLOSED`.
-  * Kernel Function Execution: `tcp_close()` $\rightarrow$ `tcp_send_fin()` $\rightarrow$ `tcp_fin()` $\rightarrow$ `inet_csk_destroy_sock()`.
+  * Sequence: Client sends FIN $`\rightarrow`$ Server sends ACK $`\rightarrow`$ Server sends FIN $`\rightarrow`$ Client sends ACK.
+  * Socket State Transitions: `ESTABLISHED` $`\rightarrow`$ `FIN_WAIT_1` $`\rightarrow`$ `FIN_WAIT_2` $`\rightarrow`$ `TIME_WAIT` $`\rightarrow`$ `CLOSED`.
+  * Kernel Function Execution: `tcp_close()` $`\rightarrow`$ `tcp_send_fin()` $`\rightarrow`$ `tcp_fin()` $`\rightarrow`$ `inet_csk_destroy_sock()`.
   * A tracer monitoring `tcp_close` or observing `FLAG_TCP_FIN` can cleanly remove flow entries from `ingress_flow_map` and compute the total connection lifetime.
 * **Abrupt Teardown (TCP Reset)**:
   * Triggers:
@@ -3022,7 +3076,7 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
     * Out-of-window packet arrival or sequence number synchronization failure.
     * Socket closed with unread data residing in receive queue (`SO_LINGER` with timeout 0).
   * Socket State Transitions: Instant transition from `ESTABLISHED` directly to `CLOSED`.
-  * Kernel Function Execution: `tcp_reset()` $\rightarrow$ `tcp_done(sk)` with `sk->sk_err = ECONNRESET`.
+  * Kernel Function Execution: `tcp_reset()` $`\rightarrow`$ `tcp_done(sk)` with `sk->sk_err = ECONNRESET`.
   * The socket does NOT enter `FIN_WAIT` or `TIME_WAIT`. `tcp_close()` does not execute the graceful teardown path, and no FIN packets are transmitted.
 
 #### 2. The Flow Leakage & Metric Corruption Failure Chain
@@ -3037,7 +3091,7 @@ While eBPF is designed to provide safe in-kernel execution via static verificati
     * High-rate client traffic recycles ephemeral source ports (range 32768–60999) every few minutes.
     * A brand-new connection arrives with the exact same 4-tuple (`saddr, daddr, sport, dport`).
     * The L4 BPF program looks up the 4-tuple and finds the abandoned entry from the previous dead connection.
-    * Latency calculation: $\Delta t = t_{\text{current}} - t_{\text{stale\_xdp}}$.
+    * Latency calculation: $`\Delta t = t_{\text{current}} - t_{\text{stale\_xdp}}`$.
     * The reported latency is hundreds of seconds or hours instead of microseconds, causing telemetry graphs to explode with false latency anomalies.
 
 ---
@@ -3423,7 +3477,7 @@ To ensure complete resilience against system failure, the tracer has been analyz
 * **Degradation / Failure Impact**:
   - Operators receive cryptic error lines without actionable steps, halting troubleshooting.
 * **Implemented Hardening & Remediation**:
-  - Implemented `check_system_prerequisites()` in [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L73-L168).
+  - Implemented `check_system_prerequisites()` in [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L150-L224).
   - Traps missing root permissions before invoking libbpf and outputs clear commands:
     * `sudo krayctl trace`
     * `sudo setcap cap_bpf,cap_net_admin,cap_sys_admin+ep /usr/local/bin/tracer_daemon`
@@ -3473,7 +3527,7 @@ To ensure complete resilience against system failure, the tracer has been analyz
 * **Degradation / Failure Impact**:
   - Single malformed packet terminates userspace telemetry collection for the entire system.
 * **Implemented Hardening & Remediation**:
-  - In [kray_proto_dissector.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray_proto_dissector.py#L1133-L1175):
+  - In [kray_proto_dissector.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray_proto_dissector.py):
     * Zero-length input guard returns structured `EMPTY_PAYLOAD` frame with size 0.
     * Master `try/except Exception` boundary wraps all 22 protocol parsers (`http1`, `http2`, `tls`, `websocket`, `dns`, `redis`, `mysql`, `postgres`, `kafka`, `mqtt`, `ssh`, `ntp`, `icmp`, `arp`, `unix`, `wifi`, `bluetooth`, `nfs`, `smb`, `ftp`, `iscsi`, `vlan`).
     * Truncated inputs where minimum header requirements fail to decode are tagged as `[TRUNCATED_FRAME]`.
@@ -3488,7 +3542,7 @@ To ensure complete resilience against system failure, the tracer has been analyz
 * **Degradation / Failure Impact**:
   - L7 function duration tracking fails silently or aborts the daemon.
 * **Implemented Hardening & Remediation**:
-  - Integrated `check_elf_stripped()` in [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L170-L203) using Linux `libelf` and `gelf`.
+  - Integrated `check_elf_stripped()` in [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L226-L259) using Linux `libelf` and `gelf`.
   - When `--binary <path>` is supplied without `--offset`:
     * Inspects ELF section headers (`SHT_SYMTAB`).
     * Detects stripped status and emits an immediate actionable warning:
@@ -3624,7 +3678,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * On virtualized NICs (VirtIO-Net, AWS ENA), native driver XDP can fail with `-EOPNOTSUPP` or `-EINVAL`. Silent fallback to Generic SKB mode allocates full `sk_buff` structures, causing kernel slab exhaustion (`kmem_cache_alloc`) and 100% `ksoftirqd` CPU saturation under high load.
   * Additionally, Rocky Linux 9.8 (Kernel 5.14) lacks multi-buffer XDP (`XDP_FLAGS_FRAGS`), so packets exceeding a single 4KB page cause driver drops or pointer truncation.
 * **Defensive Implementation**:
-  * [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L441-L468): During XDP attachment, driver support is checked. If `-EOPNOTSUPP` is returned, the daemon logs an operator advisory explaining the hardware constraint and explicitly switches to `XDP_FLAGS_SKB_MODE`.
+  * [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L507-L534): During XDP attachment, driver support is checked. If `-EOPNOTSUPP` is returned, the daemon logs an operator advisory explaining the hardware constraint and explicitly switches to `XDP_FLAGS_SKB_MODE`.
   * Safe clean-up ensures detachment handles both native and SKB modes via `bpf_xdp_detach(ifindex, XDP_FLAGS_SKB_MODE, NULL)`.
   * Packet boundary guards in [progs/tracer_l2_xdp.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L152-L163) reject fragmented and oversized payloads before memory access.
 
@@ -3643,8 +3697,8 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * An eBPF daemon allocating large flow maps, context maps, and ring buffers consumes over 120MB of unevictable kernel slab memory.
   * When deployed inside a container with a 256MB memory limit, unexpected traffic microbursts push `memory.current` past `memory.max`, triggering the cgroup OOM-killer to SIGKILL the tracing daemon.
 * **Defensive Implementation**:
-  * [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L118-L165): Added pre-flight cgroup inspection in `check_system_prerequisites()`. It inspects `/sys/fs/cgroup/memory.max` and `memory.current`.
-  * If available headroom is under 64MB, `s_cgroup_low_headroom` is set, a warning is logged, and [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L330-L340) dynamically downscales 7 LRU maps (`ingress_flow_map`, `active_ctx_map`, `egress_flow_map`, `skb_egress_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`) to 2,048 entries before calling `bpf_prog_load()`.
+  * [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L71-L221): Added pre-flight cgroup inspection in `check_system_prerequisites()` via `inspect_cgroup_v2_memory_limit()`. It walks `/proc/self/cgroup` v2 ancestors (with fallback to `/sys/fs/cgroup`) to evaluate `memory.max` and `memory.current`.
+  * Default BPF RingBuf size is `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, tunable via `--ringbuf-mb <1..256 power of 2>`). If available headroom is under 64MB or `memory.max <= 128MB`, `s_cgroup_low_headroom` is set, a warning is logged, and [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c#L384-L426) dynamically downscales 8 LRU maps (`ingress_flow_map`, `active_ctx_map`, `egress_flow_map`, `skb_egress_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `req_exemplar_map`) to 2,048 entries AND clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
 
 #### 6. TCP RST Abrupt Teardown Leaking Unclosed Connection State
 * **Failure Mechanism**:
@@ -3691,9 +3745,9 @@ The tracer command-line interface ([krayctl](file:///Users/flynn_macpro/githubs/
 > [!IMPORTANT]
 > **프로젝트의 존재 이유 (Core Raison d'être) 및 문서 활용 안내**
 > - **존재 이유 (Why This Project Exists)**: **"오직 eBPF만을 사용하여 데이터가 입출력(Network/Storage I/O)을 통해 시스템에 들어온 순간부터 커널 네트워크 스택, 소켓 버퍼, 시스템콜/메모리 복사(Page Fault/Block I/O), 스레드 락(Futex) 및 CPU 스케줄러 런큐(Runqueue)를 거쳐 실제 연산장치(CPU Execution Core / ALU)에 들어가기 직전(Pre-Compute Gate)과 연산 후 출력으로 빠져나갈 때까지의 모든 계층에 대해 100% 가시성을 확보하고 검증한다."**
-> - 본 문서는 이 핵심 철학을 중심으로, 레퍼런스 검증 근거, **Map-Driven 무재컴파일(Zero-Recompile) & BPF CO-RE 호환 커널 런타임**, **입출력~연산장치 진입 직전(Wire-to-PreCompute-to-Wire) 7대 계층 검증 엔진**, **MCP 서버(`--serve mcp`) 및 REST API(`--serve rest`) 서비스 게이트웨이**, **사람을 위한 대화형 인터페이스(웹 대시보드 & 터미널 TUI)**, **AI 에이전트 자율 진단/패치 검증 루프**, 그리고 **12대 자동 검증 기준**을 **단 하나의 파일로 통합한 마스터 명세서(Single Source of Truth)**입니다.
+> - 본 문서는 이 핵심 철학을 중심으로, 레퍼런스 검증 근거, **Map-Driven 무재컴파일(Zero-Recompile) & BPF CO-RE 호환 커널 런타임**, **입출력~연산장치 진입 직전(Wire-to-PreCompute-to-Wire) 7대 계층 검증 엔진**, **MCP 서버(`--serve mcp`) 및 REST API(`--serve rest`) 서비스 게이트웨이**, **사람을 위한 대화형 인터페이스(웹 대시보드 & 터미널 TUI)**, **AI 에이전트 자율 진단/패치 검증 루프**, 그리고 **12대 자동 검증 기준**을 <strong>단 하나의 파일로 통합한 마스터 명세서(Single Source of Truth)</strong>입니다.
 > - **사람(개발자·아키텍트·SRE)**: **Part 1 ~ Part 4**를 순서대로 읽으면 입출력부터 연산장치 진입 직전까지의 전 계층 검증 원리, 웹/TUI/REST/MCP 사용법, 커널 내부 설계 및 검증 방법을 한눈에 이해할 수 있습니다.
-> - **AI 코딩 에이전트**: **Part 3(상세 기술 명세)**, **Part 4(검증 기준)**, **Part 5(통합 마스터 프롬프트)**를 그대로 참조하여 추측 없이 100% 동작하는 프로덕션 코드를 구현할 수 있습니다.
+> - **AI 코딩 에이전트**: **Part 3(상세 기술 명세)**, **Part 4(검증 기준)**, <strong>Part 5(통합 마스터 프롬프트)</strong>를 그대로 참조하여 추측 없이 100% 동작하는 프로덕션 코드를 구현할 수 있습니다.
 
 ---
 
@@ -3733,13 +3787,13 @@ The tracer command-line interface ([krayctl](file:///Users/flynn_macpro/githubs/
 
 > **"입출력을 제대로 이해하기 위해, 데이터가 네트워크·스토리지 입출력(I/O)으로 들어온 순간부터 실제 연산장치(CPU 코어/ALU)에 들어가기 직전(Pre-Compute Gate)까지 모든 계층의 가시성을 확보하고 검증한다 — 이것이 이 프로젝트의 존재 이유다."**
 
-데이터가 네트워크 카드(NIC)나 스토리지(Disk/Block)에서 들어왔다고 해서 곧바로 CPU 연산장치(ALU/레지스터)에서 계산되는 것이 아닙니다. 실제 연산장치에 도달하기 직전까지 데이터는 수많은 하드웨어·커널·메모리·스케줄러 관문을 통과하며, 현업의 성능 병목은 순수 연산보다 **"연산장치에 들어가기 직전까지의 입출력·메모리·런큐 대기 구간"**에서 발생하는 경우가 훨씬 많습니다.
+데이터가 네트워크 카드(NIC)나 스토리지(Disk/Block)에서 들어왔다고 해서 곧바로 CPU 연산장치(ALU/레지스터)에서 계산되는 것이 아닙니다. 실제 연산장치에 도달하기 직전까지 데이터는 수많은 하드웨어·커널·메모리·스케줄러 관문을 통과하며, 현업의 성능 병목은 순수 연산보다 "**연산장치에 들어가기 직전까지의 입출력·메모리·런큐 대기 구간**"에서 발생하는 경우가 훨씬 많습니다.
 
 - **eBPF-WireToCode-Tracer**는 애플리케이션 코드 수정 없이 오직 **eBPF**만으로 **물리 와이어(L2 DMA/SoftIRQ) → 커널 네트워크 스택(L3 IP / L4 TCP) → 소켓 버퍼(L4.5 `sk_rcvbuf`/`sk_sndbuf`) → 시스템콜·커널/유저 메모리 복사·페이지 폴트·블록 스토리지 I/O(L5 VFS/MM/Block) → 연산장치 진입 직전 게이트인 스레드 락(Futex) 경합 및 CPU 스케줄러 런큐 대기(`runqlat`: `sched_wakeup -> sched_switch`)·코어 마이그레이션(L6 Pre-Compute Scheduler Gate) → 실제 CPU 연산장치 On-CPU 실행(L7 Binary / Stripped `.so`)** 및 역방향 출력까지의 **7대 계층 전 구간을 단일 `req_id`로 꿰어 완벽한 가시성과 검증(`PASS` / `WARN` / `BOTTLENECK`)을 제공**합니다.
 
 #### 1. 네트워크·스토리지 입출력(I/O) 전 계층 대칭 검증
 - **기존 도구들의 사각지대 (Blind Spot)**: 수신(RX) 패킷, 커널 큐, 디스크 블록 I/O, 송신(TX) 패킷이 서로 다른 도구에 흩어져 있어 인과관계를 연결할 수 없습니다.
-- **`eBPF-WireToCode-Tracer`의 전 계층 가시성 해법**: **입력(`L2 RX → L3 → L4 → Socket → Syscall/Memory/Block I/O`)**과 **출력(`Syscall → Socket → L4 → L3 → L2 TX`)**의 모든 계층을 단일 `req_id`로 묶어 바이트·헤더·큐 대기 시간을 1:1 대칭 검증합니다.
+- **`eBPF-WireToCode-Tracer`의 전 계층 가시성 해법**: <strong>입력(`L2 RX → L3 → L4 → Socket → Syscall/Memory/Block I/O`)</strong>과 <strong>출력(`Syscall → Socket → L4 → L3 → L2 TX`)</strong>의 모든 계층을 단일 `req_id`로 묶어 바이트·헤더·큐 대기 시간을 1:1 대칭 검증합니다.
 
 #### 2. 연산장치(CPU Core) 진입 직전 게이트 가시성 (`Pre-Compute Gate`)
 - **기존 도구들의 사각지대 (Blind Spot)**: 데이터가 소켓에서 읽혔는데도 왜 함수가 늦게 실행되었는지(락 경합인지, CPU 런큐 대기인지, 코어 이동으로 인한 캐시 미스인지) 알 수 없습니다.
@@ -3747,7 +3801,7 @@ The tracer command-line interface ([krayctl](file:///Users/flynn_macpro/githubs/
 
 #### 3. 순수 연산장치(On-CPU) vs 입출력/대기(Off-CPU) 완전 분리
 - **기존 도구들의 사각지대 (Blind Spot)**: 함수 소요 시간(`20ms`)이 실제 CPU ALU 연산 때문인지, 중간에 스토리지 I/O나 스케줄러 선점 때문인지 구분할 수 없습니다.
-- **`eBPF-WireToCode-Tracer`의 전 계층 가시성 해법**: 각 유저 함수 및 Stripped `.so` 오프셋(`libcrypto_mock.so+0x1140`)마다 **`pure_on_cpu_compute_ms`(순수 연산장치 실행 시간)**와 **`off_cpu_io_wait_ms`(함수 실행 중 발생한 입출력·런큐·락 대기 시간)**를 분리 산출하고 DWARF를 통해 동적으로 해석된 C++ 소스(`file:line`)/어셈블리(`objdump`)와 직결합니다.
+- **`eBPF-WireToCode-Tracer`의 전 계층 가시성 해법**: 각 유저 함수 및 Stripped `.so` 오프셋(`libcrypto_mock.so+0x1140`)마다 <strong>`pure_on_cpu_compute_ms`(순수 연산장치 실행 시간)</strong>와 <strong>`off_cpu_io_wait_ms`(함수 실행 중 발생한 입출력·런큐·락 대기 시간)</strong>를 분리 산출하고 DWARF를 통해 동적으로 해석된 C++ 소스(`file:line`)/어셈블리(`objdump`)와 직결합니다.
 
 #### 4. 무중단·무재컴파일 동적 타겟 검증 (`0ms` Hot-Reload)
 - **기존 도구들의 사각지대 (Blind Spot)**: 타겟이 바뀔 때마다 C 코드를 재컴파일하면 수 초가 걸려 실시간 에이전트 연동이 불가능합니다.
@@ -3768,8 +3822,8 @@ The tracer command-line interface ([krayctl](file:///Users/flynn_macpro/githubs/
   - 상단 버튼 클릭만으로 `[Baseline 트레이스 실행]`, `[최적화(Fast) 모드 실행]`, `[링버퍼 오버플로우 경고 테스트]`를 즉시 전환할 수 있고, 클릭한 노드에서 바로 `[이 함수/오프셋만 Zoom-In 프로빙]`을 실행할 수 있습니다.
 - **3대 하단 분석 탭 (`6-Layer Waterfall` / `7-Layer Pre-Compute & I/O Matrix` / `Before vs After Compare`)**:
   - **Tab 1 (`Waterfall`)**: 6개 매크로 계층과 스레드 핸드오프(`TID 10421 -> TID 10425`) 구간을 시간축 간트(Gantt) 바로 시각화합니다.
-  - **Tab 2 (`7-Layer Pre-Compute & I/O Matrix`)**: 패킷이 수신(Ingress: `L2 -> L3 -> L4 -> Socket -> Syscall/MM/Block -> L6 Pre-Compute Sched Gate`)되어 연산장치(`L7 ALU`)를 거쳐 송신(Egress: `Syscall -> Socket -> L4 -> L3 -> L2`)될 때까지 **7대 계층별 소요 시간($\text{ms}$), RTT 비중(`%`), 패킷 길이/플래그, 소켓 버퍼 체류 시간, 커널↔유저 메모리 복사/블록 I/O, CPU 런큐 대기(`runqlat`)·코어 마이그레이션, Qdisc 큐 지연**을 대칭 매트릭스로 보여줍니다.
-  - **Tab 3 (`Before vs After Compare`)**: 패치 전(`Baseline`)과 패치 후(`Patched`)의 계층별·함수별 응답 시간 단축량($\Delta\text{ms}$)과 개선율(`%`)을 나란히 비교 차트로 보여줍니다.
+  - **Tab 2 (`7-Layer Pre-Compute & I/O Matrix`)**: 패킷이 수신(Ingress: `L2 -> L3 -> L4 -> Socket -> Syscall/MM/Block -> L6 Pre-Compute Sched Gate`)되어 연산장치(`L7 ALU`)를 거쳐 송신(Egress: `Syscall -> Socket -> L4 -> L3 -> L2`)될 때까지 **7대 계층별 소요 시간($`\text{ms}`$), RTT 비중(`%`), 패킷 길이/플래그, 소켓 버퍼 체류 시간, 커널↔유저 메모리 복사/블록 I/O, CPU 런큐 대기(`runqlat`)·코어 마이그레이션, Qdisc 큐 지연**을 대칭 매트릭스로 보여줍니다.
+  - **Tab 3 (`Before vs After Compare`)**: 패치 전(`Baseline`)과 패치 후(`Patched`)의 계층별·함수별 응답 시간 단축량($`\Delta\text{ms}`$)과 개선율(`%`)을 나란히 비교 차트로 보여줍니다.
 
 ### ② [Human] 대화형 터미널 TUI 콘솔 (`--ui tui`)
 SSH로 원격 리눅스 서버(`rocky-dev` 또는 AWS EC2 `t4g.large`)에 접속해 브라우저를 열 수 없는 환경에서, 키보드 숫자키(`[1]~[7]`)만으로 모든 기능을 대화형으로 실행하는 콘솔 메뉴 대시보드입니다.
@@ -3810,7 +3864,7 @@ Claude Desktop, Cursor, Antigravity 등 AI 에이전트가 표준 JSON-RPC 2.0(`
 
 ## 1.3 입출력(I/O) ↔ 연산장치 진입 직전(Pre-Compute) 7대 계층 전수 검증 매트릭스
 
-데이터가 시스템에 들어와서 **실제 연산장치(CPU Core / ALU)에 들어가기 직전(`L6 Pre-Compute Gate`)**을 거쳐 다시 외부로 나갈 때까지, **7개의 하드웨어·커널·메모리·스케줄러·연산 계층**을 타겟 머신(**Rocky Linux 9.8 `5.14.0-687.10.1.el9_8.0.1.aarch64`**)의 실제 커널 심볼 및 트레이스포인트에 1:1로 매핑하여 대칭 검증합니다.
+데이터가 시스템에 들어와서 <strong>실제 연산장치(CPU Core / ALU)에 들어가기 직전(`L6 Pre-Compute Gate`)</strong>을 거쳐 다시 외부로 나갈 때까지, **7개의 하드웨어·커널·메모리·스케줄러·연산 계층**을 타겟 머신(**Rocky Linux 9.8 `5.14.0-687.10.1.el9_8.0.1.aarch64`**)의 실제 커널 심볼 및 트레이스포인트에 1:1로 매핑하여 대칭 검증합니다.
 
 #### 1) `l2` (`OSI_L2_DATALINK = 2`) — L2 하드웨어 NIC DMA / SoftIRQ & Qdisc
 - **입력 경로 (Ingress -> Pre-Compute) eBPF 훅**: `xdp_ingress_filter` (`BPF_PROG_TYPE_XDP`) + `tracepoint:irq:softirq_entry` (`vec=NET_RX_SOFTIRQ`) + `tracepoint:net:netif_receive_skb` ([`net.h:150`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L150))
@@ -3820,17 +3874,17 @@ Claude Desktop, Cursor, Antigravity 등 AI 에이전트가 표준 JSON-RPC 2.0(`
 #### 2) `l3` (`OSI_L3_IP = 3`) — L3 네트워크 / IPv4 라우팅 & Netfilter
 - **입력 경로 eBPF 훅**: `kprobe:ip_rcv` (`PARM1 = struct sk_buff *skb`, [`ip_input.c:552`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552)) → `kprobe:ip_rcv_finish`
 - **출력 경로 eBPF 훅**: `kprobe:ip_output` (`PARM1 = net`, `PARM2 = sk`, **`PARM3 = skb`**, [`ip_output.c:426`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426))
-- **가시성 확보 및 판정 기준 (`Verdict`)**: 수신 IPv4 헤더(`src_ip -> dst_ip`, `ihl=20B`, `ttl`), L2→L3 라우팅/Netfilter 통과 지연($\Delta t_{\text{L3\_in}}$) 및 송신 IPv4 역방향 튜플 일치 여부, L4→L3 출력 라우팅 지연($\Delta t_{\text{L3\_out}}$) 검증.
+- **가시성 확보 및 판정 기준 (`Verdict`)**: 수신 IPv4 헤더(`src_ip -> dst_ip`, `ihl=20B`, `ttl`), L2→L3 라우팅/Netfilter 통과 지연($`\Delta t_{\text{L3\_in}}`$) 및 송신 IPv4 역방향 튜플 일치 여부, L4→L3 출력 라우팅 지연($`\Delta t_{\text{L3\_out}}`$) 검증.
 
 #### 3) `l4` (`OSI_L4_TCP = 4`) — L4 전송 / TCP·UDP 프로토콜 상태
 - **입력 경로 eBPF 훅**: `kprobe:tcp_v4_rcv` (`PARM1 = struct sk_buff *skb`, [`tcp_ipv4.c:1945`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945))
 - **출력 경로 eBPF 훅**: `kprobe:__tcp_transmit_skb` (`PARM1 = sk`, `PARM2 = skb`, [`tcp_output.c:1238`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238)) + `tracepoint:tcp:tcp_retransmit_skb` + `tracepoint:skb:kfree_skb` ([`skb.h:24`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24))
-- **가시성 확보 및 판정 기준 (`Verdict`)**: 포트(`src_port -> dst_port`), TCP 플래그(`[PSH,ACK]`), 소켓 상태(`TCP_ESTABLISHED`), L3→L4 지연($\Delta t_{\text{L4\_in}}$) 및 응답 세그먼트 TCP 플래그, **재전송(`retransmits == 0`) 및 커널 SKB 드롭(`skb_drops == 0`, `enum skb_drop_reason`) 무결성 검증**.
+- **가시성 확보 및 판정 기준 (`Verdict`)**: 포트(`src_port -> dst_port`), TCP 플래그(`[PSH,ACK]`), 소켓 상태(`TCP_ESTABLISHED`), L3→L4 지연($`\Delta t_{\text{L4\_in}}`$) 및 응답 세그먼트 TCP 플래그, **재전송(`retransmits == 0`) 및 커널 SKB 드롭(`skb_drops == 0`, `enum skb_drop_reason`) 무결성 검증**.
 
 #### 4) `socket` (`OSI_L4_SOCKET = 5`) — L4.5 커널 소켓 버퍼 큐 (`sk_rcvbuf` / `sk_sndbuf`)
 - **입력 경로 eBPF 훅**: `kprobe:tcp_recvmsg` ([`tcp.c:2742`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742), `PARM1 = struct sock *sk`) & **`kretprobe:tcp_recvmsg`** (`PT_REGS_RC(ctx) = int copied`, 패킷 도착 전 `sk_wait_data` [`tcp.c:2638`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2638)에서 블로킹 대기하던 서버 스레드의 지연 바인딩 및 실제 수신 바이트 수 `copied` 획득 보장)
 - **출력 경로 eBPF 훅**: `kprobe:tcp_sendmsg` (`PARM1 = struct sock *sk`, `PARM3 = size_t size`, [`tcp.c:1510`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510)) & `kretprobe:tcp_sendmsg`
-- **가시성 확보 및 판정 기준 (`Verdict`)**: **소켓 수신 버퍼(`sk_rcvbuf`) 체류 시간($\Delta t_{\text{sock\_in}} = t_{\text{recvmsg}} - t_{\text{tcp\_rcv}}$)**, SoftIRQ 4-Tuple ↔ 유저 `PID/TID` 바인딩(비블로킹/선도착 시 `kprobe` 진입 즉시, 블로킹 `sk_wait_data` 대기 시 `kretprobe` 복귀 즉시 바인딩) 및 **소켓 송신 버퍼(`sk_sndbuf`) → TCP/IP 스택 전달 지연($\Delta t_{\text{sock\_out}}$)** 검증.
+- **가시성 확보 및 판정 기준 (`Verdict`)**: **소켓 수신 버퍼(`sk_rcvbuf`) 체류 시간($`\Delta t_{\text{sock\_in}} = t_{\text{recvmsg}} - t_{\text{tcp\_rcv}}`$)**, SoftIRQ 4-Tuple ↔ 유저 `PID/TID` 바인딩(비블로킹/선도착 시 `kprobe` 진입 즉시, 블로킹 `sk_wait_data` 대기 시 `kretprobe` 복귀 즉시 바인딩) 및 **소켓 송신 버퍼(`sk_sndbuf`) → TCP/IP 스택 전달 지연($`\Delta t_{\text{sock\_out}}`$)** 검증.
 
 #### 5) `syscall` (`OSI_L5_SYSCALL_MEM = 6`) — L5 시스템콜 / 커널↔유저 메모리 복사 / 페이지 폴트 / 스토리지 Block I/O
 - **입력 경로 eBPF 훅**: `tracepoint:syscalls:sys_enter_read` + `tracepoint:skb:skb_copy_datagram_iovec` ([`skb.h:76`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L76), [`datagram.c:534`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L534)) + `kprobe:skb_copy_datagram_iter` & **`kretprobe:skb_copy_datagram_iter`** ([`datagram.c:531-537`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L531-L537), `simple_copy_to_iter` 완료 후 측정) + `kprobe:handle_mm_fault` ([`memory.c:5313`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/mm/memory.c#L5313)) + `tracepoint:kmem:mm_page_alloc` + `tracepoint:block:block_rq_insert` ([`block.h:238`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L238)) + `tracepoint:block:block_rq_issue` ([`block.h:252`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L252))
@@ -3844,7 +3898,7 @@ Claude Desktop, Cursor, Antigravity 등 AI 에이전트가 표준 JSON-RPC 2.0(`
 
 #### 7) `l7` (`OSI_L7_APP = 7`) — L7 연산장치(CPU Core / ALU) On-CPU 실행 & 모듈/Stripped `.so` 코드
 - **입력/출력 경로 eBPF 훅**: `uprobe` (함수/오프셋 연산 시작) ↔ `uretprobe` (함수/오프셋 연산 종료, `fn_entry_ip[depth]` 복원 및 언더플로우 가드 적용)
-- **가시성 확보 및 판정 기준 (`Verdict`)**: 전체 함수 소요 시간 중 **순수 CPU 연산장치 실행 시간(`pure_on_cpu_compute_ms`)**과 **연산 전/중 I/O·런큐·락 대기 시간(`off_cpu_io_wait_ms`)**을 분리하고, DWARF C++ 소스 코드(`file:line`) 및 Stripped 어셈블리(`objdump`) 명령어와 직결.
+- **가시성 확보 및 판정 기준 (`Verdict`)**: 전체 함수 소요 시간 중 <strong>순수 CPU 연산장치 실행 시간(`pure_on_cpu_compute_ms`)</strong>과 <strong>연산 전/중 I/O·런큐·락 대기 시간(`off_cpu_io_wait_ms`)</strong>을 분리하고, DWARF C++ 소스 코드(`file:line`) 및 Stripped 어셈블리(`objdump`) 명령어와 직결.
 
 #### 터미널 CLI에서 입출력(I/O) ~ 연산장치 진입 직전(Pre-Compute) 7대 계층 전수 검증 예시 (`--net-layer {all,l2,l3,l4,socket,syscall,sched,l7}`)
 ```text
@@ -3872,7 +3926,7 @@ $ python3 tracer_agent.py --binary ./mock_server --port 8080 --net-layer all
 
 ### 1.3.1 타겟 머신(`Rocky Linux 9.8`) 내 다중 프로토콜(`--proto`) 및 전 포트 대역(`0 ~ 65535`, `--discover-ports`) 탐색·검증 매트릭스
 
-타겟 머신인 **Rocky Linux 9.8 (`5.14.0-687.10.1.el9_8.0.1.aarch64`)** 위에서는 단일 TCP 포트(`8080`)만 동작하는 것이 아니라, **다양한 프로토콜(`TCP`, `UDP`, `IPv4`, `IPv6`, `ICMP`, `ARP`, `UNIX Domain Socket`, `TLS`)**과 **`0 ~ 65535`번 전 대역의 다양한 포트들(Well-Known `1..1023`, Registered `1024..49151`, Ephemeral `32768..65535`)**이 동시에 통신합니다. 본 시스템은 이를 모두 찾아내고(`--discover-ports`) 프로토콜별·포트별로 추적합니다.
+타겟 머신인 **Rocky Linux 9.8 (`5.14.0-687.10.1.el9_8.0.1.aarch64`)** 위에서는 단일 TCP 포트(`8080`)만 동작하는 것이 아니라, <strong>다양한 프로토콜(`TCP`, `UDP`, `IPv4`, `IPv6`, `ICMP`, `ARP`, `UNIX Domain Socket`, `TLS`)</strong>과 <strong>`0 ~ 65535`번 전 대역의 다양한 포트들(Well-Known `1..1023`, Registered `1024..49151`, Ephemeral `32768..65535`)</strong>이 동시에 통신합니다. 본 시스템은 이를 모두 찾아내고(`--discover-ports`) 프로토콜별·포트별로 추적합니다.
 
 #### 1) `tcp` (IPv4 & IPv6 연결 지향)
 - **해당 포트 대역 (`0 ~ 65535`)**: Well-Known (`1..1023`: `:22` sshd, `:80`/`:443` nginx, `:111` rpcbind), Registered (`1024..49151`: `:3000` Next.js, `:5432` PostgreSQL, `:6379` Redis, `:8080` Spring/C++), Ephemeral (`32768..65535`: 아웃바운드 클라이언트 포트, [`af_inet.c:1865`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/af_inet.c#L1865))
@@ -3932,7 +3986,7 @@ python3 tracer_agent.py --serve mcp --binary ./mock_server --port 8080
 ### Step 3. 네트워크 계층별 진단 및 원인 코드 핀포인트 확인
 1. **네트워크 계층별 진단 (`Network Stack Layers` 탭 또는 `--net-layer all`)**: L2(XDP/Qdisc), L3(IP 라우팅), L4(TCP 상태/재전송), Socket Queue(`sk_rcvbuf` 대기 시간)가 각각 `0.2ms` 미만으로 정상임을 먼저 확인하여 네트워크/커널 혐의를 1초 만에 배제합니다.
 2. **터미널 워터폴 테이블**에서 전체 RTT(`24.85ms`) 중 L7 유저 구간의 `execute_storage_query()`가 `72.0%`(`17.90ms`), Stripped 라이브러리인 `libcrypto_mock.so+0x1140`이 `19.5%`(`4.85ms`)를 차지함을 즉시 확인합니다.
-3. **웹 대시보드(`trace_dashboard.html`)**에서 빨간색 병목 노드를 클릭하여 우측 패널에 자동 추출된 `mock_server.cpp`의 실제 병목 루프 코드와 `libcrypto_mock.so`의 어셈블리 명령어를 바로 확인합니다 (또는 네트워크 노드를 클릭해 L2/L3/L4 패킷 헤더 정보를 확인합니다).
+3. <strong>웹 대시보드(`trace_dashboard.html`)</strong>에서 빨간색 병목 노드를 클릭하여 우측 패널에 자동 추출된 `mock_server.cpp`의 실제 병목 루프 코드와 `libcrypto_mock.so`의 어셈블리 명령어를 바로 확인합니다 (또는 네트워크 노드를 클릭해 L2/L3/L4 패킷 헤더 정보를 확인합니다).
 4. 코드 최적화 후 **Before vs After 비교 뷰**를 열어 응답 시간이 `24.85ms -> 7.95ms`(`68.0%` 단축)로 개선되었음을 시각적으로 검증합니다.
 
 ---
@@ -3954,7 +4008,7 @@ AI 코딩/SRE 에이전트는 MCP 도구 호출(또는 CLI JSON 출력)만으로
 
 ## 2.1 핵심 레퍼런스 문헌, 타겟 머신 및 커널 소스 매핑
 
-본 명세서의 모든 커널 훅, 맵 타입, 헬퍼 제약 조건, 함수 시그니처, 그리고 CO-RE 런타임 설계는 프로젝트 내 다음 **3대 레퍼런스(공식 문서, 전문 서적, 그리고 실제 타겟 머신인 Rocky Linux 9.8 커널 `5.14.0-687.10.1.el9_8.0.1.aarch64` 원본 소스 코드)**에 엄격히 근거합니다.
+본 명세서의 모든 커널 훅, 맵 타입, 헬퍼 제약 조건, 함수 시그니처, 그리고 CO-RE 런타임 설계는 프로젝트 내 다음 <strong>3대 레퍼런스(공식 문서, 전문 서적, 그리고 실제 타겟 머신인 Rocky Linux 9.8 커널 `5.14.0-687.10.1.el9_8.0.1.aarch64` 원본 소스 코드)</strong>에 엄격히 근거합니다.
 
 1. **`docs.ebpf.io` 공식 레퍼런스 ([`references/ebpf-docs-master/docs/`](references/ebpf-docs-master/docs/))**:
    - [`BPF_PROG_TYPE_XDP.md`](references/ebpf-docs-master/docs/linux/program-type/BPF_PROG_TYPE_XDP.md): `struct xdp_md` 컨텍스트(`data`, `data_end`, `data_meta`), Ingress 전용 제약, Driver 모드(`XDP_FLAGS_DRV_MODE`) 및 Generic/SKB 모드(`XDP_FLAGS_SKB_MODE`), 반환 액션(`XDP_PASS`)
@@ -3981,7 +4035,7 @@ AI 코딩/SRE 에이전트는 MCP 도구 호출(또는 CLI JSON 출력)만으로
      - **L3 IP Ingress**: [`net/ipv4/ip_input.c#L552`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552) — `int ip_rcv(struct sk_buff *skb, struct net_device *dev, struct packet_type *pt, struct net_device *orig_dev)` (`PT_REGS_PARM1 = skb`)
      - **L4 TCP Ingress/Egress & Drop/Retransmit**:
        - [`net/ipv4/tcp_ipv4.c#L1945`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945) — `int tcp_v4_rcv(struct sk_buff *skb)` (`PT_REGS_PARM1 = skb`)
-       - [`net/ipv4/tcp_output.c#L1238`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238) — `static int __tcp_transmit_skb(struct sock *sk, struct sk_buff *skb, int clone_it, gfp_t gfp_mask, u32 rcv_nxt)` (**주의**: 래퍼 함수인 `tcp_transmit_skb` [`tcp_output.c:1420`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1420)는 컴파일러에 의해 인라인되어 `/proc/kallsyms`에 없으므로 반드시 실제 심볼인 **`__tcp_transmit_skb`**에 부착하며, `PT_REGS_PARM1 = sk`, `PT_REGS_PARM2 = skb`)
+       - [`net/ipv4/tcp_output.c#L1238`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238) — `static int __tcp_transmit_skb(struct sock *sk, struct sk_buff *skb, int clone_it, gfp_t gfp_mask, u32 rcv_nxt)` (**주의**: 래퍼 함수인 `tcp_transmit_skb` [`tcp_output.c:1420`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1420)는 컴파일러에 의해 인라인되어 `/proc/kallsyms`에 없으므로 반드시 실제 심볼인 <strong>`__tcp_transmit_skb`</strong>에 부착하며, `PT_REGS_PARM1 = sk`, `PT_REGS_PARM2 = skb`)
        - [`include/trace/events/skb.h#L24-L36`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24-L36) — `TRACE_EVENT(kfree_skb, TP_PROTO(struct sk_buff *skb, void *location, enum skb_drop_reason reason, struct sock *rx_sk))` (RHEL/Rocky 9.8에 백포트된 `skb_drop_reason` 및 `rx_sk` 포함)
      - **L4.5 Socket Queue Ingress/Egress**: [`net/ipv4/tcp.c#L2742`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742) — `int tcp_recvmsg(struct sock *sk, struct msghdr *msg, size_t len, int nonblock, int flags, int *addr_len)` (`PT_REGS_PARM1 = sk`, `PT_REGS_PARM3 = len`) 및 [`net/ipv4/tcp.c#L1510`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510) — `int tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)` (`PT_REGS_PARM1 = sk`, `PT_REGS_PARM3 = size`)
      - **L5 Syscall / Kernel-to-User Memory Copy / Page Fault / Block Storage I/O**:
@@ -3989,7 +4043,7 @@ AI 코딩/SRE 에이전트는 MCP 도구 호출(또는 CLI JSON 출력)만으로
        - [`mm/memory.c#L5313`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/mm/memory.c#L5313) & [`vmlinux.h#L118284`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L118284) — `aarch64`에는 x86 전용인 `exceptions:page_fault_user` 트레이스포인트가 없으므로 `/proc/kallsyms`에 존재하는 `vm_fault_t handle_mm_fault(struct vm_area_struct *vma, unsigned long address, unsigned int flags, struct pt_regs *regs)` (`kprobe:handle_mm_fault`) 및 `tracepoint:kmem:mm_page_alloc`을 사용
        - [`include/trace/events/block.h#L167-L257`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167-L257) — `tracepoint:block:block_rq_complete` ([`block.h:167`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167)), `tracepoint:block:block_rq_insert` ([`block.h:238`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L238)) 및 `tracepoint:block:block_rq_issue` ([`block.h:252`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L252))
      - **L6 Pre-Compute Scheduler Gate**: [`include/trace/events/sched.h#L170-L238`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170-L238) — `sched_waking(struct task_struct *p)` ([`sched.h:170`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170), Waker 컨텍스트 보장), `sched_wakeup(struct task_struct *p)` ([`sched.h:178`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L178), Runqueue 진입 시점) 및 `TRACE_EVENT(sched_switch, TP_PROTO(bool preempt, struct task_struct *prev, struct task_struct *next, unsigned int prev_state))` ([`sched.h:222`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L222))
-     - **L3 IP Egress**: [`net/ipv4/ip_output.c#L426`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426) — `int ip_output(struct net *net, struct sock *sk, struct sk_buff *skb)` (**주의**: `ip_rcv`와 달리 세 번째 인자인 **`PT_REGS_PARM3 = skb`**가 패킷 포인터임)
+     - **L3 IP Egress**: [`net/ipv4/ip_output.c#L426`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426) — `int ip_output(struct net *net, struct sock *sk, struct sk_buff *skb)` (**주의**: `ip_rcv`와 달리 세 번째 인자인 <strong>`PT_REGS_PARM3 = skb`</strong>가 패킷 포인터임)
 
 ---
 
@@ -4000,7 +4054,7 @@ AI 코딩/SRE 에이전트는 MCP 도구 호출(또는 CLI JSON 출력)만으로
 <details>
 <summary><b>초기 프롬프트 원문 전체 보기 (클릭하여 펼치기)</b></summary>
 
-```markdown
+````markdown
 # PROJECT NAME: eBPF-WireToCode-Tracer
 # ROLE & OBJECTIVE
 You are a Principal Systems Engineer and Linux Kernel Developer specializing in eBPF (Extended Berkeley Packet Filter), high-performance networking, and low-level runtime observability. 
@@ -4082,7 +4136,7 @@ Provide an absolute production-ready, highly commented, and clean codebase compr
 1. **`tracer_kernel.c`**: The definitive eBPF C program merging XDP/TC, tracepoints, and uprobes safely.
 2. **`tracer_agent.py`**: The fully async Python engine managing BCC injection, tracking cross-layer request states, loading symbol maps, and outputting live DOT files.
 3. **`test_harness.sh` & Quickstart Blueprint**: A complete shell script containing a mockup C++ network socket application with artificial latency, Docker/Network Namespace configurations, and exact commands to run the tracer, trigger curl traffic, and compile the final `.dot` file into a high-resolution `.svg` diagram mapping the complete wire-to-code-to-wire pipeline.
-```
+````
 
 </details>
 
@@ -4105,7 +4159,7 @@ Provide an absolute production-ready, highly commented, and clean codebase compr
 #### 3. 다중 코어 이벤트 순서 역전 및 해시맵 고갈
 - **초기 프롬프트의 한계점**: 일반 해시맵(`BPF_HASH`) 사용 시 비정상 연결 종료 시 엔트리가 영구 잔류하여 맵이 고갈됩니다.
 - **레퍼런스 근거**: `BPF_MAP_TYPE_RINGBUF.md` (전 CPU 공유 MPSC 링버퍼만이 전역 시간 순서를 보장) 및 `BPF_MAP_TYPE_LRU_HASH.md`.
-- **고도화된 아키텍처 해법**: [progs/kray_common.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L337-L364)의 총 18개 BPF 맵 중 11종 상태 맵(`ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `sock_req_map`, `sock_role_map`)을 모두 `BPF_LRU_HASH`로 선언하고, 이벤트 스트리밍은 `BPF_RINGBUF_OUTPUT(events, 1 << 16)`(`kray_bpf_core_compat.h`에서 `(1 << 16) * 4096 = 256 MB`로 전개)을 사용하며 `ringbuf_reserve()` 실패 시 `drop_cnt_map`을 원자적으로 증가시킵니다.
+- **고도화된 아키텍처 해법**: [progs/kray_common.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L337-L440)의 총 **24개 BPF 맵** 중 12종 상태 맵(`ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `sock_req_map`, `sock_role_map`, `req_exemplar_map`)을 모두 `BPF_LRU_HASH`로 선언하고, `DRAFT-3` 상시 관측 맵 6종(`always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`)으로 커널 내 `O(1)` L2~L7 `log2` 히스토그램 및 꼬리 지연 Exemplar 게이팅을 수행합니다. 이벤트 스트리밍은 `BPF_RINGBUF_OUTPUT(events, 1 << 10)`(`kray_bpf_core_compat.h`에서 `(1 << 10) * 4096 = 4 MiB` 기본값으로 전개, `--ringbuf-mb` 옵션 제어 및 `s_cgroup_low_headroom` 시 `<= 2 MiB` 자동 축소)을 사용하며 `ringbuf_reserve()` 실패 시 `drop_cnt_map`을 원자적으로 증가시킵니다.
 
 #### 4. C 구조체 암묵적 패딩 및 512B 스택 한계
 - **초기 프롬프트의 한계점**: 초기 `struct kray_event_t`가 42바이트로 끝나 컴파일러가 암묵적 패딩을 삽입하여 `ctypes` 매핑 시 오프셋 불일치가 발생하며, `tid_ctx_t`(`>400B`)를 BPF 스택에 선언하면 512바이트 한계를 초과합니다.
@@ -4143,7 +4197,7 @@ Provide an absolute production-ready, highly commented, and clean codebase compr
 
 ## 2.4 차세대 범용 런타임 아키텍처 비교 (Universal Architecture & Design Matrix)
 
-본 프로젝트는 **Rocky Linux 9.8 (`5.14.0-687.10.1.el9_8.0.1.aarch64`)**을 100% 소스 코드 단위로 검증된 **레퍼런스 기준점(Reference Baseline)**으로 삼으면서도, **어떠한 리눅스 배포판·아키텍처(`aarch64`/`x86_64`)·프로토콜(`TCP/UDP/IPv4/IPv6/ICMP/ARP/UNIX/TLS`)·포트(`0~65535`)에서도 재설계 없이 즉시 동작하는 범용 구조(Universal Architecture)**를 채택합니다.
+본 프로젝트는 <strong>Rocky Linux 9.8 (`5.14.0-687.10.1.el9_8.0.1.aarch64`)</strong>을 100% 소스 코드 단위로 검증된 <strong>레퍼런스 기준점(Reference Baseline)</strong>으로 삼으면서도, <strong>어떠한 리눅스 배포판·아키텍처(`aarch64`/`x86_64`)·프로토콜(`TCP/UDP/IPv4/IPv6/ICMP/ARP/UNIX/TLS`)·포트(`0~65535`)에서도 재설계 없이 즉시 동작하는 범용 구조(Universal Architecture)</strong>를 채택합니다.
 
 ### 2.4.1 런타임 설정 제어 방식 비교: 문자열 치환 재컴파일 vs Map-Driven + BPF CO-RE
 - **타겟 PID / Port / Proto 변경 시 지연 시간**: 기존 Template String-Replace 방식은 `2,000 ~ 5,000 ms` (Clang/LLVM 재컴파일) 소요 → **채택된 Map-Driven `runtime_config_map` 방식은 `< 0.05 ms` (`0ms` 무재컴파일)** 로 커널 메모리를 즉시 갱신합니다.
@@ -4168,7 +4222,7 @@ Provide an absolute production-ready, highly commented, and clean codebase compr
   - **TLS (암호화 경계)**: `uprobe:libssl.so:SSL_read` / `SSL_write`
   - **공통 출력**: 프로토콜이 무엇이든 `active_ctx_map[tid]`에 표준화된 `{req_id, proto, sport, dport, ingress_ts}`를 바인딩하여 L5 불변 코어로 인계합니다.
 - **불변 코어 — Universal Pre-Compute & ALU Core (`L5 ~ L7`)**:
-  - 어느 프로토콜/포트(`0~65535`)에서 왔든 100% 동일한 코드로 **L5(`skb_copy_datagram_iovec`, `handle_mm_fault`, `block_rq_insert`/`issue`/`complete`) → L6(`sys_enter_futex`/`exit_futex`, `sched_waking`/`sched_wakeup`, `sched_switch`) → L7(`uprobe`/`uretprobe`, DWARF 소스 및 Stripped `.so` 어셈블리 추출)**을 수행합니다.
+  - 어느 프로토콜/포트(`0~65535`)에서 왔든 100% 동일한 코드로 <strong>L5(`skb_copy_datagram_iovec`, `handle_mm_fault`, `block_rq_insert`/`issue`/`complete`) → L6(`sys_enter_futex`/`exit_futex`, `sched_waking`/`sched_wakeup`, `sched_switch`) → L7(`uprobe`/`uretprobe`, DWARF 소스 및 Stripped `.so` 어셈블리 추출)</strong>을 수행합니다.
 
 ---
 
@@ -4209,14 +4263,14 @@ flowchart TB
 
 ## 2.6 구현 전 아키텍처 및 커널 시스템 설계 결함 10회 반복 검증·재설계 내역 (10-Iteration Pre-Implementation Architectural Design Audit)
 
-코드를 한 줄이라도 작성하기 전 단계에서, 현 명세서대로 그대로 구현했을 때 실제 Linux 커널(`5.14.0-687.10.1.el9_8.0.1.aarch64`) 및 멀티스레드 C++ 런타임에서 발생할 **구조적 작동 불능·상관관계 유실·교착 상태(Deadlock)·메모리/레지스터 오동작 등 10대 심층 설계 결함(Pre-Implementation Architectural & System Design Flaws)**을 10회 반복 감사를 통해 발굴하고 아키텍처 수준에서 재설계한 내역입니다.
+코드를 한 줄이라도 작성하기 전 단계에서, 현 명세서대로 그대로 구현했을 때 실제 Linux 커널(`5.14.0-687.10.1.el9_8.0.1.aarch64`) 및 멀티스레드 C++ 런타임에서 발생할 <strong>구조적 작동 불능·상관관계 유실·교착 상태(Deadlock)·메모리/레지스터 오동작 등 10대 심층 설계 결함(Pre-Implementation Architectural & System Design Flaws)</strong>을 10회 반복 감사를 통해 발굴하고 아키텍처 수준에서 재설계한 내역입니다.
 
 ### Iteration 1 — TCP 0바이트 제어 패킷(`SYN` / 순수 `ACK`)의 `ingress_flow_map` 덮어쓰기 및 Keep-Alive 좀비 `req_id` 잔류 결함
 - **발굴된 설계 결함**: 기존 설계는 패킷 도착마다 페이로드 길이와 무관하게 무조건 `ingress_flow_map[key]`에 새 `req_id`를 덮어쓰고, 응답 송신 후에도 `active_ctx_map[tid]`를 정리하지 않았습니다.
 - **방치 시 런타임 장애**: 3-Way Handshake의 마지막 0바이트 `ACK`나 요청 직후 도착하는 순수 `ACK`가 유저 스레드의 `tcp_recvmsg` 실행 전에 `ingress_flow_map[key]`의 `req_id`를 덮어써 L2~L4와 L7의 `req_id`가 단절됩니다. 또한 HTTP Keep-Alive 재사용 시 이전 요청의 좀비 `req_id`가 후속 요청을 오염시킵니다.
 - **아키텍처 재설계 해결책**:
   - **Payload-Gated `req_id` Minting**: `tcp_payload_len = bpf_ntohs(iph->tot_len) - (iph->ihl * 4) - (tcp->doff * 4)`를 계산하여 `tcp_payload_len > 0`인 데이터 패킷이거나 기존 상태가 `consumed == 1`일 때만 신규 `req_id`를 발급·갱신하고, 0바이트 순수 `ACK`는 기존 미소비(`consumed == 0`) `flow_state_t.req_id`를 보존합니다.
-  - **Deterministic Context Teardown (`kretprobe__tcp_sendmsg`)**: `tcp_recvmsg`가 `req_id`를 소비할 때 `state->consumed = 1`로 마킹하고, 서버 소켓(`skc_num == target_port`)에 대한 응답 송신이 확인된 경우(`ctx->in_target_sendmsg = 1`)에만 커널 함수 복귀 훅인 **`kretprobe__tcp_sendmsg`**에서 `active_ctx_map.delete(&tid)`로 즉시 해제합니다. *(주의: 일반 표준출력/파일 로깅 시 호출되는 `sys_exit_write`에서 무조건 `active_ctx_map`을 삭제하면 후속 비즈니스 로직과 `tcp_sendmsg` 컨텍스트가 증발하므로 절대 `sys_exit_write`에서 삭제하지 않으며, 커널 함수인 `tcp_sendmsg`에는 유저용 `uretprobe`가 아닌 커널용 `kretprobe`를 사용합니다).*
+  - **Deterministic Context Teardown (`kretprobe__tcp_sendmsg`)**: `tcp_recvmsg`가 `req_id`를 소비할 때 `state->consumed = 1`로 마킹하고, 서버 소켓(`skc_num == target_port`)에 대한 응답 송신이 확인된 경우(`ctx->in_target_sendmsg = 1`)에만 커널 함수 복귀 훅인 <strong>`kretprobe__tcp_sendmsg`</strong>에서 `active_ctx_map.delete(&tid)`로 즉시 해제합니다. *(주의: 일반 표준출력/파일 로깅 시 호출되는 `sys_exit_write`에서 무조건 `active_ctx_map`을 삭제하면 후속 비즈니스 로직과 `tcp_sendmsg` 컨텍스트가 증발하므로 절대 `sys_exit_write`에서 삭제하지 않으며, 커널 함수인 `tcp_sendmsg`에는 유저용 `uretprobe`가 아닌 커널용 `kretprobe`를 사용합니다).*
 
 ### Iteration 2 — `uretprobe` 트램펄린 IP 오염(`PT_REGS_IP(ctx)` != 함수 시작 주소) 및 `call_depth`(`u8`) 언더플로우(`0 -> 255`) 결함
 - **발굴된 설계 결함**: Linux 커널 `uretprobe` 실행 시 `PT_REGS_IP(ctx)`는 원래 함수의 진입 주소가 아니라 커널이 스택 복귀 주소를 가로채기 위해 교체한 `[uprobes]` 트램펄린 주소(`0x7fffffffe000`) 또는 상위 Caller 복귀 주소를 가리킵니다. 또한 `req_id`가 바인딩되기 전부터 이미 호출 스택에 떠 있던 상위 함수(`main`, 이벤트 루프 등)가 반환될 때 `call_depth == 0`에서 `call_depth--`를 수행하면 `u8`이 `255`로 언더플로우됩니다.
@@ -4276,7 +4330,7 @@ flowchart TB
 - **방치 시 런타임 장애**: `LAYER_USER_EXIT`를 보자마자 트레이스를 종료하면 Layer 6(`LAYER_EGRESS_NIC`)가 유실되어 `symmetric_io_verified`가 `False`가 되며, 반대로 `LAYER_EGRESS_NIC`만 무한정 기다리면 특정 가상 인터페이스에서 영구 대기(Hang)합니다.
 - **아키텍처 재설계 해결책**:
   - **Per-`req_id` Completion State Machine & Grace Window**: `STAGE_SEEN_EXIT` 상태 진입 후 `LAYER_EGRESS_NIC`(`OSI_L2_DATALINK`) 이벤트가 도착하면 즉시 완료 처리하되, 도착하지 않더라도 **`50ms` Grace Window 타임아웃** 후 안전하게 플러시합니다.
-  - 수집된 각 `req_id`의 이벤트 리스트를 분석 전에 **`(timestamp, layer_order, is_return)` 기준으로 결정론적 정렬(Canonical Sort)**하여 멀티코어 간 타임스탬프 미세 역전을 완벽히 보정합니다.
+  - 수집된 각 `req_id`의 이벤트 리스트를 분석 전에 <strong>`(timestamp, layer_order, is_return)` 기준으로 결정론적 정렬(Canonical Sort)</strong>하여 멀티코어 간 타임스탬프 미세 역전을 완벽히 보정합니다.
 
 ### Iteration 10 — 단일 스레드 HTTP 서버 블로킹 및 외부 트래픽 부재 시 `POST /api/v1/traces` / `ebpf_capture_trace` 무한 대기 교착(Deadlock) 결함
 - **발굴된 설계 결함**: 파이썬 기본 `HTTPServer`는 단일 스레드이므로 캡처 도중 상태 조회나 SSE 요청이 들어오면 블로킹되며, 자동화 테스트(`TEST-11`)가 `POST /api/v1/traces`나 MCP `ebpf_capture_trace`를 호출했을 때 외부에서 패킷을 쏴주지 않으면 RingBuf 폴링이 무한 대기합니다.
@@ -4396,7 +4450,7 @@ assert ctypes.sizeof(KrayEvent) == 64
 64바이트 `struct kray_event_t`의 고정 ABI를 유지하면서 호출 깊이 6/8인 유저 함수와 `OSI_L5_SYSCALL_MEM(6)`/`OSI_L6_PRE_COMPUTE(8)` 커널 이벤트 간 충돌을 원천 차단하고, `parent_tid`(`waker_tid`)를 훼손하지 않기 위해 다음 **직교(Disjoint) 인코딩 규칙**을 엄격히 준수합니다:
 
 1. **`(layer_type, call_depth)` 상호 배타성 원칙**:
-   - **`layer_type == LAYER_USER_FUNC (4)`**는 **오직 유저 함수(`uprobe`/`uretprobe`, `OSI_L7_APP`) 전용**으로만 사용하며, 이 경우 `call_depth`는 항상 **순수 함수 호출 스택 깊이(`0..15`)**를 나타냅니다.
+   - <strong>`layer_type == LAYER_USER_FUNC (4)`</strong>는 **오직 유저 함수(`uprobe`/`uretprobe`, `OSI_L7_APP`) 전용**으로만 사용하며, 이 경우 `call_depth`는 항상 <strong>순수 함수 호출 스택 깊이(`0..15`)</strong>를 나타냅니다.
    - 반대로 모든 커널 네트워크·소켓·메모리·블록 I/O·스케줄러 게이트 이벤트(`OSI_L2_DATALINK=2`, `OSI_L3_IP=3`, `OSI_L4_TCP=4`, `OSI_L4_SOCKET=5`, `OSI_L5_SYSCALL_MEM=6`, `OSI_L6_PRE_COMPUTE=8`)는 **`layer_type != LAYER_USER_FUNC`**(`1, 2, 3, 5, 6`)으로만 방출합니다. 특히 `OSI_L5_SYSCALL_MEM (6)`과 `OSI_L6_PRE_COMPUTE (8)`는 **`layer_type = LAYER_USER_ENTRY (3)`** (또는 송신 시 `LAYER_USER_EXIT (5)`)으로 방출하여 깊이 6/8 유저 함수와 100% 구분합니다.
 2. **계층별 `ip` 및 `duration_ns` 결정론적 비트 패킹 레이아웃**:
    - **`LAYER_USER_FUNC (4)` (`call_depth = 0..15`, `OSI_L7_APP`)**:
@@ -4408,7 +4462,7 @@ assert ctypes.sizeof(KrayEvent) == 64
      - `duration_ns`: Ingress는 L2 처리 시간, Egress는 **Qdisc 큐 대기 시간(`qdisc_delay_ns = now - state->qdisc_enq_ts`)**
    - **`OSI_L3_IP` (`layer_type = 2 or 6`, `call_depth = 3`) & `OSI_L4_TCP` (`layer_type = 2 or 6`, `call_depth = 4`)**:
      - `ip`: `((u64)ttl << 24) | ((u64)ihl_bytes << 16) | (u64)pkt_len`
-     - `duration_ns`: 이전 계층 대비 홉 지연 시간($\Delta t_{\text{L3}}$, $\Delta t_{\text{L4}}$)
+     - `duration_ns`: 이전 계층 대비 홉 지연 시간($`\Delta t_{\text{L3}}`$, $`\Delta t_{\text{L4}}`$)
    - **`OSI_L4_SOCKET` (`layer_type = 3 or 5`, `call_depth = 5`, `kprobe/kretprobe:tcp_recvmsg` / `kprobe:tcp_sendmsg`)**:
      - `ip`: `(u64)pkt_len` (소켓 `kretprobe:tcp_recvmsg` 실제 수신 바이트 수 `int copied = PT_REGS_RC(ctx)` 또는 `tcp_sendmsg` 송신 바이트 수 `size`)
      - `duration_ns`: **소켓 버퍼 체류 시간(`sk_rcvbuf` dwell = `now - state->tcp_rcv_ts`, `sk_sndbuf` dwell = `now - state->sendmsg_ts`)**
@@ -4434,7 +4488,7 @@ assert ctypes.sizeof(KrayEvent) == 64
      - **L5 페이지 폴트 훅**: `/sys/kernel/tracing/events/exceptions/page_fault_user`가 존재하면 Tracepoint로 부착(`x86_64`)하고, 없을 경우 `kprobe:handle_mm_fault`로 자동 부착(`aarch64` Rocky 9.8 기본).
      - **가변 프로토콜 어댑터(`--proto`)**: `TCP`(`tcp_v4_rcv`/`tcp_v6_rcv`/`tcp_recvmsg`+`kretprobe`/`tcp_sendmsg`+`kretprobe`), `UDP`(`udp_rcv`/`udp_recvmsg`+`kretprobe`/`udp_sendmsg`), `IPv4`(`ip_rcv`/`ip_output`), `IPv6`(`ipv6_rcv`/`ip6_output`), `ICMP`(`icmp_rcv`), `ARP`(`arp_rcv`), `UNIX`(`unix_stream_recvmsg`/`unix_stream_sendmsg`), `TLS`(`uprobe:libssl.so:SSL_read`/`SSL_write`) 어댑터를 선택적/통합적으로 부착하고, 모든 프로토콜 이벤트를 동일한 불변 코어(`L5 -> L6 Pre-Compute Gate -> L7 ALU`)로 합류시킵니다.
 
-### 3.2.2 eBPF 맵 아키텍처 (총 18개 BPF 맵: `BPF_LRU_HASH` 11종, `BPF_ARRAY` 3종, `BPF_PERCPU_ARRAY` 3종, `BPF_RINGBUF_OUTPUT` 1종 — [progs/kray_common.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L337-L364))
+### 3.2.2 eBPF 맵 아키텍처 (총 24개 BPF 맵: `BPF_LRU_HASH` 12종, `BPF_ARRAY` 4종, `BPF_PERCPU_ARRAY` 7종, `BPF_RINGBUF_OUTPUT` 1종 — [progs/kray_common.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L337-L440))
 ```c
 #define MAX_CALL_DEPTH 16
 
@@ -4552,8 +4606,8 @@ BPF_LRU_HASH(skb_egress_map, u64, struct flow_key_t, 8192);
 // 4. Async Block I/O Correlation Map: Bridges User Thread Issue -> Block IRQ/SoftIRQ Completion
 BPF_LRU_HASH(inflight_bio_map, struct bio_key_t, struct bio_state_t, 4096);
 
-// 5. Lockless MPSC Ring Buffer (kray_bpf_core_compat.h: (1 << 16) * 4096 = 256 MB) & Overflow Drop Counter
-BPF_RINGBUF_OUTPUT(events, 1 << 16);
+// 5. Lockless MPSC Ring Buffer (kray_bpf_core_compat.h: (1 << 10) * 4096 = 4 MiB default; tunable via --ringbuf-mb) & Overflow Drop Counter
+BPF_RINGBUF_OUTPUT(events, 1 << 10);
 BPF_ARRAY(drop_cnt_map, u64, 1);
 ```
 
@@ -4585,7 +4639,7 @@ BPF_ARRAY(drop_cnt_map, u64, 1);
     - 읽기 전용 올-제로 템플릿인 `zero_ctx_map[0]`을 절대 직접 수정하지 않고 먼저 `active_ctx_map.update(&tid, zero_template)`로 초기화한 뒤 `ctx = active_ctx_map.lookup(&tid)`를 얻어 `ctx->active_sk_ptr = (u64)sk;`를 저장합니다.
     - 커널 [`net/ipv4/tcp.c:2585-2638`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2585-L2638)의 `tcp_recvmsg_locked()`를 보면, 블로킹 소켓이나 Keep-Alive 대기 중인 서버 스레드는 클라이언트 패킷이 도착하기 전에 먼저 `tcp_recvmsg`에 진입하여 `sk_wait_data()`(line 2638)에서 슬립합니다. 따라서:
       1) **선도착 패킷(Non-blocking / Epoll Ready)**: `kprobe__tcp_recvmsg` 진입 시점에 이미 `ingress_flow_map[key]`에 미소비(`state->consumed == 0`) 패킷이 존재하면 진입 즉시 `state->consumed = 1`로 마킹하고 `ctx->req_id = state->req_id`를 바인딩합니다.
-      2) **블로킹 대기 패킷(`sk_wait_data` Sleep 후 수신)**: `kprobe__tcp_recvmsg` 진입 시점에 아직 패킷이 도착하지 않았다면 대기 후 패킷이 수신되어 복귀하는 **`kretprobe__tcp_recvmsg`**(`int copied = PT_REGS_RC(ctx); if (copied <= 0) return 0;`)에서 `ctx->active_sk_ptr`로 다시 `ingress_flow_map.lookup(&key)`를 조회하여 `state->consumed = 1` 마킹 및 `ctx->req_id = state->req_id` 바인딩을 완수하고, 요청 버퍼 크기(`size_t len = 4096`)가 아닌 **실제 수신된 바이트 수(`ev->ip = (u64)copied`)**와 정확한 `sk_rcvbuf` 체류 시간(`duration_ns = now - state->tcp_rcv_ts`), `layer_type = LAYER_USER_ENTRY (3)`, `call_depth = OSI_L4_SOCKET (5)` 이벤트를 방출합니다. 또한 `pending_handoff_map[tgid]`의 64-슬롯 FIFO(`HANDOFF_RING_SIZE=64`)에 `{req_id, wakeup_ts = now, waker_tid = tid, claimed = 0}` 슬롯을 게시합니다.
+      2) **블로킹 대기 패킷(`sk_wait_data` Sleep 후 수신)**: `kprobe__tcp_recvmsg` 진입 시점에 아직 패킷이 도착하지 않았다면 대기 후 패킷이 수신되어 복귀하는 **`kretprobe__tcp_recvmsg`**(`int copied = PT_REGS_RC(ctx); if (copied <= 0) return 0;`)에서 `ctx->active_sk_ptr`로 다시 `ingress_flow_map.lookup(&key)`를 조회하여 `state->consumed = 1` 마킹 및 `ctx->req_id = state->req_id` 바인딩을 완수하고, 요청 버퍼 크기(`size_t len = 4096`)가 아닌 <strong>실제 수신된 바이트 수(`ev->ip = (u64)copied`)</strong>와 정확한 `sk_rcvbuf` 체류 시간(`duration_ns = now - state->tcp_rcv_ts`), `layer_type = LAYER_USER_ENTRY (3)`, `call_depth = OSI_L4_SOCKET (5)` 이벤트를 방출합니다. 또한 `pending_handoff_map[tgid]`의 64-슬롯 FIFO(`HANDOFF_RING_SIZE=64`)에 `{req_id, wakeup_ts = now, waker_tid = tid, claimed = 0}` 슬롯을 게시합니다.
   - **[IPv4 / 순수 IPv6 / Dual-Stack(`::ffff:`) / 비연결 UDP / `AF_UNIX` 소켓 키 정규화]**:
     - **IPv4 및 Dual-Stack(`::ffff:a.b.c.d`)**: `sk->__sk_common`([`sock.h:155-194`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/sock.h#L155-L194))에서 `skc_daddr != 0`이면(`skc_family == AF_INET6`인 Dual-Stack IPv4-mapped IPv6 소켓 포함) `key = { .saddr = skc_daddr(Client), .daddr = skc_rcv_saddr(Server), .sport = bpf_ntohs(skc_dport)(ClientPort), .dport = skc_num(ServerPort), .proto = IPPROTO_TCP, .family = AF_INET (2) }`로 정규화하여 L2/L3/L4 IPv4 패킷 키(`AF_INET`)와 100% 일치시킵니다.
     - **순수 IPv6(`skc_family == AF_INET6 && skc_daddr == 0`)**: `skc_v6_daddr.in6_u.u6_addr32[0..3]` 및 `skc_v6_rcv_saddr.in6_u.u6_addr32[0..3]` 4개 워드를 각각 XOR 폴딩하여 `key.saddr`, `key.daddr`에 저장하고 `key.family = AF_INET6 (10)`으로 설정합니다.
@@ -4609,13 +4663,13 @@ BPF_ARRAY(drop_cnt_map, u64, 1);
        - 완료 훅인 `block_rq_complete`([`block.h:124-130`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L124-L130))는 Block IRQ/SoftIRQ에서 실행되므로 절대 `bpf_get_current_pid_tgid()`를 쓰지 않고 **반드시 `active_ctx_map.lookup(&bstate->tid)`로 원본 유저 스레드 컨텍스트를 조회**하며, `args->bytes` 필드가 없으므로 **`(u64)args->nr_sector * 512`**(또는 `bstate->bytes`)로 전송 바이트를 계산해 `OSI_L5_SYSCALL_MEM (6)` 이벤트를 방출합니다.
   - **[L7 유저 함수 (`LAYER_USER_FUNC = 4`, `OSI_L7_APP = 7`) — `fn_entry_ip` 백업 & 언더플로우 가드]**:
     - `uprobe` 진입 시: `u32 depth = ctx->call_depth & (MAX_CALL_DEPTH - 1);` 슬롯에 **`ctx->fn_entry_ip[depth] = PT_REGS_IP(ctx);`**, `ctx->fn_entry_ts[depth] = now;`, `ctx->fn_off_cpu_snap[depth] = ctx->acc_off_cpu_ns;`를 저장하고 `if (ctx->call_depth < MAX_CALL_DEPTH) ctx->call_depth++;` 수행 후 `is_return = 0`, `duration_ns = ctx->fn_off_cpu_snap[depth]`를 방출합니다.
-    - `uretprobe` 복귀 시: **반드시 `if (ctx->call_depth == 0) return 0;` 언더플로우 가드**를 먼저 수행한 뒤 `ctx->call_depth--; u32 depth = ctx->call_depth & (MAX_CALL_DEPTH - 1);`로 인덱싱하고, 트램펄린 주소인 `PT_REGS_IP(ctx)` 대신 **저장해 둔 `ev->ip = ctx->fn_entry_ip[depth]`**와 `ev->duration_ns = now - ctx->fn_entry_ts[depth]`, `ev->parent_tid = ctx->parent_tid`를 담아 `is_return = 1`을 방출합니다.
+    - `uretprobe` 복귀 시: **반드시 `if (ctx->call_depth == 0) return 0;` 언더플로우 가드**를 먼저 수행한 뒤 `ctx->call_depth--; u32 depth = ctx->call_depth & (MAX_CALL_DEPTH - 1);`로 인덱싱하고, 트램펄린 주소인 `PT_REGS_IP(ctx)` 대신 <strong>저장해 둔 `ev->ip = ctx->fn_entry_ip[depth]`</strong>와 `ev->duration_ns = now - ctx->fn_entry_ts[depth]`, `ev->parent_tid = ctx->parent_tid`를 담아 `is_return = 1`을 방출합니다.
 
 #### Layer 5 — `USER_EXIT` (`OSI_L5_SYSCALL_MEM = 6` & `OSI_L4_SOCKET = 5`, User Thread 컨텍스트)
 - **부착 커널 훅**: `tracepoint:syscalls:sys_enter_write` & `sys_exit_write`, `kprobe__tcp_sendmsg` ([`tcp.c:1510`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510)) & **`kretprobe__tcp_sendmsg`** *(커널 함수이므로 유저 공간용 `uretprobe`가 아닌 `kretprobe` 사용)*
 - **핵심 수행 로직**:
   - `kprobe__tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)`에서 로컬 포트 **`sk->__sk_common.skc_num == target_port`** 가드로 루프백 클라이언트 송신 및 일반 파일/로그 쓰기를 배제하고, `active_ctx_map.lookup(&tid)`에서 현재 스레드의 활성 `req_id`를 조회한 뒤 `ctx->in_target_sendmsg = 1`을 마킹합니다.
-  - **송신 방향 Egress Key (`egress_key = { .saddr = skc_rcv_saddr(Server), .daddr = skc_daddr(Client), .sport = skc_num(ServerPort), .dport = bpf_ntohs(skc_dport)(ClientPort), .proto = IPPROTO_TCP, .family = skc_family }`)**를 구성하여 `egress_flow_map[egress_key]`에 `{req_id, sendmsg_ts = now, pid, tid, pkt_len = size}`를 바인딩한 뒤 `layer_type = LAYER_USER_EXIT (5)`, `call_depth = OSI_L4_SOCKET (5)` 이벤트를 방출합니다.
+  - <strong>송신 방향 Egress Key (`egress_key = { .saddr = skc_rcv_saddr(Server), .daddr = skc_daddr(Client), .sport = skc_num(ServerPort), .dport = bpf_ntohs(skc_dport)(ClientPort), .proto = IPPROTO_TCP, .family = skc_family }`)</strong>를 구성하여 `egress_flow_map[egress_key]`에 `{req_id, sendmsg_ts = now, pid, tid, pkt_len = size}`를 바인딩한 뒤 `layer_type = LAYER_USER_EXIT (5)`, `call_depth = OSI_L4_SOCKET (5)` 이벤트를 방출합니다.
   - **[Keep-Alive 좀비 `req_id` 원천 차단 및 로깅 `write()` 오삭제 방지]**: 일반 `sys_exit_write`는 표준출력/파일 로깅 시에도 수시로 호출되므로 절대 `sys_exit_write`에서 컨텍스트를 삭제하지 않습니다. 오직 `ctx->in_target_sendmsg == 1`이 마킹된 서버 소켓 송신이 끝나는 **`kretprobe__tcp_sendmsg`**(및 UDP/UNIX 대응 `kretprobe`)에서만 `active_ctx_map.delete(&tid)`를 수행하여 다음 Keep-Alive 요청으로 구버전 `req_id`가 누출되지 않도록 안전하게 정리합니다.
 
 #### Layer 6 — `EGRESS_NIC` (`OSI_L4_TCP = 4`, `OSI_L3_IP = 3` & `OSI_L2_DATALINK = 2`, SoftIRQ / Process)
@@ -4655,9 +4709,17 @@ BPF_ARRAY(drop_cnt_map, u64, 1);
 1. **가상 메모리 매핑 테이블 구축 (`/proc/<PID>/maps`) 및 ELF `PT_LOAD` 파일 오프셋 변환**:
    - 프로세스의 실행 가능한 메모리 세그먼트(`r-xp`)를 파싱하여 `[vm_start, vm_end)`, `file_offset`, `module_path` 리스트를 유지합니다.
    - 런타임 명령어 포인터(`ip`)를 파일 내 상대 오프셋(`rel_offset`)으로 변환하는 수식:
-     $$\text{rel\_offset} = (\text{ip} - \text{vm\_start}) + \text{file\_offset}$$
+
+```math
+\text{rel\_offset} = (\text{ip} - \text{vm\_start}) + \text{file\_offset}
+```
+
    - **[`aarch64` PIE/공유 라이브러리 `attach_uprobe` 파일 오프셋 공식]**: ELF 심볼 테이블(`.symtab`/`.dynsym`)의 `st_value`(가상 주소)를 커널 `attach_uprobe(name=..., addr=uprobe_file_offset)`에 전달할 때는, `aarch64` 64KB 세그먼트 정렬 등으로 인해 `p_vaddr != p_offset`일 수 있으므로 반드시 해당 심볼이 속한 실행 가능 `PT_LOAD` 세그먼트(`PF_X`)를 찾아 다음 공식으로 파일 오프셋을 산출해야 합니다:
-     $$\text{uprobe\_file\_offset} = \text{st\_value} - \text{seg.p\_vaddr} + \text{seg.p\_offset}$$
+
+```math
+\text{uprobe\_file\_offset} = \text{st\_value} - \text{seg.p\_vaddr} + \text{seg.p\_offset}
+```
+
 2. **3단계 심볼 테이블 탐색 (`.symtab` → `.dynsym` → `.eh_frame` FDE & Call-Target `module+0xoffset`)**:
    - **Tier 1 (`.symtab` & 디버그 심볼)**: `pyelftools`(및 Linux `nm`/`objdump`/`addr2line` ELF 파서)로 함수를 찾고 C++ Demangling을 수행합니다.
    - **Tier 2 (`.dynsym` / `.plt` 폴백)**: `.symtab`이 없을 경우 동적 링커용 `.dynsym` 테이블을 검색합니다.
@@ -4670,7 +4732,7 @@ BPF_ARRAY(drop_cnt_map, u64, 1);
 1. **비동기 Egress 누락 방지용 Per-`req_id` 완료 상태 머신 (`50ms` Grace Window & Canonical Sort)**:
    - 유저 스레드가 `tcp_sendmsg`(`LAYER_USER_EXIT`)를 호출한 직후, 커널의 `__tcp_transmit_skb` → `ip_output` → `net_dev_queue` → `net_dev_xmit`(`LAYER_EGRESS_NIC`)는 비동기/SoftIRQ에서 실행되므로 RingBuf에 수 밀리초 늦게 도착할 수 있습니다.
    - 따라서 `tracer_agent.py`는 `LAYER_USER_EXIT` 수신 시 즉시 플러시하지 않고 `STAGE_SEEN_EXIT` 상태로 전환한 뒤, **`LAYER_EGRESS_NIC`(`OSI_L2_DATALINK`) 도착 시 즉시 완료**하거나 **`50ms` Grace Window 경과 시 완료** 처리합니다.
-   - 멀티코어 CPU 간 미세한 RingBuf 기록 순서 역전을 보정하기 위해, 분석 직전 각 `req_id`의 이벤트 배열을 **`(timestamp, layer_order, is_return)` 기준으로 정규 정렬(Canonical Sort)**합니다.
+   - 멀티코어 CPU 간 미세한 RingBuf 기록 순서 역전을 보정하기 위해, 분석 직전 각 `req_id`의 이벤트 배열을 <strong>`(timestamp, layer_order, is_return)` 기준으로 정규 정렬(Canonical Sort)</strong>합니다.
    - **RingBuf 드롭 카운터 무결성 합산 규칙**: `events.ringbuf_reserve()`가 100% 포화되어 `NULL`을 반환할 때는 이벤트 자체가 방출되지 않고 커널 `drop_cnt_map[0]`만 원자적으로 증가합니다. 따라서 `tracer_agent.py`는 최종 `drop_count`를 산출할 때 반드시 **`final_drop_count = max(max_event_drop_count, bpf_drop_cnt_map[0]) + args.simulate_drops`** 공식으로 합산하여 `ai_diagnosis.json`과 Graphviz `cluster_alert_overflow` 배너에 반영합니다 (`TEST-06` 무결성 보장).
 2. **`ai_diagnosis.json` 최상위 필수 키 계약 (Top-Level JSON Schema Contract)**:
    - `req_id`: 상관관계 추적된 16진수 요청 ID 문자열 (예: `"0x9f82a101"`)
@@ -4682,10 +4744,10 @@ BPF_ARRAY(drop_cnt_map, u64, 1);
    - `stripped_assembly_evidence`: Stripped 오프셋(`libcrypto_mock.so+0x...`)에서 `objdump -d`로 추출된 어셈블리 명령어 블록 딕셔너리 (`TEST-08`)
    - `network_layer_diagnostics`: 아래 3항의 7대 계층 검증 스키마 객체 (`TEST-12`)
 3. **7대 계층 검증 스키마 (`network_layer_diagnostics`)**:
-   `tracer_agent.py`는 수집된 이벤트를 **7대 하드웨어·커널·메모리·스케줄러·연산 계층(`L2`, `L3`, `L4`, `SOCKET`, `SYSCALL`, `SCHED`, `L7`)**으로 집계하여 `ai_diagnosis.json` 내 `network_layer_diagnostics` 필드에 다음 구조로 저장합니다:
+   `tracer_agent.py`는 수집된 이벤트를 <strong>7대 하드웨어·커널·메모리·스케줄러·연산 계층(`L2`, `L3`, `L4`, `SOCKET`, `SYSCALL`, `SCHED`, `L7`)</strong>으로 집계하여 `ai_diagnosis.json` 내 `network_layer_diagnostics` 필드에 다음 구조로 저장합니다:
 - `target_kernel`: `"5.14.0-687.10.1.el9_8.0.1.aarch64 (Rocky Linux 9.8 Blue Onyx)"`
 - `symmetric_io_verified`: `true` (전 계층 Input ↔ Pre-Compute ↔ Output 연속성 및 `req_id` 무결성 통과 여부)
-- `pre_compute_total_ms`: 데이터가 NIC에 도착한 순간부터 연산장치(CPU 코어)에 진입하기 직전까지 걸린 총 시간($\text{L2}+\text{L3}+\text{L4}+\text{SOCKET}+\text{SYSCALL}+\text{SCHED}$)
+- `pre_compute_total_ms`: 데이터가 NIC에 도착한 순간부터 연산장치(CPU 코어)에 진입하기 직전까지 걸린 총 시간($`\text{L2}+\text{L3}+\text{L4}+\text{SOCKET}+\text{SYSCALL}+\text{SCHED}`$)
 - `layers`:
   - `L2`: `{ "osi_layer": "L2_DATALINK_DMA", "rx_latency_ms": ..., "tx_latency_ms": ..., "total_ms": ..., "pct_of_rtt": ..., "iface": "lo", "rx_cpu_id": 0, "eth_proto": "0x0800 (IPv4)", "rx_pkt_bytes": 184, "tx_pkt_bytes": 256, "xdp_verdict": "XDP_PASS", "qdisc_delay_ms": ..., "input_verdict": "PASS", "output_verdict": "PASS", "hooks": ["xdp_ingress_filter", "tracepoint:net:netif_receive_skb", "tracepoint:net:net_dev_xmit"], "status": "HEALTHY" }`
   - `L3`: `{ "osi_layer": "L3_NETWORK_IP", "rx_latency_ms": ..., "tx_latency_ms": ..., "total_ms": ..., "pct_of_rtt": ..., "src_ip": "127.0.0.1", "dst_ip": "127.0.0.1", "ihl_bytes": 20, "ttl": 64, "input_verdict": "PASS", "output_verdict": "PASS", "hooks": ["kprobe:ip_rcv", "kprobe:ip_output"], "status": "HEALTHY" }`
@@ -4738,7 +4800,7 @@ BPF_ARRAY(drop_cnt_map, u64, 1);
 4. **하단 멀티 탭 — `6-Layer Waterfall`, `7-Layer Pre-Compute & I/O Matrix` & `Before vs After Patch Compare`**:
    - **Tab 1 (`6-Layer Chronological Waterfall`)**: 각 홉의 시작 시각, 소요 시간 막대(Gantt Bar), 스레드 핸드오프를 시간순으로 시각화.
    - **Tab 2 (`7-Layer Pre-Compute & I/O Matrix`)**: `L2 Data Link` → `L3 IP` → `L4 TCP` → `L4.5 Socket Queue` → `L5 Syscall/MM/Block I/O` → `L6 Pre-Compute Sched Gate` → `L7 Application ALU` 각 계층의 Ingress/Egress 지연 시간, 패킷 헤더 배지, 큐 대기 시간, CPU 런큐 대기(`runqlat`) 및 코어 이동을 계층별로 한눈에 비교하는 전용 인스펙터 뷰.
-   - **Tab 3 (`Before vs After Patch Comparison`)**: 최적화 전(`Baseline`)과 최적화 후(`Patched`)의 총 RTT 감소율(`%`), 계층별/함수별 개선 폭($\Delta\text{ms}$) 비교 차트.
+   - **Tab 3 (`Before vs After Patch Comparison`)**: 최적화 전(`Baseline`)과 최적화 후(`Patched`)의 총 RTT 감소율(`%`), 계층별/함수별 개선 폭($`\Delta\text{ms}`$) 비교 차트.
 
 ### 3.5.2 대화형 터미널 TUI 콘솔 (`--ui tui`)
 SSH 원격 접속 환경을 위해 숫자키(`[1]~[7]`, `q`) 기반 대화형 루프 메뉴를 제공하여 터미널 안에서도 전체 트레이스(`[1]`), 노드별 C++ 소스/어셈블리 조회(`[2]`), **7대 계층별(`L2 / L3 / L4 / Socket / Syscall / Sched / L7`) 상세 확인(`[3]`)**, Zoom-In 프로빙(`[4]`), 패치 전후 비교(`[5]`), 오버플로우 시뮬레이션(`[6]`), HTML 대시보드 내보내기(`[7]`)를 모두 수행합니다.
@@ -4764,14 +4826,14 @@ SSH 원격 접속 환경을 위해 숫자키(`[1]~[7]`, `q`) 기반 대화형 �
   - **반환 데이터 및 동작**: 특정 심볼명(예: `execute_storage_query`) 또는 Stripped 오프셋(예: `libcrypto_mock.so+0x1140`)의 DWARF C++ 소스 코드 또는 `objdump` 어셈블리 블록 반환
 - **`ebpf_compare_patches`**:
   - **입력 파라미터**: `{"baseline_path": str, "patched_path": str}`
-  - **반환 데이터 및 동작**: 패치 전/후 두 트레이스를 비교하여 총 RTT 단축률(`%`), 계층별/함수별 지연 시간 차이($\Delta\text{ms}$), 병목 해소 여부 반환
+  - **반환 데이터 및 동작**: 패치 전/후 두 트레이스를 비교하여 총 RTT 단축률(`%`), 계층별/함수별 지연 시간 차이($`\Delta\text{ms}`$), 병목 해소 여부 반환
 - **`ebpf_render_topology`**:
   - **입력 파라미터**: `{"req_id": str, "format": "svg/dot/html"}`
   - **반환 데이터 및 동작**: 4-Tier Graphviz `.dot`, `.svg` 또는 인터랙티브 `trace_dashboard.html`을 생성하고 파일 경로 및 요약 반환
 
 ### 3.6.2 REST & SSE API Server (`--serve rest` / `--ui web`) & 동시성/무교착(Non-Blocking) 아키텍처
 1. **멀티스레드 비블로킹 서버 (`ThreadingHTTPServer` + `threading.RLock()`)**:
-   - 파이썬 기본 단일 스레드 `HTTPServer`를 사용할 경우 캡처 요청 처리 중 상태 조회나 SSE 요청이 블로킹되어 데드락이 발생하므로, 반드시 **`http.server.ThreadingHTTPServer`**를 사용하고 런타임 상태 갱신 시 **`threading.RLock()`**으로 동기화합니다.
+   - 파이썬 기본 단일 스레드 `HTTPServer`를 사용할 경우 캡처 요청 처리 중 상태 조회나 SSE 요청이 블로킹되어 데드락이 발생하므로, 반드시 <strong>`http.server.ThreadingHTTPServer`</strong>를 사용하고 런타임 상태 갱신 시 <strong>`threading.RLock()`</strong>으로 동기화합니다.
    - `POST /api/v1/traces` 및 MCP `ebpf_capture_trace` 호출 시 외부 트래픽이 들어오지 않아 무한 대기(Hang)하는 결함을 원천 방지하기 위해, 내장 백그라운드 루프백 클라이언트 트리거(타겟 포트로 테스트 패킷 자동 송신, 또는 `simulate`/비특권 환경일 때 `./mock_server`와 `./libcrypto_mock.so`의 실제 ELF/DWARF/디스어셈블리 테이블을 파싱한 결정론적 파이프라인 실행)를 구동하여 **최대 `500ms` 이내에 무블로킹 응답**을 반환합니다.
 2. **엔드포인트 명세 (`http://localhost:8090`)**:
    - `GET /` : 인터랙티브 웹 대시보드 (`trace_dashboard.html`) 렌더링
@@ -4790,7 +4852,7 @@ SSH 원격 접속 환경을 위해 숫자키(`[1]~[7]`, `q`) 기반 대화형 �
 ## 3.7 테스트 대상 멀티스레드 서버 및 Stripped 공유 라이브러리 (`mock_server.cpp`, `libcrypto_mock.cpp`) — 인라이닝 금지(`noinline`) 규칙
 
 1. **`libcrypto_mock.cpp` → `libcrypto_mock.so` (Stripped Shared Library)**:
-   - 외부 진입 함수(`verify_request_token`)와 내부 정적/비가시 연산 함수(`verify_hmac_signature_internal`)에 반드시 **`__attribute__((noinline))`** 을 지정하고, **`-g -O0 -fno-inline -fno-omit-frame-pointer -fPIC -shared`** 플래그로 컴파일한 뒤 **`strip -x` (또는 `strip --strip-unneeded`)**를 실행해 `.symtab` 로컬 심볼을 제거합니다 (`-O1` 이상 사용 시 내부 정적 함수가 호출자에 인라이닝되어 `uprobe` 부착 지점이 사라지는 현상을 원천 방지).
+   - 외부 진입 함수(`verify_request_token`)와 내부 정적/비가시 연산 함수(`verify_hmac_signature_internal`)에 반드시 **`__attribute__((noinline))`** 을 지정하고, **`-g -O0 -fno-inline -fno-omit-frame-pointer -fPIC -shared`** 플래그로 컴파일한 뒤 <strong>`strip -x` (또는 `strip --strip-unneeded`)</strong>를 실행해 `.symtab` 로컬 심볼을 제거합니다 (`-O1` 이상 사용 시 내부 정적 함수가 호출자에 인라이닝되어 `uprobe` 부착 지점이 사라지는 현상을 원천 방지).
 2. **`mock_server.cpp` → `mock_server` (Multi-Threaded C++ TCP Server)**:
    - 모든 추적 대상 함수(`parse_http_request`, `validate_auth_header`, `execute_storage_query`, `format_http_response`)에 **`__attribute__((noinline))`** 을 선언하고 **`-g -O0 -fno-inline -fno-omit-frame-pointer -pthread -ldl`** 로 빌드하여 DWARF `addr2line` 줄 번호 정확도와 `uprobe`/`uretprobe` 프롤로그/에필로그 보존을 100% 보장합니다.
    - `dlopen("./libcrypto_mock.so", RTLD_NOW)`로 공유 라이브러리를 동적 로드합니다.
@@ -4803,7 +4865,7 @@ SSH 원격 접속 환경을 위해 숫자키(`[1]~[7]`, `q`) 기반 대화형 �
 
 ## 4.1 12대 필수 자동 검증 항목 (`test_verification_suite.py`)
 
-프롬프트의 모든 요구사항과 네트워크 계층별 진단, 휴먼/AI/MCP/REST 인터페이스가 빠짐없이 실제 코드로 동작함을 보장하기 위해, `pytest` 기반의 `test_verification_suite.py`를 통해 다음 **12가지 하드 어서션(Hard Assertions)**을 강제 검증합니다.
+프롬프트의 모든 요구사항과 네트워크 계층별 진단, 휴먼/AI/MCP/REST 인터페이스가 빠짐없이 실제 코드로 동작함을 보장하기 위해, `pytest` 기반의 `test_verification_suite.py`를 통해 다음 <strong>12가지 하드 어서션(Hard Assertions)</strong>을 강제 검증합니다.
 
 - **TEST-01 — C ↔ Python 64B 이벤트 & 16B 설정 구조체 ABI 일치**: `clang++`로 실제 C `struct kray_event_t`(`64B`) 및 `struct kray_runtime_cfg_t`(`16B`)의 `sizeof`와 전 필드 `offsetof()`를 출력하는 바이너리를 컴파일·실행하여 Python `ctypes` 오프셋과 **100% 일치(`assert c_offsets == py_offsets`)** 검증.
 - **TEST-02 — eBPF C 커널 코드, Rocky 9.8 `aarch64` 레퍼런스 심볼 일치 & CO-RE 안전성**: `tracer_kernel.c` 내 ① `runtime_config_map` 기반 무재컴파일 동적 설정 로직, `#define __TARGET_ARCH_arm64` 및 [`vmlinux.h`](references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h) CO-RE 가드 존재, ② 인라인되어 존재하지 않는 `tcp_transmit_skb`나 x86 전용 `page_fault_user` 대신 실제 `/proc/kallsyms` 및 커널 소스에 존재하는 **`__tcp_transmit_skb`**, **`handle_mm_fault`**, **`skb_copy_datagram_iovec`**, **`ip_output`(`PT_REGS_PARM3=skb`)**, **`kretprobe__tcp_sendmsg`** 사용 확인, ③ XDP 훅 내 `bpf_get_current_pid_tgid()` 호출 부재 및 `data_end` 포인터 경계 검사 존재, ④ 6종 `BPF_LRU_HASH` 맵(`ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`), `BPF_PERCPU_ARRAY(zero_ctx_map)` 및 `BPF_RINGBUF_OUTPUT` 선언 무결성 검증.
@@ -4816,7 +4878,7 @@ SSH 원격 접속 환경을 위해 숫자키(`[1]~[7]`, `q`) 기반 대화형 �
 - **TEST-09 — 적응형 Zoom-In (`--focus-symbol`, `--uprobe-offset`) & 패치 전/후 비교 (`--compare`)**: ① `--focus-symbol` 지정 시 매칭된 함수만 추적되는지 검증. ② 패치 전(`ai_diagnosis_baseline.json`)과 최적화 플래그 적용 후(`ai_diagnosis_patched.json`)를 `--compare`로 비교했을 때 RTT 단축률(`> 50%` 개선)과 병목 해소 판정이 정확히 출력되는지 검증.
 - **TEST-10 — 휴먼 인터페이스 검증 (Interactive Web Dashboard & Terminal TUI)**: ① 생성된 `trace_dashboard.html`에 인라인 SVG 다이어그램, 노드 클릭 연동 C++ 소스/어셈블리/패킷 헤더 인스펙터, 7대 계층 필터, Before/After 비교 뷰가 모두 포함되어 있는지 검증. ② `--ui tui` 대화형 콘솔 메뉴 명령 실행이 정상 동작하는지 검증.
 - **TEST-11 — MCP 서버 (`--serve mcp`) 6대 Tools & REST API (`/api/v1/*`) 핫리로드 검증**: ① `--serve mcp`에 JSON-RPC 2.0 `tools/list` 및 6대 Tools(`ebpf_configure_target`, `ebpf_capture_trace`, `ebpf_inspect_network_layers`, `ebpf_inspect_code_or_asm`, `ebpf_compare_patches`, `ebpf_render_topology`) 요청을 보내 정상 응답 및 `0ms` 설정 핫리로드(`config_epoch` 증가) 검증. ② REST API 서버(`GET /api/v1/health`, `PUT /api/v1/config`, `POST /api/v1/traces`, `GET /api/v1/network-layers`, `GET /api/v1/inspect`, `POST /api/v1/compare`) 전 엔드포인트 정상 동작 검증.
-- **TEST-12 — 입출력(I/O) ~ 연산장치 진입 직전(Pre-Compute Gate) 7대 계층 & 다중 프로토콜/전 포트(`0..65535`) 전수 검증**: ① `ai_diagnosis.json` 내 `network_layer_diagnostics`에 `symmetric_io_verified == True`, `pre_compute_total_ms`, 7대 계층(`L2`, `L3`, `L4`, `SOCKET`, `SYSCALL`, `SCHED`, `L7`)의 입력/출력 판정(`PASS`), 패킷 바이트(`rx_pkt_bytes`, `tx_pkt_bytes`), 소켓 큐 체류 시간(`rx_sock_dwell_ms`), 커널↔유저 메모리 복사/블록 스토리지 I/O(`copy_to_user_bytes`, `storage_block_io_ms`), **연산장치 진입 직전 CPU 런큐 대기(`runq_latency_ms`)·락 대기(`lock_wait_ms`)·코어 마이그레이션(`prev_cpu_id -> target_cpu_id`)**, 그리고 **순수 On-CPU 연산 시간(`pure_on_cpu_compute_ms`) vs Off-CPU 대기 시간(`off_cpu_io_wait_ms`)**이 정확히 산출되는지 검증. ② `--discover-ports` 및 `--proto {all,tcp,udp,icmp,arp,ipv4,ipv6,unix,tls}` 실행 시 `0..65535` 포트 대역(Well-Known `1..1023`, Registered `1024..49151`, Ephemeral `32768..65535`)과 프로토콜별 커널 훅 매핑(`tcp_v4_rcv`/`tcp_v6_rcv`, `udp_rcv`/`udp_recvmsg`, `ipv6_rcv`/`ip6_output`, `icmp_rcv`, `arp_rcv`, `unix_stream_recvmsg`, `SSL_read`)이 정확히 탐색·분류되는지 검증.
+- **TEST-12 — 입출력(I/O) ~ 연산장치 진입 직전(Pre-Compute Gate) 7대 계층 & 다중 프로토콜/전 포트(`0..65535`) 전수 검증**: ① `ai_diagnosis.json` 내 `network_layer_diagnostics`에 `symmetric_io_verified == True`, `pre_compute_total_ms`, 7대 계층(`L2`, `L3`, `L4`, `SOCKET`, `SYSCALL`, `SCHED`, `L7`)의 입력/출력 판정(`PASS`), 패킷 바이트(`rx_pkt_bytes`, `tx_pkt_bytes`), 소켓 큐 체류 시간(`rx_sock_dwell_ms`), 커널↔유저 메모리 복사/블록 스토리지 I/O(`copy_to_user_bytes`, `storage_block_io_ms`), **연산장치 진입 직전 CPU 런큐 대기(`runq_latency_ms`)·락 대기(`lock_wait_ms`)·코어 마이그레이션(`prev_cpu_id -> target_cpu_id`)**, 그리고 <strong>순수 On-CPU 연산 시간(`pure_on_cpu_compute_ms`) vs Off-CPU 대기 시간(`off_cpu_io_wait_ms`)</strong>이 정확히 산출되는지 검증. ② `--discover-ports` 및 `--proto {all,tcp,udp,icmp,arp,ipv4,ipv6,unix,tls}` 실행 시 `0..65535` 포트 대역(Well-Known `1..1023`, Registered `1024..49151`, Ephemeral `32768..65535`)과 프로토콜별 커널 훅 매핑(`tcp_v4_rcv`/`tcp_v6_rcv`, `udp_rcv`/`udp_recvmsg`, `ipv6_rcv`/`ip6_output`, `icmp_rcv`, `arp_rcv`, `unix_stream_recvmsg`, `SSL_read`)이 정확히 탐색·분류되는지 검증.
 
 ---
 
@@ -4830,7 +4892,7 @@ SSH 원격 접속 환경을 위해 숫자키(`[1]~[7]`, `q`) 기반 대화형 �
 5. `tracer_agent.py --simulate-drops 128`로 **[2단계: 링버퍼 오버플로우 경고 그래프]** 생성 → `trace_overflow.svg` 생성
 6. `tracer_agent.py --focus-symbol "execute_storage_query" --uprobe-offset ...`로 **[3단계: 적응형 Zoom-In 추적]** 실행
 7. 최적화 모드(`--fast-mode`)로 **[4단계: 패치 후 추적 및 `--compare` 전후 벤치마크 비교 리포트 + 인터랙티브 웹 대시보드(`trace_dashboard.html`)]** 생성
-8. 마지막으로 `pytest test_verification_suite.py -v`를 실행해 **TEST-01 ~ TEST-12 전 항목 통과(PASS)**를 확인
+8. 마지막으로 `pytest test_verification_suite.py -v`를 실행해 <strong>TEST-01 ~ TEST-12 전 항목 통과(PASS)</strong>를 확인
 
 ---
 
@@ -4838,7 +4900,7 @@ SSH 원격 접속 환경을 위해 숫자키(`[1]~[7]`, `q`) 기반 대화형 �
 
 다른 AI 에이전트나 자동화 파이프라인에 단일 프롬프트로 주입할 때는 아래 코드 블록 전체를 그대로 복사하여 사용합니다.
 
-```markdown
+````markdown
 # PROJECT NAME: eBPF-WireToCode-Tracer
 # ROLE, RAISON D'ÊTRE, TARGET MACHINE & OBJECTIVE
 You are a Principal Systems Engineer and Linux Kernel Developer specializing in eBPF (Extended Berkeley Packet Filter), high-performance networking, and AI-driven runtime observability, strictly grounded in the three local references in this workspace:
@@ -5015,7 +5077,7 @@ Maps in `tracer_kernel.c`:
 - `BPF_LRU_HASH(egress_flow_map, struct flow_key_t, struct flow_state_t, 8192);`
 - `BPF_LRU_HASH(skb_egress_map, u64, struct flow_key_t, 8192);`
 - `BPF_LRU_HASH(inflight_bio_map, struct bio_key_t, struct bio_state_t, 4096);`
-- `BPF_RINGBUF_OUTPUT(events, 1 << 16);`
+- `BPF_RINGBUF_OUTPUT(events, 1 << 10);` /* 4 MiB default (1024 * 4096 B), dynamically resizable via `--ringbuf-mb` and clamped to <= 2 MiB under `s_cgroup_low_headroom` */
 - `BPF_ARRAY(drop_cnt_map, u64, 1);`
 
 ---
@@ -5065,7 +5127,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 - **TEST-10**: Interactive Web Dashboard (`trace_dashboard.html` with 7-layer filter pills, node inspector, 3 tabs) and Terminal TUI (`--ui tui`).
 - **TEST-11**: MCP Server (`--serve mcp` 6 tools) & REST API (`/api/v1/*`) `0ms` hot-reload (`config_epoch` increment).
 - **TEST-12**: Full 7-Layer Wire-to-PreCompute-to-ALU & Multi-Protocol/Full-Port (`0..65535`) verification (`L2`, `L3`, `L4`, `SOCKET`, `SYSCALL`, `SCHED`, `L7` in `network_layer_diagnostics`, `symmetric_io_verified == True`, `pre_compute_total_ms`, `runq_latency_ms`, `lock_wait_ms`, `prev_cpu_id -> target_cpu_id`, `pure_on_cpu_compute_ms` vs `off_cpu_io_wait_ms`, `--discover-ports` `0..65535` classification, and `--proto {all,tcp,udp,icmp,arp,ipv4,ipv6,unix,tls}` verification).
-```
+````
 
 
 ---
@@ -5093,7 +5155,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ## 1. 테스트 고도화를 통해 실제 적발·수정한 핵심 잠재 결함 5건 (Key Defects Caught by Advanced Testing)
 
-테스트 고도화 기법 12종과 전용 타겟 머신(`ebpf-wire-to-code-tracer-v2.0.0-rocky9.8-5.14.0-687.10.1`) 실커널 Verifier 로드를 적용하는 과정에서 정적 정규식 검사나 단순 단위 테스트로는 발견할 수 없었던 **실제 커널 Verifier 거부 결함 3건 및 고부하 동시성/메모리 결함 2건(총 5건)**을 포착하여 즉시 수정했습니다.
+테스트 고도화 기법 12종과 전용 타겟 머신(`ebpf-wire-to-code-tracer-v2.0.0-rocky9.8-5.14.0-687.10.1`) 실커널 Verifier 로드를 적용하는 과정에서 정적 정규식 검사나 단순 단위 테스트로는 발견할 수 없었던 <strong>실제 커널 Verifier 거부 결함 3건 및 고부하 동시성/메모리 결함 2건(총 5건)</strong>을 포착하여 즉시 수정했습니다.
 
 ### 적발 결함 A — `publish_handoff_slot()` 인라이닝으로 인한 BPF 512B 스택 프레임 초과 (`ADV-TEST-02` & `ADV-TEST-03` 적발)
 * **발견 경위**: [`tracer_kernel.c`](../tracer_kernel.c)를 Rocky Linux 9.8 [`vmlinux.h`](../references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h)와 함께 `clang -target aarch64-linux-gnu -O2 -Wframe-larger-than=512 -Werror=frame-larger-than=`으로 실제 크로스 컴파일하는 순간 컴파일러 에러가 발생했습니다.
@@ -5187,7 +5249,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 * **구현 파일**:
   * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_05_state_machine_chaos_and_property_based_fuzzing`)
 * **적용 기법**:
-  * 고정 시드(`random.Random(20261030)`) 기반 카오스 생성기로 **250개의 동시 요청(약 2,000개 이벤트)**을 생성한 뒤 전체 리스트를 무작위 셔플(`rng.shuffle`)하여 멀티코어 타임스탬프 역전, 20%의 비정상 종료(`LAYER_EGRESS_NIC` 누락), `call_depth` 0~31 변동을 주입합니다.
+  * 고정 시드(`random.Random(20261030)`) 기반 카오스 생성기로 <strong>250개의 동시 요청(약 2,000개 이벤트)</strong>을 생성한 뒤 전체 리스트를 무작위 셔플(`rng.shuffle`)하여 멀티코어 타임스탬프 역전, 20%의 비정상 종료(`LAYER_EGRESS_NIC` 누락), `call_depth` 0~31 변동을 주입합니다.
 * **핵심 검증 항목**:
   * 250개 요청 전수가 누락 없이 완료 처리되며, 서로 다른 `req_id` 간 이벤트 혼입(Cross-talk)이 0건이고, 모든 트레이스가 `(layer_type, timestamp, is_return)` 정규 순서로 정렬됨을 검증합니다.
 
@@ -5242,7 +5304,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 * **구현 파일**:
   * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_10_high_throughput_sla_and_lru_memory_cap_regression`)
 * **적용 기법**:
-  * **5,000개 완결 트레이스(30,000개 이벤트)**를 연속 주입하여 초당 이벤트 처리 속도와 메모리 상한을 측정합니다.
+  * <strong>5,000개 완결 트레이스(30,000개 이벤트)</strong>를 연속 주입하여 초당 이벤트 처리 속도와 메모리 상한을 측정합니다.
 * **핵심 검증 항목**:
   * 처리 속도 `> 20,000 events/sec` 달성 확인
   * 완료된 트레이스 맵 크기가 정확히 `4096`(`MAX_COMPLETED_TRACES`)개로 유지되며 가장 오래된 904개(`0..903`)가 축출되고 최신 4096개(`904..4999`)가 보존되는지 확인
@@ -5464,7 +5526,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 명세서의 큰 뼈대(512B BPF 스택, 루프백 패킷 방향성, 4-Tuple 엔디안, `call_depth` 인코딩 공간, C++ 심볼 폭발 등)에서 발견된 1차 10대 구조적 결함과 해결책입니다.
 
 ### [Phase 1 - Iteration 1] 512바이트 eBPF 스택 한계 초과 (`tid_ctx_t` 지역 변수 선언 시 Verifier 즉시 거부)
-- **발견된 명세 결함**: `tid_ctx_t`는 `u64 fn_entry_ts[16]`(`128B`), `u64 fn_entry_ip[16]`(`128B`), `u64 fn_off_cpu_snap[16]`(`128B`) 등을 포함해 단일 구조체 크기가 약 `432 Bytes`에 달합니다. 이를 `kprobe__tcp_recvmsg` 내부에서 `struct tid_ctx_t zero = {};`처럼 스택 지역 변수로 선언하면 eBPF의 엄격한 **512바이트 스택 한계(`MAX_BPF_STACK = 512`)**를 초과하여 Verifier가 로드를 거부합니다.
+- **발견된 명세 결함**: `tid_ctx_t`는 `u64 fn_entry_ts[16]`(`128B`), `u64 fn_entry_ip[16]`(`128B`), `u64 fn_off_cpu_snap[16]`(`128B`) 등을 포함해 단일 구조체 크기가 약 `432 Bytes`에 달합니다. 이를 `kprobe__tcp_recvmsg` 내부에서 `struct tid_ctx_t zero = {};`처럼 스택 지역 변수로 선언하면 eBPF의 엄격한 <strong>512바이트 스택 한계(`MAX_BPF_STACK = 512`)</strong>를 초과하여 Verifier가 로드를 거부합니다.
 - **교정된 명세 해법**: 스택에 구조체를 선언하는 대신 **`BPF_PERCPU_ARRAY(zero_ctx_map, struct tid_ctx_t, 1)`** Per-CPU 스크래치 맵을 선언하고, `u32 zero_idx = 0; struct tid_ctx_t *scratch = zero_ctx_map.lookup(&zero_idx);`로 커널 힙 메모리 상에서 초기화한 뒤 `active_ctx_map.update(&tid, scratch)`를 호출하여 BPF 스택 사용량을 `0 Bytes`로 제거했습니다.
 
 ### [Phase 1 - Iteration 2] 루프백(`lo`) 환경에서 서버/클라이언트 패킷 혼선 및 `ACK` 제어 패킷의 `req_id` 덮어쓰기
@@ -5477,7 +5539,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### [Phase 1 - Iteration 3] `sk->__sk_common` 4-Tuple 방향 역전 및 포트 엔디안 불일치로 인한 `ingress_flow_map` 조회 100% 실패
 - **커널 소스 근거**: [`include/net/sock.h:158-190`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/sock.h#L158-L190)
-- **발견된 명세 결함**: 와이어 수신 패킷(`iph`/`tcph`)은 `saddr = ClientIP`, `daddr = ServerIP`, `sport = ClientPort`, `dport = ServerPort`입니다. 반면 서버 소켓 `struct sock *sk`의 `sk->__sk_common`은 `skc_rcv_saddr = ServerIP (Local)`, `skc_daddr = ClientIP (Remote)`이며, **`skc_num`은 이미 호스트 바이트 오더(`__u16`)인 반면 `skc_dport`는 네트워크 바이트 오더(`__be16`)**입니다. 이를 정규화하지 않으면 `kprobe__tcp_recvmsg`에서 `ingress_flow_map.lookup(&key)`가 100% `NULL`을 반환합니다.
+- **발견된 명세 결함**: 와이어 수신 패킷(`iph`/`tcph`)은 `saddr = ClientIP`, `daddr = ServerIP`, `sport = ClientPort`, `dport = ServerPort`입니다. 반면 서버 소켓 `struct sock *sk`의 `sk->__sk_common`은 `skc_rcv_saddr = ServerIP (Local)`, `skc_daddr = ClientIP (Remote)`이며, <strong>`skc_num`은 이미 호스트 바이트 오더(`__u16`)인 반면 `skc_dport`는 네트워크 바이트 오더(`__be16`)</strong>입니다. 이를 정규화하지 않으면 `kprobe__tcp_recvmsg`에서 `ingress_flow_map.lookup(&key)`가 100% `NULL`을 반환합니다.
 - **교정된 명세 해법**:
   - 수신 브릿지(`kprobe__tcp_recvmsg`) 조회 키: `key = { .saddr = sk->__sk_common.skc_daddr, .daddr = sk->__sk_common.skc_rcv_saddr, .sport = bpf_ntohs(sk->__sk_common.skc_dport), .dport = sk->__sk_common.skc_num, .proto = IPPROTO_TCP, .family = sk->__sk_common.skc_family }` (`skc_num`에는 절대 `bpf_ntohs`를 호출하지 않음!).
   - 송신 브릿지(`kprobe__tcp_sendmsg` → `__tcp_transmit_skb`) 조회 키: `egress_key = { .saddr = sk->__sk_common.skc_rcv_saddr, .daddr = sk->__sk_common.skc_daddr, .sport = sk->__sk_common.skc_num, .dport = bpf_ntohs(sk->__sk_common.skc_dport), .proto = IPPROTO_TCP, .family = sk->__sk_common.skc_family }`.
@@ -5629,7 +5691,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
   1. 워커 스레드(`TID B`)가 아직 `futex_wait`에 잠들기 전(`TASK_RUNNING` 스핀 상태)에 I/O 스레드(`TID A`)가 `std::condition_variable::notify_one()`을 호출하면, `glibc`의 `pthread_cond_signal`은 유저 공간에서 잠든 대기자 수가 `0`(`__wrefs == 0`)임을 확인하고 **커널 `sys_enter_futex(FUTEX_WAKE)` 시스콜조차 호출하지 않고 유저 공간에서 바로 리턴**합니다! 이 경우 `sched_waking`도 발생하지 않고 `sys_enter_futex(FUTEX_WAKE)`도 발생하지 않습니다.
   2. 또한 `pthread_cond_broadcast`나 PI 뮤텍스는 `FUTEX_WAKE(1)` 외에도 `FUTEX_REQUEUE(3)`, `FUTEX_CMP_REQUEUE(4)`, `FUTEX_WAKE_OP(5)`, `FUTEX_UNLOCK_PI(7)`, `FUTEX_CMP_REQUEUE_PI(12)`를 사용합니다.
 - **수정된 명세 공식**:
-  - I/O 스레드(`TID A`)가 `kprobe__tcp_recvmsg`에서 `req_id`를 바인딩하는 즉시 `pending_handoff_map[tgid]`의 8-슬롯 FIFO에 `{req_id, wakeup_ts = now, waker_tid = tid, claimed = 0}` 슬롯을 **선행 게시(Pre-Publish)**합니다.
+  - I/O 스레드(`TID A`)가 `kprobe__tcp_recvmsg`에서 `req_id`를 바인딩하는 즉시 `pending_handoff_map[tgid]`의 8-슬롯 FIFO에 `{req_id, wakeup_ts = now, waker_tid = tid, claimed = 0}` 슬롯을 <strong>선행 게시(Pre-Publish)</strong>합니다.
   - 이후 `sys_enter_futex`의 모든 깨우기/재큐잉 연산(`1, 3, 4, 5, 7, 10, 12`)에서 해당 슬롯의 `wakeup_ts = now`를 갱신하며, 만약 Tier 1 `sched_waking`이 정상 발화하면 해당 슬롯을 `claimed = 1`로 마킹하고, 발화하지 않은 경우(`TASK_RUNNING` 워커 + `glibc` Fastpath) 워커 스레드가 첫 `uprobe` 진입 시 미청구(`claimed == 0`) 슬롯을 FIFO로 인계받아 100% 핸드오프를 보장합니다.
 
 ---
@@ -5735,10 +5797,10 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 - **결함 메커니즘**:
   - `mock_server.cpp`와 같은 블로킹 TCP 서버나 Keep-Alive 연결에서 I/O 스레드는 클라이언트가 HTTP 요청 패킷을 보내기 **전**에 미리 `recv()`(`tcp_recvmsg`)를 호출하고 커널 내부의 `sk_wait_data(sk, &timeo, NULL)`(`tcp.c:2638`)에서 블로킹 대기합니다.
   - 따라서 **`kprobe__tcp_recvmsg` 진입 시점에는 아직 클라이언트 패킷이 NIC(`XDP`)나 `tcp_v4_rcv`에 도착하기 전**이므로 `ingress_flow_map.lookup(&key)`가 `NULL`(또는 이전 완료된 요청)을 반환하여 SoftIRQ ↔ User Thread 바인딩이 100% 끊어집니다!
-  - 또한 `kprobe__tcp_recvmsg`의 3번째 인자 `PT_REGS_PARM3(ctx)`(`size_t len`)는 유저가 넘긴 **수신 버퍼 최대 용량(예: `4096`)**이지 실제 수신된 패킷 바이트 수(예: `184B`)가 아닙니다. 실제 수신 바이트 수는 `tcp_recvmsg`가 반환하는 **`int copied = PT_REGS_RC(ctx)`** 에만 존재합니다.
+  - 또한 `kprobe__tcp_recvmsg`의 3번째 인자 `PT_REGS_PARM3(ctx)`(`size_t len`)는 유저가 넘긴 <strong>수신 버퍼 최대 용량(예: `4096`)</strong>이지 실제 수신된 패킷 바이트 수(예: `184B`)가 아닙니다. 실제 수신 바이트 수는 `tcp_recvmsg`가 반환하는 **`int copied = PT_REGS_RC(ctx)`** 에만 존재합니다.
 - **수정된 명세 공식**:
   - `kprobe__tcp_recvmsg` 진입 시 `ctx->active_sk_ptr = (u64)PT_REGS_PARM1(ctx)`를 저장하고, 이미 `ingress_flow_map[key]`에 미소비(`state->consumed == 0`) 패킷이 도착해 있으면(Non-blocking / Epoll Ready) 즉시 바인딩합니다.
-  - 만약 진입 시점에 패킷이 도착하지 않아 `sk_wait_data()`에서 대기했다가 패킷 수신 후 복귀하는 경우에는 **`kretprobe__tcp_recvmsg`**(`int copied = (int)PT_REGS_RC(ctx); if (copied <= 0) return 0;`)에서 `ctx->active_sk_ptr`로 다시 `ingress_flow_map.lookup(&key)`를 조회하여 `state->consumed = 1` 마킹 및 `ctx->req_id = state->req_id` 바인딩을 수행하고, **실제 수신 바이트 수(`ev->ip = (u64)copied`)**와 `sk_rcvbuf` 체류 시간(`now - state->tcp_rcv_ts`)을 정확히 방출하도록 이중 바인딩 구조를 확립했습니다.
+  - 만약 진입 시점에 패킷이 도착하지 않아 `sk_wait_data()`에서 대기했다가 패킷 수신 후 복귀하는 경우에는 **`kretprobe__tcp_recvmsg`**(`int copied = (int)PT_REGS_RC(ctx); if (copied <= 0) return 0;`)에서 `ctx->active_sk_ptr`로 다시 `ingress_flow_map.lookup(&key)`를 조회하여 `state->consumed = 1` 마킹 및 `ctx->req_id = state->req_id` 바인딩을 수행하고, <strong>실제 수신 바이트 수(`ev->ip = (u64)copied`)</strong>와 `sk_rcvbuf` 체류 시간(`now - state->tcp_rcv_ts`)을 정확히 방출하도록 이중 바인딩 구조를 확립했습니다.
 
 ---
 
@@ -5775,9 +5837,9 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 ### 결함 #29 — 유저 함수 실행 중(`call_depth > 0`) Off-CPU Sleep 시 `wakeup_ts`로 인해 슬립 시간(`18ms`)이 증발하고 On-CPU 연산으로 오판되는 결함 + 타임스탬프 잔류 오염
 - **결함 메커니즘**:
   - 워커 스레드가 유저 함수 `execute_storage_query()`(`ctx->call_depth > 0`) 내부에서 `18.0ms` 동안 슬립(Off-CPU)한다고 가정합시다:
-    - $t = 10.00\text{ ms}$: `sched_switch` (`prev_pid == tid`) → `ctx->off_cpu_enter_ts = 10.00ms`
-    - $t = 28.00\text{ ms}$: 타이머/디스크 완료로 `sched_wakeup` 발생 → `ctx->wakeup_ts = 28.00ms`
-    - $t = 28.05\text{ ms}$: `sched_switch` (`next_pid == tid`)로 CPU 복귀
+    - $`t = 10.00\text{ ms}`$: `sched_switch` (`prev_pid == tid`) → `ctx->off_cpu_enter_ts = 10.00ms`
+    - $`t = 28.00\text{ ms}`$: 타이머/디스크 완료로 `sched_wakeup` 발생 → `ctx->wakeup_ts = 28.00ms`
+    - $`t = 28.05\text{ ms}`$: `sched_switch` (`next_pid == tid`)로 CPU 복귀
   - 이때 `sched_switch` (`next_pid == tid`)에서 `ev->duration_ns = ctx->wakeup_ts ? (now - ctx->wakeup_ts) : (now - ctx->off_cpu_enter_ts);`로 계산하면, `ctx->wakeup_ts`가 존재하므로 단지 런큐 대기 시간인 **`0.05ms`만 방출되고 실제 슬립 시간인 `18.00ms`는 증발**해 버립니다!
   - 그 결과 유저 영역(`tracer_agent.py`)이 함수 총 시간(`total_fn_duration_ns`)에서 차감할 Off-CPU 대기 시간이 `0.05ms`밖에 되지 않아, **실제로는 잠들어 있었던 `18.00ms`를 순수 On-CPU ALU 연산(`pure_on_cpu_compute_ms`)으로 오판**하게 됩니다. 또한 방출 후 `off_cpu_enter_ts`와 `wakeup_ts`를 `0`으로 리셋하지 않으면 이후 단순 선점(Preemption) 시 과거의 `wakeup_ts`가 재사용되어 음수/엉뚱한 지연 시간이 계산됩니다.
 - **수정된 명세 공식**:
@@ -6397,8 +6459,8 @@ Cross-checking `PROMPT_SPEC.md`, `tracer_kernel.c`, `kernel_sim_harness.c`, and 
 * **핵심 감사 영역**:
   - `sys_enter_read`, `sys_exit_read`, `sys_enter_write`, `sys_exit_write`, `sys_enter_futex`, `sys_exit_futex`, `sched_waking`, `sched_wakeup`, `sched_switch`, `sched_process_fork`의 실물 커널 트레이스포인트 포맷(`/sys/kernel/tracing/events/*/*/format`) 및 BTF 구조체([vmlinux.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h))와 [tracer_kernel.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c), [kray_bpf_core_compat.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray_bpf_core_compat.h), [mock_bpf_runtime.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_bpf_runtime.h), [PROMPT_SPEC.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md) 간의 바이트 단위 정합성 반증
   - 소켓 수신 시스템 콜(`read` vs `recv`/`recvfrom`/`readv`/`recvmsg`), `sk_wait_data()` 블로킹 시 커널 내부 실행 순서([net/ipv4/tcp.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2638-L2728)), 그리고 스레드 핸드오프 및 응답 송신 이후 `active_ctx_map`([tid_ctx_t](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L240-L284)) 생명주기 및 잔류(Stale) 컨텍스트 오염 반증
-  - 8-슬롯 `handoff_ring_t`([pending_handoff_map](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L341))에서 [publish_handoff_slot](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L512-L619)과 슬롯 소비 로직(`sched_waking`, `sys_exit_futex`, `trace_uprobe_entry`)의 이중 발행(Double-Publish), 이중 소비(Double-Claim), `> 8` 미소비 누적 시 `read_idx` 영구 정체(Head-of-Line Stall), 그리고 동일 `tgid` 내 다중 스레드 경합(Race Condition) 반증
-* **최종 판정**: **기존 24개 테스트 스위트(`TEST-01..12` + `ADV-TEST-01..12`)는 모두 통과(`24/24 PASS`)하지만, 이는 심각한 동어반복(Tautological) 모의 하네스에 의한 가짜 통과(False Positive)임이 실물 커널 BTF/트레이스포인트 ABI 및 커널 소스 대조를 통해 입증되었다.** 총 **9건의 치명적 명세·코드·테스트 결함(FALSIFIED-01 ~ FALSIFIED-09)**을 적발하고 재현 증명 및 근본 교정 패치를 수립하였다.
+  - 8-슬롯 `handoff_ring_t`([pending_handoff_map](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L341))에서 [publish_handoff_slot](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L871-L978)과 슬롯 소비 로직(`sched_waking`, `sys_exit_futex`, `trace_uprobe_entry`)의 이중 발행(Double-Publish), 이중 소비(Double-Claim), `> 8` 미소비 누적 시 `read_idx` 영구 정체(Head-of-Line Stall), 그리고 동일 `tgid` 내 다중 스레드 경합(Race Condition) 반증
+* **최종 판정**: **기존 24개 테스트 스위트(`TEST-01..12` + `ADV-TEST-01..12`)는 모두 통과(`24/24 PASS`)하지만, 이는 심각한 동어반복(Tautological) 모의 하네스에 의한 가짜 통과(False Positive)임이 실물 커널 BTF/트레이스포인트 ABI 및 커널 소스 대조를 통해 입증되었다.** 총 <strong>9건의 치명적 명세·코드·테스트 결함(FALSIFIED-01 ~ FALSIFIED-09)</strong>을 적발하고 재현 증명 및 근본 교정 패치를 수립하였다.
 
 ---
 
@@ -6410,7 +6472,7 @@ Cross-checking `PROMPT_SPEC.md`, `tracer_kernel.c`, `kernel_sim_harness.c`, and 
 
 #### 2.1.1 Rocky Linux 9.8의 `struct trace_entry` 크기 (12 Bytes)
 * Rocky Linux 9.8(`5.14.0-687.10.1.el9_8.0.1.aarch64`) 커널은 RHEL 9 RT/Preempt 패치로 인해 [struct trace_entry](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L45980-L45986)에 `unsigned char preempt_lazy_count`(offset 8, size 1) 필드가 추가되어 있다.
-* 이에 따라 `struct trace_entry`의 실제 크기는 표준 8바이트가 아닌 **12바이트(alignment 4)**이다:
+* 이에 따라 `struct trace_entry`의 실제 크기는 표준 8바이트가 아닌 <strong>12바이트(alignment 4)</strong>이다:
   - `unsigned short common_type`: offset `0`, size `2`
   - `unsigned char common_flags`: offset `2`, size `1`
   - `unsigned char common_preempt_count`: offset `3`, size `1`
@@ -6421,8 +6483,8 @@ Cross-checking `PROMPT_SPEC.md`, `tracer_kernel.c`, `kernel_sim_harness.c`, and 
 #### 2.1.2 `tp/syscalls/sys_enter_*` vs `tp/raw_syscalls/sys_enter`의 8바이트 오프셋 불일치 적발 (FALSIFIED-01)
 * **실물 커널의 `tp/syscalls/sys_enter_*` 레이아웃 ([struct syscall_trace_enter](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L108154-L108158))**:
   - [kernel/trace/trace_syscalls.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/kernel/trace/trace_syscalls.c#L557-L561)에서 생성되는 개별 시스템콜 트레이스포인트(`syscalls:sys_enter_futex`, `syscalls:sys_enter_read`, `syscalls:sys_enter_write`)는 `struct syscall_trace_enter`를 컨텍스트로 전달한다.
-  - `struct trace_entry ent` (offset `0..11`, size `12`) 바로 뒤에 **4바이트 정수인 `int nr` (`__syscall_nr`, alignment 4, size 4)**가 오므로 **패딩 없이 offset `12..15`에 배치**된다!
-  - 따라서 첫 번째 시스템콜 인자 배열 `unsigned long args[]`는 **offset `16`**에서 시작한다:
+  - `struct trace_entry ent` (offset `0..11`, size `12`) 바로 뒤에 <strong>4바이트 정수인 `int nr` (`__syscall_nr`, alignment 4, size 4)</strong>가 오므로 **패딩 없이 offset `12..15`에 배치**된다!
+  - 따라서 첫 번째 시스템콜 인자 배열 `unsigned long args[]`는 <strong>offset `16`</strong>에서 시작한다:
     * `/sys/kernel/tracing/events/syscalls/sys_enter_futex/format` 실측값:
       - `int __syscall_nr`: **offset `12`, size `4`**
       - `u32 * uaddr` (`args[0]`): **offset `16`, size `8`**
@@ -6441,12 +6503,12 @@ Cross-checking `PROMPT_SPEC.md`, `tracer_kernel.c`, `kernel_sim_harness.c`, and 
   - `int nr` (`__syscall_nr`): **offset `12..15`, size `4`**
   - `long int ret`: **offset `16..23`, size `8`** (총 구조체 크기 = **24 Bytes**)
 * **반면 `tp/raw_syscalls/sys_enter` 및 `sys_exit` 레이아웃 ([struct trace_event_raw_sys_enter](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L119889-L119894) / [struct trace_event_raw_sys_exit](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L119896-L119901))**:
-  - [include/trace/events/syscalls.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/syscalls.h#L19-L66)에 정의된 `raw_syscalls:sys_enter`는 `struct trace_entry ent`(12바이트) 뒤에 **8바이트 정렬을 요구하는 `long int id` (size 8)**를 선언한다!
+  - [include/trace/events/syscalls.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/syscalls.h#L19-L66)에 정의된 `raw_syscalls:sys_enter`는 `struct trace_entry ent`(12바이트) 뒤에 <strong>8바이트 정렬을 요구하는 `long int id` (size 8)</strong>를 선언한다!
   - 그 결과 `struct trace_event_raw_sys_enter`에서는 **offset `12..15`에 4바이트 컴파일러 패딩이 삽입**되어 모든 필드가 **8바이트 뒤로 밀린다**:
     * `long int id`: **offset `16`, size `8`**
     * `unsigned long args[0]`: **offset `24`, size `8`**
     * `unsigned long args[1]`: **offset `32`, size `8`**
-  - 또한 `struct trace_event_raw_sys_exit`에서는 `long int id`가 offset `16`, **`long int ret`가 offset `24..31`**에 위치하여, 24바이트 크기의 `syscalls:sys_exit_*` 컨텍스트 범위를 벗어난다!
+  - 또한 `struct trace_event_raw_sys_exit`에서는 `long int id`가 offset `16`, <strong>`long int ret`가 offset `24..31`</strong>에 위치하여, 24바이트 크기의 `syscalls:sys_exit_*` 컨텍스트 범위를 벗어난다!
 
 #### 2.1.3 [PROMPT_SPEC.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md), [kray_bpf_core_compat.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray_bpf_core_compat.h), [tracer_kernel.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c)의 치명적 오작동 증명
 * **적발된 결함 코드**:
@@ -6462,8 +6524,8 @@ Cross-checking `PROMPT_SPEC.md`, `tracer_kernel.c`, `kernel_sim_harness.c`, and 
     #endif
     ```
 * **물리적 오작동 결과**:
-  1. `KRAY_BPF_CORE` 모드에서 `ctx->args[1]`은 **offset 32**를 읽는다. 그러나 `tp/syscalls/sys_enter_futex`에서 offset 32는 2번째 인자 `op`(offset 24)가 아니라 **3번째 인자 `u32 val`(offset 32)**이다!
-  2. 워커 스레드가 뮤텍스/조건변수 대기 시 `futex(&uaddr, FUTEX_WAIT_PRIVATE /* 0x80 */, val=1, NULL)`을 호출하면, `op`(offset 24)는 `0x80`(`cmd == 0`, Wait)이지만 `ctx->args[1]`(offset 32)은 **`val == 1`**을 읽어 **`cmd == 1` (`FUTEX_WAKE`)로 오판**한다!
+  1. `KRAY_BPF_CORE` 모드에서 `ctx->args[1]`은 **offset 32**를 읽는다. 그러나 `tp/syscalls/sys_enter_futex`에서 offset 32는 2번째 인자 `op`(offset 24)가 아니라 <strong>3번째 인자 `u32 val`(offset 32)</strong>이다!
+  2. 워커 스레드가 뮤텍스/조건변수 대기 시 `futex(&uaddr, FUTEX_WAIT_PRIVATE /* 0x80 */, val=1, NULL)`을 호출하면, `op`(offset 24)는 `0x80`(`cmd == 0`, Wait)이지만 `ctx->args[1]`(offset 32)은 <strong>`val == 1`</strong>을 읽어 **`cmd == 1` (`FUTEX_WAKE`)로 오판**한다!
   3. 그 결과 대기하는 스레드의 `tctx->futex_enter_ts`는 기록되지 않아 **`lock_wait_ns`가 영구히 `0`이 되며**, 반대로 잠드는 스레드가 엉뚱하게 `publish_handoff_slot()`을 호출하여 링버퍼를 오염시킨다!
   4. 반대로 Waker 스레드가 `pthread_cond_broadcast()`를 호출할 때 `futex(&uaddr, FUTEX_WAKE_PRIVATE /* 0x81 */, val=INT_MAX /* 0x7fffffff */, NULL)`을 전달하면, offset 32(`val`)의 하위 7비트는 `0x7f`가 되어 `cmd == 0x7f`로 판정되므로 **Wake 이벤트 자체가 완전히 무시**된다!
   5. 또한 [mock_bpf_runtime.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_bpf_runtime.h#L222-L225)는 `typedef struct { long id; unsigned long op; unsigned long args[6]; } tp_args_syscalls_sys_enter_futex_t;`라는 기형적 구조체를 정의하여 BCC(`args->uaddr, args->op, args->val`)와도 다르고 CO-RE(`struct syscall_trace_enter`)와도 다른 가짜 구조체로 컴파일만 통과시키고 있었다.
@@ -6508,16 +6570,16 @@ Cross-checking `PROMPT_SPEC.md`, `tracer_kernel.c`, `kernel_sim_harness.c`, and 
 #### 3.1.1 결함 A (FALSIFIED-03): `mock_server.cpp`의 `::recv()`(`__NR_recvfrom`) 미포착 및 `kprobe__tcp_recvmsg`에 의한 `copy_enter_ts` 덮어쓰기
 * **실물 코드 대조**:
   1. [mock_server.cpp](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp#L171)는 클라이언트 소켓에서 요청을 읽을 때 `ssize_t n = ::recv(cli_fd, buf, sizeof(buf) - 1, 0);`를 호출한다.
-  2. `aarch64` Linux(`glibc`)에서 `::recv(fd, buf, len, flags)`는 `read`(`__NR_read = 63`)가 아니라 **`recvfrom` 시스템콜(`__NR_recvfrom = 207`)**로 진입한다(또한 벡터/메시지 I/O는 `readv` `__NR_readv = 65`, `recvmsg` `__NR_recvmsg = 212`를 사용한다).
+  2. `aarch64` Linux(`glibc`)에서 `::recv(fd, buf, len, flags)`는 `read`(`__NR_read = 63`)가 아니라 <strong>`recvfrom` 시스템콜(`__NR_recvfrom = 207`)</strong>로 진입한다(또한 벡터/메시지 I/O는 `readv` `__NR_readv = 65`, `recvmsg` `__NR_recvmsg = 212`를 사용한다).
   3. 따라서 [tracer_kernel.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c)의 `TRACEPOINT_PROBE(syscalls, sys_enter_read)`는 `mock_server`의 소켓 수신 시 **단 한 번도 호출되지 않는다**!
   4. 설령 애플리케이션이 `::read(cli_fd, ...)`를 호출하더라도, 커널 내부 실행 순서는 **`sys_enter_read` -> `ksys_read` -> `vfs_read` -> `sock_read_iter` -> `kprobe__tcp_recvmsg`** 순서이다:
      - 첫 요청에서 `sys_enter_read`가 실행될 때는 아직 `kprobe__tcp_recvmsg` 진입 전이므로 `active_ctx_map.lookup(&tid)`가 `NULL`이어서 아무것도 기록하지 못한다.
-     - 이전 요청의 잔류 `tctx`가 남아 있어 `sys_enter_read`가 `tctx->copy_enter_ts = bpf_ktime_get_ns()`를 기록하더라도, 직후 실행되는 [kprobe__tcp_recvmsg](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L32-L177)가 `active_ctx_map.update(&tid, zero_template);`를 호출하여 **`tctx->copy_enter_ts`를 즉시 `0`으로 초기화(Wipe-out)**해 버린다!
+     - 이전 요청의 잔류 `tctx`가 남아 있어 `sys_enter_read`가 `tctx->copy_enter_ts = bpf_ktime_get_ns()`를 기록하더라도, 직후 실행되는 [kprobe__tcp_recvmsg](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L32-L177)가 `active_ctx_map.update(&tid, zero_template);`를 호출하여 <strong>`tctx->copy_enter_ts`를 즉시 `0`으로 초기화(Wipe-out)</strong>해 버린다!
      - 반대로 요청 처리 도중(`tctx->req_id != 0`) 설정 파일이나 로컬 디스크 파일을 `read(file_fd, ...)`로 읽으면, `sys_enter_read`가 FD 구분 없이 `tctx->copy_enter_ts`에 파일 읽기 시작 시각을 기록하고 `sys_exit_read` 훅이 없어 이를 지우지 않으므로 이후 소켓/블록 I/O 측정값을 오염시킨다.
 
 #### 3.1.2 결함 B (FALSIFIED-04): `sk_wait_data()` 블로킹(`delayed_packet_arrival`) 시 `kretprobe__skb_copy_datagram_iter`가 100% 유실되는 커널 순서 역전 버그
 * **실물 커널 소스([net/ipv4/tcp.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2638-L2728)) 실행 순서**:
-  1. 서버 스레드가 패킷 도착 전에 `recv()`/`read()`를 호출하면 `kprobe__tcp_recvmsg`가 실행된다. 이때 아직 패킷이 도착하지 않았으므로 `ingress_flow_map.lookup(&key)`는 `NULL`이고, **`tctx->req_id`는 `0`**인 채 `tctx->active_sk_ptr = (u64)sk;`만 저장된다([tracer_kernel.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c)).
+  1. 서버 스레드가 패킷 도착 전에 `recv()`/`read()`를 호출하면 `kprobe__tcp_recvmsg`가 실행된다. 이때 아직 패킷이 도착하지 않았으므로 `ingress_flow_map.lookup(&key)`는 `NULL`이고, <strong>`tctx->req_id`는 `0`</strong>인 채 `tctx->active_sk_ptr = (u64)sk;`만 저장된다([tracer_kernel.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c)).
   2. 스레드는 [net/ipv4/tcp.c:2638](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2638)의 `sk_wait_data(sk, &timeo, last)`에서 대기하다가 패킷 도착(`xdp` -> `ip_rcv` -> `tcp_v4_rcv`)으로 깨어난다.
   3. 깨어난 스레드는 **`tcp_recvmsg` 함수가 반환하기 전**인 [net/ipv4/tcp.c:2679](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2679)에서 `skb_copy_datagram_msg(skb, offset, msg, used)` -> `skb_copy_datagram_iter()`를 먼저 실행한다!
   4. 즉, 실제 커널에서는 **`tracepoint:skb:skb_copy_datagram_iovec` 및 `kretprobe__skb_copy_datagram_iter`가 `kretprobe__tcp_recvmsg`보다 먼저 실행**된다!
@@ -6527,7 +6589,7 @@ Cross-checking `PROMPT_SPEC.md`, `tracer_kernel.c`, `kernel_sim_harness.c`, and 
      if (!tctx || tctx->req_id == 0 || tctx->copy_enter_ts == 0)
          return 0;
      ```
-     이 시점에 `tctx->req_id`는 아직 `kretprobe__tcp_recvmsg`가 호출되지 않았으므로 **`0`**이다! 따라서 `sk_wait_data()`에서 대기했던 모든 소켓 수신에서는 **`kretprobe__skb_copy_datagram_iter`(`OSI_L5_SYSCALL_MEM`) 이벤트가 100% 드롭**된다!
+     이 시점에 `tctx->req_id`는 아직 `kretprobe__tcp_recvmsg`가 호출되지 않았으므로 <strong>`0`</strong>이다! 따라서 `sk_wait_data()`에서 대기했던 모든 소켓 수신에서는 **`kretprobe__skb_copy_datagram_iter`(`OSI_L5_SYSCALL_MEM`) 이벤트가 100% 드롭**된다!
   6. **기존 테스트(`ADV-TEST-01`)가 이를 놓친 이유**: [test_verification_suite.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L1310-L1323)는 `sim_tcp_recvmsg_call()`(`kprobe` + `kretprobe` 완료)을 먼저 끝내놓고 그 뒤에 `sim_skb_copy_and_faults()`를 호출하는 비현실적 순서로 테스트를 작성하여 커널 실행 순서 역전을 은폐했다.
 
 ---
@@ -6565,9 +6627,9 @@ Cross-checking `PROMPT_SPEC.md`, `tracer_kernel.c`, `kernel_sim_harness.c`, and 
 
 ### 4.2 결함 F (FALSIFIED-08): `> 8` 미소비 슬롯 누적 시 `read_idx` 오버플로우 역전 및 `sched_waking` 불일치로 인한 이중 소비(Double-Claim) / 영구 정체(Stall)
 * **시나리오 1 — `> 8` 미소비 슬롯 누적 시 `read_idx` 미전진 및 영구 스톨**:
-  - [publish_handoff_slot](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L512-L619)은 `u32 slot_idx = ring->write_idx & 7;`에 덮어쓰고 `ring->write_idx++`만 수행할 뿐, 미소비 슬롯 개수(`ring->write_idx - ring->read_idx`)가 8개를 초과할 때 `ring->read_idx`를 전진시키지 않는다.
+  - [publish_handoff_slot](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L871-L978)은 `u32 slot_idx = ring->write_idx & 7;`에 덮어쓰고 `ring->write_idx++`만 수행할 뿐, 미소비 슬롯 개수(`ring->write_idx - ring->read_idx`)가 8개를 초과할 때 `ring->read_idx`를 전진시키지 않는다.
   - 만약 9개의 슬롯(`R1..R9`)이 연속 발행되면 `slots[0]`은 가장 최신 요청인 `R9`로 덮어써지는데 `read_idx`는 여전히 `0`(`slots[0]`)을 가리켜 FIFO 순서가 깨진다.
-  - 더 심각한 경우: `slots[0]`이 이전 라운드에서 소비(`claimed = 1`, `read_idx = 1`)된 상태에서, 워커 핸드오프가 없는 단일 스레드 요청이나 미소비 발행이 누적되어 `write_idx`가 한 바퀴 돌아 다시 `claimed == 1`인 슬롯 앞에 도달하거나, 아래 시나리오 2처럼 비순차 소비로 인해 `ring->slots[ring->read_idx & 7].claimed == 1`이 되면, [sys_exit_futex](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L65-L119)와 [trace_uprobe_entry](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L19-L149)는 `ring->slots[r_idx].claimed == 0` 조건이 거짓이므로 **`ring->read_idx`를 영원히 증가시키지 못하고 링버퍼 전체가 영구 스톨(Head-of-Line Permanent Stall)**된다!
+  - 더 심각한 경우: `slots[0]`이 이전 라운드에서 소비(`claimed = 1`, `read_idx = 1`)된 상태에서, 워커 핸드오프가 없는 단일 스레드 요청이나 미소비 발행이 누적되어 `write_idx`가 한 바퀴 돌아 다시 `claimed == 1`인 슬롯 앞에 도달하거나, 아래 시나리오 2처럼 비순차 소비로 인해 `ring->slots[ring->read_idx & 7].claimed == 1`이 되면, [sys_exit_futex](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L65-L119)와 [trace_uprobe_entry](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L19-L149)는 `ring->slots[r_idx].claimed == 0` 조건이 거짓이므로 <strong>`ring->read_idx`를 영원히 증가시키지 못하고 링버퍼 전체가 영구 스톨(Head-of-Line Permanent Stall)</strong>된다!
 * **시나리오 2 — 미소비 슬롯 뒤에서 발생한 `sched_waking`과 `sys_exit_futex`의 이중 소비(Double-Claim)**:
   - 요청 `R1`이 인증 실패(`validate_auth_header == false`) 또는 단일 스레드 처리로 인해 `slots[0]`에 발행된 채 소비되지 않았다고 하자(`read_idx = 0, write_idx = 1`).
   - 이어서 요청 `R2`가 도착하여 `slots[1]`에 발행(`write_idx = 2`)되고, 디스패처가 `sched_waking`으로 워커 `W1`을 깨운다.
@@ -6580,7 +6642,7 @@ Cross-checking `PROMPT_SPEC.md`, `tracer_kernel.c`, `kernel_sim_harness.c`, and 
     }
     ```
   - 그런데 `ring->slots[0].req_id`는 `R1`(`!= R2`)이므로, **`sched_waking`은 `slots[1]`(`R2`)을 `claimed = 1`로 마킹하지 못한다!**
-  - 그 직후 다른 워커 `W2`가 `sys_exit_futex`로 깨어나면 죽은 요청 `R1`(`slots[0]`)을 가져가고, 또 다른 워커 `W3`가 `sys_exit_futex`(또는 `trace_uprobe_entry`)로 진입하면 이미 워커 `W1`이 처리 중인 **`slots[1]`(`R2`)을 중복으로 소비(Double Consumption)**하여 두 워커 스레드가 동시에 동일한 `R2` 컨텍스트로 실행된다!
+  - 그 직후 다른 워커 `W2`가 `sys_exit_futex`로 깨어나면 죽은 요청 `R1`(`slots[0]`)을 가져가고, 또 다른 워커 `W3`가 `sys_exit_futex`(또는 `trace_uprobe_entry`)로 진입하면 이미 워커 `W1`이 처리 중인 <strong>`slots[1]`(`R2`)을 중복으로 소비(Double Consumption)</strong>하여 두 워커 스레드가 동시에 동일한 `R2` 컨텍스트로 실행된다!
 
 ### 4.3 결함 G (FALSIFIED-09): 동일 `tgid` 내 다중 스레드 경합(Multi-Thread Contention) 및 비원자적 인덱스 연산
 * `pending_handoff_map`은 `tgid`를 키로 하는 `BPF_LRU_HASH`이므로 동일 프로세스 내 여러 I/O 스레드와 워커 스레드가 여러 CPU 코어에서 동시에 동일한 `struct handoff_ring_t *ring`을 읽고 수정한다.
@@ -6677,7 +6739,7 @@ typedef struct { int nr; long ret; } tp_args_syscalls_sys_exit_write_t;
 
 ### 6.3 패치 3: [tracer_kernel.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) — 8-슬롯 `handoff_ring_t` 관리, `sk_wait_data()` 지연 바인딩, `futex` 및 `active_ctx_map` 생명주기 완결 패치
 
-#### 6.3.1 [publish_handoff_slot](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L512-L619) 중복 발행 방지(Upsert) + `> 8` 미소비 오버플로우 시 `read_idx` 자동 전진 + 원자적 슬롯 소비 헬퍼 도입
+#### 6.3.1 [publish_handoff_slot](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L871-L978) 중복 발행 방지(Upsert) + `> 8` 미소비 오버플로우 시 `read_idx` 자동 전진 + 원자적 슬롯 소비 헬퍼 도입
 * 동일 `req_id`가 이미 미소비(`claimed == 0`) 상태로 링버퍼에 존재하면 새 슬롯을 중복 할당하지 않고 기존 슬롯의 `wakeup_ts`, `waker_tid`, `prev_cpu_id`만 제자리 갱신(In-Place Update)한다.
 * 새 슬롯 할당 시 미소비 구간(`ring->write_idx - ring->read_idx >= 8`)이 발생하면 `ring->read_idx = ring->write_idx - 7;`로 가장 오래된 덮어써질 슬롯을 건너뛰어 `read_idx` 스톨 및 역전을 원천 차단한다.
 * `sched_waking`, `sys_exit_futex`, `trace_uprobe_entry`가 공통으로 사용하는 유계 8-슬롯 스캔 소비 함수를 두어 비순차 `sched_waking`이나 미소비 슬롯이 앞에 있을 때도 정확히 매칭·소비하고 `read_idx`를 전진시킨다.
@@ -6889,16 +6951,16 @@ static __always_inline void try_bind_delayed_tcp_recv_ctx(
 * **Core Falsification Summary**:
   - **Prompt Falsification (2 Hallucinated Assumptions Caught)**:
     1. The subagent prompt itself claimed `KRAY_EVENT_STRUCT = struct.Struct("<QQQQIIIIBBHI")` unpacks the 64-byte `struct kray_event_t`. Cross-falsification proved `<QQQQIIIIBBHI` is only **56 bytes** (`32 + 16 + 2 + 2 + 4 = 56B`), omits the 5th `u32` field (`dst_ip` at offset 48), and misorders offsets `48..63` (`BBHI` instead of `IHHBBBBI`). The true bit-exact 64-byte format is `struct.Struct("<QQQQIIIIIHHBBBBI")`.
-    2. The subagent prompt referenced `PACK_L2_AUX`, `PACK_L3_AUX`, `PACK_APP_AUX`, `decode_aux_metric`, `LAYER_KERNEL_DROP`, `LAYER_WAIT_SCHED`, `LAYER_WAIT_LOCK`, and `(2u << 28) | (reason & 0xFFFF)`. Cross-falsification proved none of these identifiers exist in `PROMPT_SPEC.md`, `tracer_kernel.c`, or `tracer_agent.py`; instead, the codebase multiplexes auxiliary metrics into `ev.ip`, `ev.duration_ns`, `ev.layer_type`, `ev.call_depth`, and `ev.flags`, and decodes them in [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L194-L279) — where we uncovered real bit-collision and misdecoding bugs!
+    2. The subagent prompt referenced `PACK_L2_AUX`, `PACK_L3_AUX`, `PACK_APP_AUX`, `decode_aux_metric`, `LAYER_KERNEL_DROP`, `LAYER_WAIT_SCHED`, `LAYER_WAIT_LOCK`, and `(2u << 28) | (reason & 0xFFFF)`. Cross-falsification proved none of these identifiers exist in `PROMPT_SPEC.md`, `tracer_kernel.c`, or `tracer_agent.py`; instead, the codebase multiplexes auxiliary metrics into `ev.ip`, `ev.duration_ns`, `ev.layer_type`, `ev.call_depth`, and `ev.flags`, and decodes them in [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/abi/metadata_decoder.py#L136-L176) — where we uncovered real bit-collision and misdecoding bugs!
   - **Code & Spec Defects Discovered (8 Critical / High Findings)**:
-    1. **Defect 05-01 (`RequestCorrelator.ingest` Raw 64B `bytes` / `dict` Rejection & Missing `KRAY_EVENT_STRUCT`)**: [`RequestCorrelator.ingest`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L438-L466) only accepts `KrayEvent` instances and raises `AttributeError` when passed raw 64-byte `bytes`/`memoryview` buffers from `BPF_MAP_TYPE_RINGBUF` or `dict` objects. Also, `PROMPT_SPEC.md` Section 3.1.2 specifies `KrayRuntimeConfig`, whereas `tracer_agent.py` defines [`KrayRuntimeCfg`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L89-L97) without an alias.
-    2. **Defect 05-02 (`decode_event_metadata` Bit-Collision & Misdecoding of `kfree_skb` Drop Reasons and `tcp_retransmit_skb` Counts)**: In [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c), both `TRACEPOINT_PROBE(skb, kfree_skb)` (`flags = FLAG_SKB_DROP`) and `TRACEPOINT_PROBE(tcp, tcp_retransmit_skb)` (`flags |= FLAG_TCP_RETRANSMIT`) emit `layer_type = LAYER_KERNEL_NET (2)` and `call_depth = OSI_L4_TCP (4)` with `ev->ip = (u64)args->reason` or `ev->ip = (u64)state->retransmits`. However, [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L228-L240) ignores `ev.flags` and unconditionally unpacks `ev.ip` as `ttl = (raw_ip >> 24) & 0xFF`, `ihl_bytes = (raw_ip >> 16) & 0xFF`, `pkt_len = raw_ip & 0xFFFF`. Thus, `kfree_skb` drop reason codes (including Rocky 9.8 subsystem drop reasons with `SKB_DROP_REASON_SUBSYS_MASK = 0xffff0000`) and TCP retransmit counts are corrupted into fake `pkt_len` and `ihl_bytes` fields, completely losing `drop_reason` and `retransmits`!
-    3. **Defect 05-03 (`decode_event_metadata` Confuses `trace_uprobe_entry` Off-CPU Snapshot with Function `duration_ns`)**: In [`trace_uprobe_entry`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L19-L149) (`is_return == 0`), `ev->duration_ns` carries `tctx->fn_off_cpu_snap[depth]` (cumulative thread off-CPU ns at function entry), whereas in [`trace_uprobe_return`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L270-L274) (`is_return == 1`), `ev->duration_ns` carries total wall-clock duration `now - tctx->fn_entry_ts[depth]`. Yet [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L205-L213) labels both as `"duration_ns"`, misreporting cumulative thread off-CPU time as function execution duration on entry events.
+    1. **Defect 05-01 (`RequestCorrelator.ingest` Raw 64B `bytes` / `dict` Rejection & Missing `KRAY_EVENT_STRUCT`)**: [`RequestCorrelator.ingest`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L111-L149) only accepts `KrayEvent` instances and raises `AttributeError` when passed raw 64-byte `bytes`/`memoryview` buffers from `BPF_MAP_TYPE_RINGBUF` or `dict` objects. Also, `PROMPT_SPEC.md` Section 3.1.2 specifies `KrayRuntimeConfig`, whereas `tracer_agent.py` defines [`KrayRuntimeCfg`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L89-L97) without an alias.
+    2. **Defect 05-02 (`decode_event_metadata` Bit-Collision & Misdecoding of `kfree_skb` Drop Reasons and `tcp_retransmit_skb` Counts)**: In [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c), both `TRACEPOINT_PROBE(skb, kfree_skb)` (`flags = FLAG_SKB_DROP`) and `TRACEPOINT_PROBE(tcp, tcp_retransmit_skb)` (`flags |= FLAG_TCP_RETRANSMIT`) emit `layer_type = LAYER_KERNEL_NET (2)` and `call_depth = OSI_L4_TCP (4)` with `ev->ip = (u64)args->reason` or `ev->ip = (u64)state->retransmits`. However, [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/abi/metadata_decoder.py#L136-L176) ignores `ev.flags` and unconditionally unpacks `ev.ip` as `ttl = (raw_ip >> 24) & 0xFF`, `ihl_bytes = (raw_ip >> 16) & 0xFF`, `pkt_len = raw_ip & 0xFFFF`. Thus, `kfree_skb` drop reason codes (including Rocky 9.8 subsystem drop reasons with `SKB_DROP_REASON_SUBSYS_MASK = 0xffff0000`) and TCP retransmit counts are corrupted into fake `pkt_len` and `ihl_bytes` fields, completely losing `drop_reason` and `retransmits`!
+    3. **Defect 05-03 (`decode_event_metadata` Confuses `trace_uprobe_entry` Off-CPU Snapshot with Function `duration_ns`)**: In [`trace_uprobe_entry`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L19-L149) (`is_return == 0`), `ev->duration_ns` carries `tctx->fn_off_cpu_snap[depth]` (cumulative thread off-CPU ns at function entry), whereas in [`trace_uprobe_return`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L270-L274) (`is_return == 1`), `ev->duration_ns` carries total wall-clock duration `now - tctx->fn_entry_ts[depth]`. Yet [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/abi/metadata_decoder.py#L136-L176) labels both as `"duration_ns"`, misreporting cumulative thread off-CPU time as function execution duration on entry events.
     4. **Defect 05-04 (`tracer_kernel.c` L3/L4 Hooks Omit `(ttl << 24) | (ihl_bytes << 16)` Bit-Packing in `ev->ip`)**: While `kprobe__ip_rcv` and `kprobe__tcp_v4_rcv` pack `((u64)iph.ttl << 24) | ((u64)ihl_bytes << 16) | pkt_len`, 6 other L3/L4 hooks ([`kprobe____tcp_transmit_skb`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L645-L714), [`kprobe__ip_output`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l3_ip.bpf.c#L239-L330), [`kprobe__ip6_output`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l3_ip.bpf.c#L332-L429), [`kprobe__tcp_v6_rcv`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L138-L267), [`kprobe__udp_rcv`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L806-L813), and [`kprobe__icmp_rcv`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l3_ip.bpf.c#L431-L472)) only pass `pkt_len` in `ev->ip`, causing `decode_event_metadata` to decode `ttl = 0` and `ihl_bytes = 0`.
     5. **Defect 05-05 (`tracer_kernel.c` `kfree_skb` Stage 1 Dangling `skb_egress_map` Leak & Stage 3 Missing Egress Drop Fallback)**: In [`TRACEPOINT_PROBE(skb, kfree_skb)`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L462-L643), Stage 1 emits `FLAG_SKB_DROP` on an egress drop and returns `0` without deleting `skb_egress_map` or `egress_flow_map`, leaving freed `struct sk_buff *` pointers in `skb_egress_map` vulnerable to slab allocator reuse. In Stage 3 (lines `777–807`), header-parsed drops only query `ingress_flow_map` and never fall back to `egress_flow_map`.
-    6. **Defect 05-06 (`RequestCorrelator` Multi-Core Out-of-Order Event Overwrite Destroys Completed Traces)**: In [`RequestCorrelator.ingest`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L438-L466), receiving `LAYER_EGRESS_NIC` (`call_depth == OSI_L2_DATALINK`) immediately pops `self._buffers[req_id]` into `self._completed[req_id]`. If any delayed event for the same `req_id` arrives from another CPU core microseconds later, `ingest` creates a new 1-event buffer in `self._buffers[req_id]`, and `flush_expired()` subsequently **overwrites `self._completed[req_id]` with that single late event**, destroying the entire prior trace!
+    6. **Defect 05-06 (`RequestCorrelator` Multi-Core Out-of-Order Event Overwrite Destroys Completed Traces)**: In [`RequestCorrelator.ingest`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L111-L149), receiving `LAYER_EGRESS_NIC` (`call_depth == OSI_L2_DATALINK`) immediately pops `self._buffers[req_id]` into `self._completed[req_id]`. If any delayed event for the same `req_id` arrives from another CPU core microseconds later, `ingest` creates a new 1-event buffer in `self._buffers[req_id]`, and `flush_expired()` subsequently **overwrites `self._completed[req_id]` with that single late event**, destroying the entire prior trace!
     7. **Defect 05-07 (`RequestCorrelator` Lacks Terminal State Classification, `total_latency_ns`, `max_blocking_hop`, and Live L7 `[t_entry, t_return]` `pure_on_cpu_ns` vs `off_cpu_wait_ns` Calculation)**: `RequestCorrelator` does not classify trace states (`DROPPED` vs `COMPLETED` vs `PARTIAL_TIMEOUT`), nor does it compute `total_latency_ns`, `max_blocking_hop`, or L7 user function `pure_on_cpu_ns` vs `off_cpu_wait_ns` by subtracting nested `OSI_L5_SYSCALL_MEM` and `OSI_L6_PRE_COMPUTE` waits inside `[t_entry, t_return]` as required by `PROMPT_SPEC.md` Section 3.1.3.
-    8. **Defect 05-08 (`test_verification_suite.py` `ADV-TEST-12` Fixed `time.sleep(0.25)` Race & Dead-Comment macOS SSH Verifier Skip)**: In [`test_adv_12_target_kernel_live_verifier_and_loopback_readiness`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L2269-L2365), a fixed `time.sleep(0.25)` races against `mock_server` startup on macOS (`[Errno 61] Connection refused`), and lines `2076–2077` claim in a comment to run `bpftool prog loadall` via SSH to `ebpf-tracer-v2.0.0` from macOS, but `if sys.platform.startswith("linux"):` completely skips the live kernel verifier check when executed on macOS.
+    8. **Defect 05-08 (`test_verification_suite.py` `ADV-TEST-12` Fixed `time.sleep(0.25)` Race & Dead-Comment macOS SSH Verifier Skip)**: In [`test_adv_12_target_kernel_live_verifier_and_loopback_readiness`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L2418-L2530), a fixed `time.sleep(0.25)` races against `mock_server` startup on macOS (`[Errno 61] Connection refused`), and lines `2076–2077` claim in a comment to run `bpftool prog loadall` via SSH to `ebpf-tracer-v2.0.0` from macOS, but `if sys.platform.startswith("linux"):` completely skips the live kernel verifier check when executed on macOS.
 
 ---
 
@@ -6947,9 +7009,9 @@ static __always_inline void try_bind_delayed_tcp_recv_ctx(
   - In the actual architecture (`PROMPT_SPEC.md` Section 2.1.2 & Section 3.1.3), `struct kray_event_t` does not have a 32-bit `aux_metric` field with a 4-bit tag `(tag << 28)`. Instead:
     - `ev.layer_type` (`u8`, `1..6`) encodes the 6 macro pipeline stages (`LAYER_INGRESS_NIC = 1`, `LAYER_KERNEL_NET = 2`, `LAYER_USER_ENTRY = 3`, `LAYER_USER_FUNC = 4`, `LAYER_USER_EXIT = 5`, `LAYER_EGRESS_NIC = 6`).
     - `ev.call_depth` (`u8`) is overloaded: when `layer_type == LAYER_USER_FUNC (4)`, `call_depth` holds the user function recursion depth (`0..15`); when `layer_type != LAYER_USER_FUNC`, `call_depth` holds the OSI sub-layer ID (`OSI_L2_DATALINK = 2`, `OSI_L3_IP = 3`, `OSI_L4_TCP = 4`, `OSI_L4_SOCKET = 5`, `OSI_L5_SYSCALL_MEM = 6`, `OSI_L7_APP = 7`, `OSI_L6_PRE_COMPUTE = 8`).
-    - `ev.ip` (`u64`) and `ev.duration_ns` (`u64`) are bit-packed per OSI layer and decoded by [`decode_event_metadata(ev)`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L194-L279).
+    - `ev.ip` (`u64`) and `ev.duration_ns` (`u64`) are bit-packed per OSI layer and decoded by [`decode_event_metadata(ev)`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/abi/metadata_decoder.py#L136-L176).
   - **Why the Prompt's Suspicion Was Still Structurally Valid**:
-    - Even though the prompt used outdated symbol names (`decode_aux_metric`), its underlying adversarial hypothesis — that **kernel drop events (`kfree_skb`) and wait/retransmit events collide in the bit-packing decoder** — turned out to be **100% true in [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L228-L240)**!
+    - Even though the prompt used outdated symbol names (`decode_aux_metric`), its underlying adversarial hypothesis — that **kernel drop events (`kfree_skb`) and wait/retransmit events collide in the bit-packing decoder** — turned out to be **100% true in [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/abi/metadata_decoder.py#L136-L176)**!
 
 ---
 
@@ -6958,7 +7020,7 @@ static __always_inline void try_bind_delayed_tcp_recv_ctx(
 ### 3.1 Defect 05-01: `RequestCorrelator.ingest` Fails on Raw 64B `bytes` / `memoryview` / `dict` and Missing `KRAY_EVENT_STRUCT`
 
 * **Location**:
-  - [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L78-L113) and [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L323-L341)
+  - [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L78-L113) and [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
   - [PROMPT_SPEC.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md#L669-L678)
 * **Root Cause**:
   - `RequestCorrelator.ingest(self, ev: KrayEvent)` directly accesses `ev.req_id`, `ev.drop_count`, `ev.timestamp`, `ev.layer_type`, and `ev.call_depth` as attributes.
@@ -6969,7 +7031,7 @@ static __always_inline void try_bind_delayed_tcp_recv_ctx(
 
 * **Location**:
   - [tracer_kernel.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) (`TRACEPOINT_PROBE(tcp, tcp_retransmit_skb)` and `TRACEPOINT_PROBE(skb, kfree_skb)`)
-  - [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L228-L240) (`decode_event_metadata`)
+  - [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`decode_event_metadata`)
   - Ground-Truth Reference: [dropreason-core.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/dropreason-core.h#L129-L575)
 * **Root Cause**:
   - In `tracer_kernel.c`, `TRACEPOINT_PROBE(skb, kfree_skb)` emits:
@@ -7030,7 +7092,7 @@ static __always_inline void try_bind_delayed_tcp_recv_ctx(
 ### 3.6 Defect 05-06: `RequestCorrelator` Late Multi-Core Event Overwrite Destroys Completed Traces
 
 * **Location**:
-  - [`RequestCorrelator.ingest` and `RequestCorrelator._finalize_request`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L323-L370)
+  - [`RequestCorrelator.ingest` and `RequestCorrelator._finalize_request`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L111-L184)
 * **Root Cause & Exact Failure Sequence**:
   1. A request `req_id = 0xCAFEBABE` executes across 8 hooks from `LAYER_INGRESS_NIC (1)` to `LAYER_EGRESS_NIC (6, call_depth=OSI_L2_DATALINK)`.
   2. When `ingest()` receives `LAYER_EGRESS_NIC (call_depth == OSI_L2_DATALINK)` at line 340, it immediately calls `self._finalize_request(req_id)`.
@@ -7048,7 +7110,7 @@ static __always_inline void try_bind_delayed_tcp_recv_ctx(
 ### 3.7 Defect 05-07: `RequestCorrelator` Missing Terminal State (`DROPPED` vs `COMPLETED` vs `PARTIAL_TIMEOUT`), `total_latency_ns`, `max_blocking_hop`, and Live L7 `pure_on_cpu_ns` vs `off_cpu_wait_ns` Separation
 
 * **Location**:
-  - [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L284-L370)
+  - [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L67-L195)
   - [PROMPT_SPEC.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md#L679-L686)
 * **Root Cause**:
   - `PROMPT_SPEC.md` Section 3.1.3 requires `RequestCorrelator` to:
@@ -7062,7 +7124,7 @@ static __always_inline void try_bind_delayed_tcp_recv_ctx(
 ### 3.8 Defect 05-08: `test_verification_suite.py` `ADV-TEST-12` Loopback Connection Race & Skipped macOS-to-VM Verifier Check
 
 * **Location**:
-  - [`test_adv_12_target_kernel_live_verifier_and_loopback_readiness`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L2269-L2365)
+  - [`test_adv_12_target_kernel_live_verifier_and_loopback_readiness`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L2418-L2530)
 * **Root Cause**:
   - Line 2042 uses a single fixed `time.sleep(0.25)` after spawning `mock_server` before calling `socket.create_connection(("127.0.0.1", port), timeout=2.0)`. When `mock_server` is freshly compiled on macOS, `syspolicyd`/`amfid` binary scanning can delay socket bind past 250ms, causing a spurious `[Errno 61] Connection refused` failure.
   - Lines 2076–2077 state in a comment: `# - Or via SSH to dedicated target VM 'ebpf-tracer-v2.0.0' (192.168.64.14) if reachable from macOS`, but line 2077 only has `if sys.platform.startswith("linux") and Path("/usr/sbin/bpftool").exists():` with no `else:` branch for macOS SSH execution.
@@ -7594,7 +7656,7 @@ class RequestCorrelator:
 * **검증 항목**:
   - 멀티코어 타임스탬프 역전, 유실 패킷, 8-슬롯 링버퍼 래핑(Wrap-around), PIE ASLR 및 aarch64 64KB 페이지 정렬 오프셋 계산 검증 (`TEST-03`~`TEST-05`, `ADV-TEST-05`~`ADV-TEST-08`).
 * **반증 결과**:
-  - `RequestCorrelator`와 `BinarySymbolicator.resolve_runtime_ip()` 개별 클래스는 정상 작동하나, 정작 [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1092-L1247)의 메인 함수인 `run_tracer_pipeline()`은 `kernel_sim_harness.c`나 `RequestCorrelator`, `decode_event_metadata()`, `BinarySymbolicator.resolve_runtime_ip()`를 전혀 호출하지 않고 파이썬 하드코딩 상수로 리포트를 합성하는 동어반복(Tautology) 구조임을 적발하였다.
+  - `RequestCorrelator`와 `BinarySymbolicator.resolve_runtime_ip()` 개별 클래스는 정상 작동하나, 정작 [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)의 메인 함수인 `run_tracer_pipeline()`은 `kernel_sim_harness.c`나 `RequestCorrelator`, `decode_event_metadata()`, `BinarySymbolicator.resolve_runtime_ip()`를 전혀 호출하지 않고 파이썬 하드코딩 상수로 리포트를 합성하는 동어반복(Tautology) 구조임을 적발하였다.
 
 ### Phase 5 — 시각화 아티팩트(Graphviz 4-Tier DOT/SVG, HTML 대시보드, TUI, MCP 6 Tools, REST API) 검증
 * **검증 항목**:
@@ -7651,10 +7713,10 @@ class RequestCorrelator:
 ### 3.3 [Focus Area 3 반증] End-to-End Wire-to-Code 단일 패스 파이프라인 부재 및 `tracer_agent.py` 단절 반증
 
 #### 적발한 현실 왜곡 (Defect #3)
-* **위치**: [`kernel_sim_harness.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kernel_sim_harness.c) 및 [`tracer_agent.py:1059-1415`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1059-L1415)
+* **위치**: [`kernel_sim_harness.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kernel_sim_harness.c) 및 [`tracer_agent.py:1059-1415`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
 * **현상 및 원인**:
   - `kernel_sim_harness.c`에는 개별 레이어 단위의 단편적 헬퍼(`sim_tcp_v4_ingress_pipeline`, `sim_tcp_recvmsg_call`, `sim_uprobe_call`, `sim_tcp_egress_pipeline`)만 존재할 뿐, `xdp_ingress_filter` → `netif_receive_skb` → `ip_rcv` → `tcp_v4_rcv` → `tcp_recvmsg` → `sys_enter_read` → `skb_copy_datagram_iovec` → `kretprobe__skb_copy_datagram_iter` → `uprobe/uretprobe` (Acceptor) → `sys_enter_futex` → `sched_waking` → `sched_wakeup` → `sched_switch` → `uprobe` (Worker) → `block_rq_insert/issue/complete` (Off-CPU 슬립 포함) → `uretprobe` (Worker) → `sys_enter_write` → `tcp_sendmsg` → `__tcp_transmit_skb` → `ip_output` → `net_dev_queue` → `net_dev_xmit` → `kretprobe__tcp_sendmsg` 전 과정을 단일 요청 컨텍스트로 관통하는 End-to-End 파이프라인 래퍼가 없었다.
-  - 더욱이 [`tracer_agent.py:1092-1247`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1092-L1247)의 `run_tracer_pipeline()`은 C 시뮬레이션 하네스(`libtracer_kernel_sim`), `RequestCorrelator`, `decode_event_metadata()`, `BinarySymbolicator.resolve_runtime_ip()`를 단 한 번도 호출하지 않고 파이썬 고정 실수(`l2_in_ms = 0.042`, `parse_ms = 0.420` 등)와 하드코딩된 문자열로 `hop_timeline`을 조립하고 있었다.
+  - 더욱이 [`tracer_agent.py:1092-1247`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)의 `run_tracer_pipeline()`은 C 시뮬레이션 하네스(`libtracer_kernel_sim`), `RequestCorrelator`, `decode_event_metadata()`, `BinarySymbolicator.resolve_runtime_ip()`를 단 한 번도 호출하지 않고 파이썬 고정 실수(`l2_in_ms = 0.042`, `parse_ms = 0.420` 등)와 하드코딩된 문자열로 `hop_timeline`을 조립하고 있었다.
 * **교정 및 반증 검증**:
   - 교정된 [`kernel_sim_harness.c:552-740`](file:///Users/flynn_macpro/.gemini/antigravity-cli/brain/e160188b-faa4-42da-8033-d7ee42689ada/scratch/kray_agent_07/kernel_sim_harness.c#L552-L740)에 단일 패스 통합 파이프라인 함수 `sim_run_full_wire_to_code_pipeline()`을 구현하여, 위 24개 커널/유저 훅 단계를 한 번에 관통하며 실제 64바이트 `kray_event_t` 배열을 생성하도록 완성하였다.
   - 교정된 [`tracer_agent.py:590-750`](file:///Users/flynn_macpro/.gemini/antigravity-cli/brain/e160188b-faa4-42da-8033-d7ee42689ada/scratch/kray_agent_07/tracer_agent.py#L590-L750)에 `correlate_and_symbolicate_sim_events()` 및 `run_c_harness_wire_to_code_pipeline()`을 구현하고 이를 `run_tracer_pipeline()`에 직접 연결하여, C 커널 훅이 방출한 64B 이벤트 배열이 `RequestCorrelator` → `decode_event_metadata()` → `BinarySymbolicator.resolve_runtime_ip()`를 거쳐 `parse_http_request`, `validate_auth_header`, `libcrypto_mock.so+0x...` (Stripped), `execute_storage_query` (On-CPU 17.250ms / Off-CPU Block I/O 4.275ms 분리), `format_http_response`로 정확히 심볼리케이션되도록 연결하였다.
@@ -7758,13 +7820,13 @@ class RequestCorrelator:
   - Kernel Source Reference: [dropreason-core.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/dropreason-core.h), [skb.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h), [tcp.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/tcp.h)
   - Verification Harness Scratch Script: [verify_agent08.py](file:///Users/flynn_macpro/.gemini/antigravity-cli/brain/520741f5-6723-47b3-b5f3-c1f7a0de9b6e/scratch/verify_agent08.py)
 * **Overall Falsification Verdict**: **6 CRITICAL/HIGH DEFECTS FALSIFIED AND REPRODUCED (WITH COMPLETE DROP-IN PATCHES)**
-  - Even though `test_verification_suite.py` passed 23 of 24 tests out of the box (with `ADV-TEST-12` failing due to a process-startup race and CLI flag mismatch), adversarial cross-falsification proved that those passing tests relied on shallow substring assertions against **static hardcoded dictionaries** in [`run_tracer_pipeline()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2780-L3655), masking severe structural breaks between the C eBPF telemetry engine, [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L328-L514), and the visualization/UI layer.
+  - Even though `test_verification_suite.py` passed 23 of 24 tests out of the box (with `ADV-TEST-12` failing due to a process-startup race and CLI flag mismatch), adversarial cross-falsification proved that those passing tests relied on shallow substring assertions against **static hardcoded dictionaries** in [`run_tracer_pipeline()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/runtime/pipeline.py#L67-L205), masking severe structural breaks between the C eBPF telemetry engine, [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L67-L195), and the visualization/UI layer.
   - **Summary of the 6 Falsified Defects**:
-    1. **Defect 08-01 (Critical — Total Disconnect Between `RequestCorrelator` and Visualization Engines)**: [`run_tracer_pipeline()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2780-L3655) never instantiates `RequestCorrelator` or calls `decode_event_metadata()`. It feeds hardcoded floating-point numbers (`l2_in_ms = 0.042`, `l3_in_ms = 0.038`, etc.) into DOT/SVG/HTML/Mermaid/FlameGraph/TUI.
-    2. **Defect 08-02 (Critical — Inverted Thread Handoff Order & Omitted `delta_ns`, CPU Core Migration, `file:line`, and `SKB_DROP_REASON_*`)**: In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L3287-L3430), `L6_PRE_COMPUTE_GATE` (`tid=10425, parent_tid=10420`) is placed at Hop 6 **before** Acceptor's `parse_http_request` (`tid=10420`) at Hop 7, causing the timeline to jump `10420 -> 10425 -> 10420 -> 10425` with two broken `Thread Handoff` edges. Furthermore, [`RequestCorrelator._finalize_request()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L470-L498) sorts primarily by `layer_type` (`1..6`) instead of `timestamp`, scrambling chronological mid-request handoffs and block I/O events. Four of the five L7 functions lack `file:line` (`mock_server.cpp:XX`), and DOT/Mermaid/FlameGraph omit `delta_ns`, CPU core IDs (`CPU #0 -> CPU #2`), and `SKB_DROP_REASON_*`.
-    3. **Defect 08-03 (High — `decode_event_metadata()` & `xdp_ingress_filter` Blind Spot on `kfree_skb` Drop Reasons, TCP Retransmits, and 802.1Q `vlan_id`)**: [`decode_event_metadata()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L228-L239) ignores `FLAG_SKB_DROP` (`1 << 5`) and `FLAG_TCP_RETRANSMIT` (`1 << 4`), misdecoding `kfree_skb`'s `args->reason` (e.g., `6` = `SKB_DROP_REASON_SOCKET_RCVBUFF`) as `pkt_len = 6, ttl = 0`. Meanwhile, [`xdp_ingress_filter`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L17-L333) parses 802.1Q/802.1AD VLAN tags (`vlan_hdr[0]`) to advance `nh_off` but discards the 12-bit `vlan_id` (`bpf_ntohs(vlan_hdr[0]) & 0x0FFF`) instead of packing it into `ev->ip` bits `[31:16]`.
-    4. **Defect 08-04 (Critical — Web UI `inspectHop()` Stub, Off-By-One SVG Click Mapping When `drop_count > 0`, Non-Functional `Zoom-In Probe` Button, and Unhandled CLI `--ui web` / `--serve rest`)**: In [`render_interactive_dashboard_html()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2616-L2774), `inspectHop(hopObj)` only dumps raw JSON into `#kernel-meta-view` without updating `#cpp-source-view` or `#asm-source-view`; `svgNodes.forEach((nodeEl, idx) => ... DIAGNOSIS_DATA.hop_timeline[idx])` is shifted by `+1` whenever `drop_count > 0` because `alert_node` is `svgNodes[0]`; `applyZoomInProbe()` and `filterLayer()` are `console.log` stubs; top control buttons call `filterLayer()` instead of `POST /api/v1/traces`; and [`main()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L4404-L4549) ignores `--ui web` and `--serve rest`.
-    5. **Defect 08-05 (Critical — Unescaped XSS `<script>` Breakout, Graphviz DOT Quote Crash, Mermaid Syntax Corruption, FlameGraph Sibling Stack Accumulation, and TUI Hardcoded Strings)**: Embedding unescaped `json.dumps(diag)` into `<script>` ([`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2622-L2626)) allows `</script><script>alert(1)</script>` breakout XSS; unescaped `"` in C++ symbols (`operator""_json`) crashes `dot -Tsvg` with `CalledProcessError`; [`render_flamegraph_folded()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L3687-L3700) appends every sequential `LAYER_USER_FUNC` hop to `app_stack` without popping, nesting sibling functions across Acceptor (`TID 10420`) and Worker (`TID 10425`) into a fake 6-deep recursive stack; and [`run_interactive_tui()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L4334-L4401) prints hardcoded text on commands `[1]`, `[4]`, `[5]`, `[6]`, `[7]`.
+    1. **Defect 08-01 (Critical — Total Disconnect Between `RequestCorrelator` and Visualization Engines)**: [`run_tracer_pipeline()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/runtime/pipeline.py#L67-L205) never instantiates `RequestCorrelator` or calls `decode_event_metadata()`. It feeds hardcoded floating-point numbers (`l2_in_ms = 0.042`, `l3_in_ms = 0.038`, etc.) into DOT/SVG/HTML/Mermaid/FlameGraph/TUI.
+    2. **Defect 08-02 (Critical — Inverted Thread Handoff Order & Omitted `delta_ns`, CPU Core Migration, `file:line`, and `SKB_DROP_REASON_*`)**: In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py), `L6_PRE_COMPUTE_GATE` (`tid=10425, parent_tid=10420`) is placed at Hop 6 **before** Acceptor's `parse_http_request` (`tid=10420`) at Hop 7, causing the timeline to jump `10420 -> 10425 -> 10420 -> 10425` with two broken `Thread Handoff` edges. Furthermore, [`RequestCorrelator._finalize_request()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L150-L184) sorts primarily by `layer_type` (`1..6`) instead of `timestamp`, scrambling chronological mid-request handoffs and block I/O events. Four of the five L7 functions lack `file:line` (`mock_server.cpp:XX`), and DOT/Mermaid/FlameGraph omit `delta_ns`, CPU core IDs (`CPU #0 -> CPU #2`), and `SKB_DROP_REASON_*`.
+    3. **Defect 08-03 (High — `decode_event_metadata()` & `xdp_ingress_filter` Blind Spot on `kfree_skb` Drop Reasons, TCP Retransmits, and 802.1Q `vlan_id`)**: [`decode_event_metadata()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/abi/metadata_decoder.py#L136-L176) ignores `FLAG_SKB_DROP` (`1 << 5`) and `FLAG_TCP_RETRANSMIT` (`1 << 4`), misdecoding `kfree_skb`'s `args->reason` (e.g., `6` = `SKB_DROP_REASON_SOCKET_RCVBUFF`) as `pkt_len = 6, ttl = 0`. Meanwhile, [`xdp_ingress_filter`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L17-L333) parses 802.1Q/802.1AD VLAN tags (`vlan_hdr[0]`) to advance `nh_off` but discards the 12-bit `vlan_id` (`bpf_ntohs(vlan_hdr[0]) & 0x0FFF`) instead of packing it into `ev->ip` bits `[31:16]`.
+    4. **Defect 08-04 (Critical — Web UI `inspectHop()` Stub, Off-By-One SVG Click Mapping When `drop_count > 0`, Non-Functional `Zoom-In Probe` Button, and Unhandled CLI `--ui web` / `--serve rest`)**: In [`render_interactive_dashboard_html()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/render/dashboard_html.py#L139-L201), `inspectHop(hopObj)` only dumps raw JSON into `#kernel-meta-view` without updating `#cpp-source-view` or `#asm-source-view`; `svgNodes.forEach((nodeEl, idx) => ... DIAGNOSIS_DATA.hop_timeline[idx])` is shifted by `+1` whenever `drop_count > 0` because `alert_node` is `svgNodes[0]`; `applyZoomInProbe()` and `filterLayer()` are `console.log` stubs; top control buttons call `filterLayer()` instead of `POST /api/v1/traces`; and [`main()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L200-L209) ignores `--ui web` and `--serve rest`.
+    5. **Defect 08-05 (Critical — Unescaped XSS `<script>` Breakout, Graphviz DOT Quote Crash, Mermaid Syntax Corruption, FlameGraph Sibling Stack Accumulation, and TUI Hardcoded Strings)**: Embedding unescaped `json.dumps(diag)` into `<script>` ([`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)) allows `</script><script>alert(1)</script>` breakout XSS; unescaped `"` in C++ symbols (`operator""_json`) crashes `dot -Tsvg` with `CalledProcessError`; [`render_flamegraph_folded()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/render/text_exporters.py#L77-L130) appends every sequential `LAYER_USER_FUNC` hop to `app_stack` without popping, nesting sibling functions across Acceptor (`TID 10420`) and Worker (`TID 10425`) into a fake 6-deep recursive stack; and [`run_interactive_tui()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/gateway/tui.py#L147-L166) prints hardcoded text on commands `[1]`, `[4]`, `[5]`, `[6]`, `[7]`.
     6. **Defect 08-06 (Medium — `ADV-TEST-12` Process Startup Race & CLI Flag Mismatch `--fast-mode` vs `--fast-storage`)**: [`test_verification_suite.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L2035-L2044) passes `--fast-mode` to `mock_server` (which expects `--fast-storage` at [`mock_server.cpp:124`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp#L124)) and uses a single `time.sleep(0.25)` without a socket retry loop, failing with `[Errno 61] Connection refused` on cold binary execution.
 
 ---
@@ -7804,8 +7866,8 @@ class RequestCorrelator:
 
 #### Phase 3: `RequestCorrelator` & Dynamic Wire-to-Code Pipeline Audit
 * **Phase 3 Falsification Findings**:
-  - [`RequestCorrelator._finalize_request()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L470-L498) sorts events by `key=lambda e: (int(e.layer_type), int(e.timestamp), int(e.is_return))`. Because `LAYER_USER_ENTRY` is `3` and `LAYER_USER_FUNC` is `4`, sorting by `layer_type` first forces `L6_PRE_COMPUTE_GATE` (`sched_waking+sched_switch`, which happens **after** Acceptor's `parse_http_request` and `validate_auth_header`) and `L5_SYSCALL_MEM` (`block_rq_complete`, which happens **inside** Worker's `execute_storage_query`) ahead of all user-space functions!
-  - [`run_tracer_pipeline()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2780-L3655) is 100% disconnected from `RequestCorrelator`. It never ingests events or builds `hop_timeline` dynamically.
+  - [`RequestCorrelator._finalize_request()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L150-L184) sorts events by `key=lambda e: (int(e.layer_type), int(e.timestamp), int(e.is_return))`. Because `LAYER_USER_ENTRY` is `3` and `LAYER_USER_FUNC` is `4`, sorting by `layer_type` first forces `L6_PRE_COMPUTE_GATE` (`sched_waking+sched_switch`, which happens **after** Acceptor's `parse_http_request` and `validate_auth_header`) and `L5_SYSCALL_MEM` (`block_rq_complete`, which happens **inside** Worker's `execute_storage_query`) ahead of all user-space functions!
+  - [`run_tracer_pipeline()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/runtime/pipeline.py#L67-L205) is 100% disconnected from `RequestCorrelator`. It never ingests events or builds `hop_timeline` dynamically.
 
 #### Phase 4: Visualization Engines Audit (`DOT`/`SVG`, `Mermaid`, `FlameGraph`)
 * **Phase 4 Falsification Findings**:
@@ -7830,7 +7892,7 @@ class RequestCorrelator:
 ### 3. Detailed Technical Proof of All 6 Falsified Defects
 
 #### Defect 08-01: Total Disconnect Between `RequestCorrelator` and Visualization Engines
-* **Location**: [`tracer_agent.py` lines 1059–1415 (`run_tracer_pipeline`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1059-L1415)
+* **Location**: [`tracer_agent.py` lines 1059–1415 (`run_tracer_pipeline`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
 * **Evidence**:
   - In `run_tracer_pipeline()`, lines 1093–1116 hardcode every single latency value:
     * `l2_in_ms = 0.042`
@@ -7850,7 +7912,7 @@ class RequestCorrelator:
 #### Defect 08-02: Inverted Thread Handoff Order & Omitted Wire-to-Code Telemetry (`delta_ns`, CPU Migration, `file:line`, `SKB_DROP_REASON_*`)
 * **Location**:
   - [`mock_server.cpp` lines 173–190](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp#L173-L190)
-  - [`tracer_agent.py` lines 347 (`_finalize_request`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L347) and [lines 1197–1259 (`hop_timeline`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1197-L1259)
+  - [`tracer_agent.py` lines 347 (`_finalize_request`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) and [lines 1197–1259 (`hop_timeline`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
 * **Evidence**:
   - In the actual C++ server ([`mock_server.cpp`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp#L173-L183)), the Acceptor thread (`TID 10420`) executes:
     1. `recv()` (`tcp_recvmsg` + `skb_copy_datagram_iovec`)
@@ -7858,49 +7920,49 @@ class RequestCorrelator:
     3. `validate_auth_header()` (`mock_server.cpp:54`) -> `libcrypto_mock.so`
     4. `g_queue_cv.notify_one()` (Futex + `sched_waking` + `sched_switch` handoff from `TID 10420` on `CPU #0` to Worker `TID 10425` on `CPU #2`)
     5. Worker thread (`TID 10425`) executes `execute_storage_query()` (`mock_server.cpp:65`) -> `format_http_response()` (`mock_server.cpp:83`) -> `send()`.
-  - Yet in [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1197-L1249):
+  - Yet in [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py):
     * Hop 6 (`index 5`) is `L6_PRE_COMPUTE_GATE` with `tid=10425, parent_tid=10420`.
     * Hop 7 (`index 6`) is `parse_http_request` with `tid=10420, parent_tid=0`.
     * Hop 8 (`index 7`) is `validate_auth_header` with `tid=10420, parent_tid=0`.
     * Hop 9 (`index 8`) is `libcrypto_mock.so` with `tid=10420, parent_tid=0`.
     * Hop 10 (`index 9`) is `execute_storage_query` with `tid=10425, parent_tid=10420`.
-  - Because `hop_timeline` jumps `10420 -> 10425 -> 10420 -> 10425`, [`render_graphviz_dot_and_svg()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2375-L2583) draws **two** separate dashed blue `Thread Handoff` edges (`hop_5 -> hop_6` and `hop_9 -> hop_10`), falsely claiming the request handed off to the worker thread before `parse_http_request`, jumped back to the acceptor thread without a handoff, and then handed off to the worker thread a second time!
+  - Because `hop_timeline` jumps `10420 -> 10425 -> 10420 -> 10425`, [`render_graphviz_dot_and_svg()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/render/graphviz_renderer.py#L299-L410) draws **two** separate dashed blue `Thread Handoff` edges (`hop_5 -> hop_6` and `hop_9 -> hop_10`), falsely claiming the request handed off to the worker thread before `parse_http_request`, jumped back to the acceptor thread without a handoff, and then handed off to the worker thread a second time!
 
 #### Defect 08-03: `decode_event_metadata()` & `xdp_ingress_filter` Blind Spot on `kfree_skb` Drop Reasons, TCP Retransmits, and 802.1Q `vlan_id`
 * **Location**:
   - [`tracer_kernel.c` lines 430–488 (`xdp_ingress_filter`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L17-L333) and [lines 751–804 (`kfree_skb`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L462-L643)
-  - [`tracer_agent.py` lines 199–285 (`decode_event_metadata`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L199-L285)
+  - [`tracer_agent.py` lines 199–285 (`decode_event_metadata`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
 * **Evidence**:
   - In [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c), `kfree_skb` sets `ev->call_depth = OSI_L4_TCP; ev->ip = (u64)args->reason; ev->flags = FLAG_SKB_DROP;`.
-  - In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L228-L239), `decode_event_metadata()` checks `if cdepth in (OSI_L3_IP, OSI_L4_TCP):` without checking `ev.flags & FLAG_SKB_DROP` or `ev.flags & FLAG_TCP_RETRANSMIT`, unconditionally unpacking `ttl = (raw_ip >> 24) & 0xFF` and `pkt_len = raw_ip & 0xFFFF`. Thus `reason = 6` (`SKB_DROP_REASON_SOCKET_RCVBUFF`) becomes `ttl = 0, pkt_len = 6`, and `drop_reason` is completely absent.
+  - In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py), `decode_event_metadata()` checks `if cdepth in (OSI_L3_IP, OSI_L4_TCP):` without checking `ev.flags & FLAG_SKB_DROP` or `ev.flags & FLAG_TCP_RETRANSMIT`, unconditionally unpacking `ttl = (raw_ip >> 24) & 0xFF` and `pkt_len = raw_ip & 0xFFFF`. Thus `reason = 6` (`SKB_DROP_REASON_SOCKET_RCVBUFF`) becomes `ttl = 0, pkt_len = 6`, and `drop_reason` is completely absent.
   - In [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c), `xdp_ingress_filter` parses up to two `802.1Q`/`802.1AD` VLAN headers (`vlan_hdr[0]`, `vlan_hdr[1]`), yet never stores `vlan_id = bpf_ntohs(vlan_hdr[0]) & 0x0FFF` into `state` or `encoded_ip`. Since `encoded_ip` at line 486 is `((u64)rx_cpu << 32) | (u64)state.pkt_len`, bits `[31:16]` are unused `0x0000` on ingress and can losslessly carry the 12-bit `vlan_id`.
 
 #### Defect 08-04: Web UI `inspectHop()` Stub, SVG Click Off-By-One Bug, Non-Functional `Zoom-In Probe` Button, and Unhandled CLI `--ui web` / `--serve rest`
-* **Location**: [`tracer_agent.py` lines 912–1056 (`render_interactive_dashboard_html`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L912-L1056) and [lines 1888–1900 (`main`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1888-L1900)
+* **Location**: [`tracer_agent.py` lines 912–1056 (`render_interactive_dashboard_html`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) and [lines 1888–1900 (`main`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
 * **Evidence**:
-  - **Broken `inspectHop(hopObj)`** ([lines 1020–1027](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1020-L1027)):
+  - **Broken `inspectHop(hopObj)`** ([lines 1020–1027](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)):
     * Only executes `kernelView.textContent = JSON.stringify(hopObj, null, 2);` and calls `zoomInSelectedNode(hopObj.symbol_or_probe, hopObj.module)`.
     * Never updates `#cpp-source-view` or `#asm-source-view` when the user clicks different L7 or kernel hops!
     * For stripped offsets (`libcrypto_mock.so+0x1140`), `zoomInSelectedNode()` writes the symbol into `#zoom-symbol` instead of populating `#zoom-offset` (`libcrypto_mock.so:0x1140`) and clearing `#zoom-symbol`.
-  - **Off-By-One SVG Click Handler** ([lines 1038–1047](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1038-L1047)):
+  - **Off-By-One SVG Click Handler** ([lines 1038–1047](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)):
     * Uses `svgNodes.forEach((nodeEl, idx) => ... DIAGNOSIS_DATA.hop_timeline[idx])`.
     * When `drop_count > 0`, Graphviz emits `<g id="node1" class="node"><title>alert_node</title>...` as `svgNodes[0]`, and `<title>hop_1</title>` as `svgNodes[1]`. Clicking `hop_1` inspects `hop_timeline[1]` (`hop_2`), and clicking the final hop inspects `undefined`!
-    * Furthermore, when `dot` is unavailable, the fallback SVG ([lines 881–887](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L881-L887)) emits zero `<g class="node">` elements, making clicking impossible.
+    * Furthermore, when `dot` is unavailable, the fallback SVG ([lines 881–887](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)) emits zero `<g class="node">` elements, making clicking impossible.
   - **Stubbed Buttons & Unhandled CLI Modes**:
     * `filterLayer(layer)` (line 998) and `applyZoomInProbe()` (line 1034) only call `console.log(...)`.
-    * Top toolbar buttons `[Run Baseline Trace]`, `[Run Optimized (--fast-mode) Trace]`, and `[Simulate RingBuf Overflow (128 Drops)]` ([lines 948–950](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L948-L950)) mistakenly call `onclick="filterLayer('ALL')"` / `onclick="filterLayer('L7')"` / `onclick="filterLayer('KERNEL')"` instead of invoking `POST /api/v1/traces`.
-    * In `main()` ([lines 1888–1900](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1888-L1900)), only `if args.ui == "tui":` is checked; passing `--ui web` or `--serve rest` prints the console matrix and exits immediately without starting `serve_rest_api()`.
+    * Top toolbar buttons `[Run Baseline Trace]`, `[Run Optimized (--fast-mode) Trace]`, and `[Simulate RingBuf Overflow (128 Drops)]` ([lines 948–950](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)) mistakenly call `onclick="filterLayer('ALL')"` / `onclick="filterLayer('L7')"` / `onclick="filterLayer('KERNEL')"` instead of invoking `POST /api/v1/traces`.
+    * In `main()` ([lines 1888–1900](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)), only `if args.ui == "tui":` is checked; passing `--ui web` or `--serve rest` prints the console matrix and exits immediately without starting `serve_rest_api()`.
 
 #### Defect 08-05: XSS / DOT / Mermaid / FlameGraph Injection & Syntax Corruption + TUI Hardcoded Strings
 * **Location**:
-  - [`tracer_agent.py` line 773 (`render_graphviz_dot_and_svg`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L773)
-  - [`tracer_agent.py` line 995 (`render_interactive_dashboard_html`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L995)
-  - [`tracer_agent.py` lines 1417–1458 (`render_mermaid_sequence`, `render_flamegraph_folded`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1417-L1458)
-  - [`tracer_agent.py` lines 1802–1838 (`run_interactive_tui`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1802-L1838)
+  - [`tracer_agent.py` line 773 (`render_graphviz_dot_and_svg`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
+  - [`tracer_agent.py` line 995 (`render_interactive_dashboard_html`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
+  - [`tracer_agent.py` lines 1417–1458 (`render_mermaid_sequence`, `render_flamegraph_folded`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
+  - [`tracer_agent.py` lines 1802–1838 (`run_interactive_tui`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
 * **Evidence**:
   - **DOT Crash**: `hop['symbol_or_probe']` containing `"` (such as C++ user-defined literals `operator""_json(char const*, unsigned long)`) produces unescaped `label="[L7_COMPUTE_ALU] operator""_json..."`, causing `dot -Tsvg` to abort with `Error: syntax error in line ...`.
   - **HTML `<script>` Breakout XSS**: `const DIAGNOSIS_DATA = {diag_json_str};` embeds raw `json.dumps(diag)` inside `<script>`. Any symbol or source comment containing `</script><script>alert(1)</script>` terminates the script block and executes arbitrary JavaScript in the browser.
-  - **FlameGraph Sibling Stack Corruption**: `render_flamegraph_folded()` ([lines 1455–1457](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1455-L1457)) runs `app_stack.append(sym)` on every `LAYER_USER_FUNC` hop and never pops, producing:
+  - **FlameGraph Sibling Stack Corruption**: `render_flamegraph_folded()` ([lines 1455–1457](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)) runs `app_stack.append(sym)` on every `LAYER_USER_FUNC` hop and never pops, producing:
     `mock_server_main;parse_http_request;validate_auth_header;libcrypto_mock.so+0x...;execute_storage_query;format_http_response 280`
     This claims `format_http_response` on Worker `TID 10425` was called inside `execute_storage_query`, which was called inside `libcrypto_mock.so`, inside `validate_auth_header`, inside `parse_http_request` on Acceptor `TID 10420`!
 
@@ -7939,7 +8001,7 @@ class RequestCorrelator:
 ```
 
 #### 4.2 Patch for `tracer_agent.py`: `SKB_DROP_REASON_NAMES`, `decode_event_metadata()`, and Chronological `RequestCorrelator` Ordering
-* **Target File**: [`tracer_agent.py` lines 199–355](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L199-L355)
+* **Target File**: [`tracer_agent.py` lines 199–355](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
 * **Patch Code**:
 ```python
 # Grounded in Rocky Linux 9.8 (5.14.0-687.10.1.el9_8.0.1.aarch64) include/net/dropreason-core.h
@@ -8058,7 +8120,7 @@ def decode_event_metadata(ev: KrayEvent) -> Dict[str, Any]:
 ```
 
 #### 4.3 Patch for `tracer_agent.py`: Dynamic `build_diagnosis_from_correlator_events()` & Sanitized DOT/SVG/Mermaid/FlameGraph/HTML/TUI Renderers
-* **Target File**: [`tracer_agent.py` lines 714–1460 and 1802–1904](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L714-L1460)
+* **Target File**: [`tracer_agent.py` lines 714–1460 and 1802–1904](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
 * **Key Architectural Fixes Implemented & Verified in [verify_agent08.py](file:///Users/flynn_macpro/.gemini/antigravity-cli/brain/520741f5-6723-47b3-b5f3-c1f7a0de9b6e/scratch/verify_agent08.py)**:
   - **Dynamic Correlator-to-Visualization Bridge (`build_diagnosis_from_correlator_events`)**:
     * Accepts any `List[KrayEvent]` emitted by `RequestCorrelator`, sorts chronologically by `(int(e.timestamp), int(e.layer_type), int(e.is_return))`, pairs uprobe entry/return events per `(tid, call_depth)`, subtracts mid-function L5/L6 waits (`block_rq_complete`, `sched_switch`) to compute exact `on_cpu_ms` vs `off_cpu_ms`, resolves every non-stripped L7 function via `BinarySymbolicator.extract_cpp_source_evidence()` to populate `file`, `line`, `file_line` (`mock_server.cpp:41`, `mock_server.cpp:54`, `mock_server.cpp:65`, `mock_server.cpp:83`), tracks per-TID CPU core migration (`CPU #0 -> CPU #2`), and decodes `SKB_DROP_REASON_*`.
@@ -8133,9 +8195,9 @@ def decode_event_metadata(ev: KrayEvent) -> Dict[str, Any]:
   * 로컬 커널 소스 및 BTF 레퍼런스: [`references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
 * **핵심 반증 결과 요약**:
   * 기존 테스트 스위트([`test_verification_suite.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py))의 `TEST-01..12` 및 `ADV-TEST-01..11`은 통과(`PASS`)하나, 반증 실험 결과 **가짜 통과(False Positive / 테스트 사각지대) 5건**과 **런타임·프로토콜·동시성 결함 5대 항목**이 적발되었다.
-  * 첫째, [`RequestCorrelator.get_completed_traces()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L511-L514)가 내부적으로 `self.flush_expired(current_ts_ns=None)`을 무조건 호출하여 **현재 다른 스레드가 수집 중인 미완료(In-Flight) 요청(`self._buffers`)까지 강제로 팝(pop)·완료 처리함으로써 멀티스레드 환경에서 진행 중인 트레이스를 두 동강 내고 앞단 계층(Layer 1~2) 이벤트를 영구 유실시키는 치명적 레이스 컨디션**을 확인하였다.
-  * 둘째, [`MCPGatewayServer.handle_jsonrpc()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L3984-L4160) 및 `--serve mcp` / `POST /mcp`가 실제 AI 에이전트(Claude Desktop, Cursor, Antigravity) 연결 시 필수인 **`notifications/initialized` 알림 메서드를 `-32601 Unknown method` 에러로 거부**하고, `tools/list`에서 MCP 필수 필드인 **`inputSchema`를 누락**하며, 표준 JSON-RPC 2.0 에러 코드인 **`-32700 Parse error`, `-32600 Invalid Request`, `-32602 Invalid params`를 전혀 처리하지 못하고 `JSONDecodeError` / `KeyError` / `AttributeError`로 크래시**함을 입증하였다.
-  * 셋째, [`MCPGatewayServer`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L3749-L4160)와 [`start_background_rest_server()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L4163-L4300)가 [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L328-L514)와 완전히 단절되어 실시간 수집된 `KrayEvent` 스트림(재전송, SKB 드롭 사유, 동적 uprobe 오프셋, 링버퍼 드롭 카운트)을 반영하지 못하고, `GET /api/v1/inspect?target=...` 및 `ebpf_inspect_code_or_asm`이 요청된 `target` 파라미터(`validate_auth_header`, `parse_http_request`, `libcrypto_mock.so+0x...`)를 무시한 채 하드코딩된 `execute_storage_query`만 반환하는 결함을 적발하였다.
+  * 첫째, [`RequestCorrelator.get_completed_traces()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L185-L194)가 내부적으로 `self.flush_expired(current_ts_ns=None)`을 무조건 호출하여 **현재 다른 스레드가 수집 중인 미완료(In-Flight) 요청(`self._buffers`)까지 강제로 팝(pop)·완료 처리함으로써 멀티스레드 환경에서 진행 중인 트레이스를 두 동강 내고 앞단 계층(Layer 1~2) 이벤트를 영구 유실시키는 치명적 레이스 컨디션**을 확인하였다.
+  * 둘째, [`MCPGatewayServer.handle_jsonrpc()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/gateway/mcp_server.py#L431-L485) 및 `--serve mcp` / `POST /mcp`가 실제 AI 에이전트(Claude Desktop, Cursor, Antigravity) 연결 시 필수인 **`notifications/initialized` 알림 메서드를 `-32601 Unknown method` 에러로 거부**하고, `tools/list`에서 MCP 필수 필드인 **`inputSchema`를 누락**하며, 표준 JSON-RPC 2.0 에러 코드인 **`-32700 Parse error`, `-32600 Invalid Request`, `-32602 Invalid params`를 전혀 처리하지 못하고 `JSONDecodeError` / `KeyError` / `AttributeError`로 크래시**함을 입증하였다.
+  * 셋째, [`MCPGatewayServer`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/gateway/mcp_server.py#L158-L485)와 [`start_background_rest_server()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/gateway/rest_server.py#L424-L438)가 [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L67-L195)와 완전히 단절되어 실시간 수집된 `KrayEvent` 스트림(재전송, SKB 드롭 사유, 동적 uprobe 오프셋, 링버퍼 드롭 카운트)을 반영하지 못하고, `GET /api/v1/inspect?target=...` 및 `ebpf_inspect_code_or_asm`이 요청된 `target` 파라미터(`validate_auth_header`, `parse_http_request`, `libcrypto_mock.so+0x...`)를 무시한 채 하드코딩된 `execute_storage_query`만 반환하는 결함을 적발하였다.
 
 ---
 
@@ -8157,16 +8219,16 @@ def decode_event_metadata(ev: KrayEvent) -> Dict[str, Any]:
   * 6개 매크로 계층 및 7대 세부 계층 C 훅 실행, 802.1Q/802.1AD QinQ VLAN, IPv4 옵션(`ihl=8`), IPv6 XOR 폴딩, Dual-Stack `::ffff:` `AF_INET` 정규화, 비연결 UDP `msg->msg_name` 지연 추출, ICMP, ARP(`(u8 *)(arp + 1) + 6/16`), `AF_UNIX` 피어 포인터 정규화, `kfree_skb` 3단계 드롭 추적이 정상 동작함을 확인하였다 (`ADV-TEST-01`, `ADV-TEST-04`, `ADV-TEST-06`, `ADV-TEST-08 PASS`).
 
 ### Phase 4: ELF/DWARF/Stripped `.so` 심볼리케이터 및 시각화 파이프라인 검증
-* **검증 대상**: [`BinarySymbolicator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L690-L1440), [`render_graphviz_dot_and_svg()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2375-L2583), [`render_interactive_dashboard_html()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2616-L2774)
+* **검증 대상**: [`BinarySymbolicator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/symbolicator/symbolicator.py#L121-L260), [`render_graphviz_dot_and_svg()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/render/graphviz_renderer.py#L299-L410), [`render_interactive_dashboard_html()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/render/dashboard_html.py#L139-L201)
 * **검증 결과**: `strip -x` 처리된 `libcrypto_mock.so`에서 `bl`/`call` 분기 타겟 오프셋 발굴 및 `objdump -d` 역어셈블리 추출, 4-Tier Graphviz 클러스터 생성, TUI/Mermaid/FlameGraph 출력은 정상 동작하나(`TEST-04..10`, `ADV-TEST-07`, `ADV-TEST-11 PASS`), 특정 심볼/오프셋을 동적으로 조회할 때의 API 연동 결함(결함 #4)이 발견되었다.
 
 ### Phase 5: 6-Tool MCP 서버, 10-Endpoint REST API 및 멀티스레드 동시성 검증 (집중 반증 대상)
-* **검증 대상**: [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L328-L514), [`MCPGatewayServer`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L3749-L4160), [`start_background_rest_server()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L4163-L4300)
-* **검증 결과**: 기존 `TEST-11` 및 `ADV-TEST-09`는 통과하였으나, 실제 동시성 경쟁 조건과 MCP/JSON-RPC 2.0 표준 규격으로 교차 반증한 결과 **치명적 결함 4건(결함 #1 ~ #4)**이 적발되었다(3절에 상세 기술).
+* **검증 대상**: [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L67-L195), [`MCPGatewayServer`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/gateway/mcp_server.py#L158-L485), [`start_background_rest_server()`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/gateway/rest_server.py#L424-L438)
+* **검증 결과**: 기존 `TEST-11` 및 `ADV-TEST-09`는 통과하였으나, 실제 동시성 경쟁 조건과 MCP/JSON-RPC 2.0 표준 규격으로 교차 반증한 결과 <strong>치명적 결함 4건(결함 #1 ~ #4)</strong>이 적발되었다(3절에 상세 기술).
 
 ### Phase 6: 실물 타겟 커널(`ebpf-tracer-v2.0.0`) Verifier 및 라이브 루프백 브릿지 검증
-* **검증 대상**: [`test_adv_12_target_kernel_live_verifier_and_loopback_readiness`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L2269-L2365) 및 [`mock_server.cpp`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp#L115-L130)
-* **검증 결과**: `/tmp/kray_agent_09`에서 최초 실행 시 `ADV-TEST-12`가 `[Errno 61] Connection refused`로 실패하는 현상을 포착하여 **프로세스 기동 레이스 컨디션 및 CLI 플래그 불일치 결함(결함 #5)**을 적발하였다.
+* **검증 대상**: [`test_adv_12_target_kernel_live_verifier_and_loopback_readiness`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L2418-L2530) 및 [`mock_server.cpp`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp#L115-L130)
+* **검증 결과**: `/tmp/kray_agent_09`에서 최초 실행 시 `ADV-TEST-12`가 `[Errno 61] Connection refused`로 실패하는 현상을 포착하여 <strong>프로세스 기동 레이스 컨디션 및 CLI 플래그 불일치 결함(결함 #5)</strong>을 적발하였다.
 
 ---
 
@@ -8175,7 +8237,7 @@ def decode_event_metadata(ev: KrayEvent) -> Dict[str, Any]:
 ### 결함 #1: `RequestCorrelator.get_completed_traces()`의 미완료(In-Flight) 트레이스 강제 절단(Tearing) 레이스 컨디션 및 얕은 복사(Shallow Copy) 결함
 
 * **적발 위치**:
-  * [`tracer_agent.py:355-370`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L355-L370) (`RequestCorrelator.flush_expired` 및 `RequestCorrelator.get_completed_traces`)
+  * [`tracer_agent.py:355-370`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`RequestCorrelator.flush_expired` 및 `RequestCorrelator.get_completed_traces`)
   * [`test_verification_suite.py:382-386`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L382-L386), [`test_verification_suite.py:1872-1875`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L1872-L1875)
 * **원인 분석**:
   * `RequestCorrelator`는 `self._lock = threading.RLock()`을 보유하고 있으나, `get_completed_traces()` 구현이 다음과 같이 작성되어 있다:
@@ -8185,9 +8247,9 @@ def decode_event_metadata(ev: KrayEvent) -> Dict[str, Any]:
             self.flush_expired(current_ts_ns=None)
             return dict(self._completed)
     ```
-  * `flush_expired(current_ts_ns=None)` 내부의 `elif current_ts_ns is None: self._finalize_request(req_id)` 분기([`tracer_agent.py:361-362`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L361-L362))는 **타임스탬프나 `LAYER_USER_EXIT` 도달 여부와 무관하게 현재 `self._buffers`에 들어 있는 모든 진행 중인(In-Flight) `req_id`를 즉시 팝(pop)하여 `self._completed`로 이동**시킨다.
+  * `flush_expired(current_ts_ns=None)` 내부의 `elif current_ts_ns is None: self._finalize_request(req_id)` 분기([`tracer_agent.py:361-362`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py))는 **타임스탬프나 `LAYER_USER_EXIT` 도달 여부와 무관하게 현재 `self._buffers`에 들어 있는 모든 진행 중인(In-Flight) `req_id`를 즉시 팝(pop)하여 `self._completed`로 이동**시킨다.
   * 결과적으로 워커 스레드 A가 하나의 요청(`req_id`)에 대해 Layer 1(`INGRESS_NIC`), Layer 2(`KERNEL_NET`) 이벤트를 `ingest()`한 직후, HTTP 워커 스레드 B가 `GET /api/v1/traces` 또는 `get_completed_traces()`를 호출하면, 아직 Layer 3~6이 도착하지 않은 미완료 요청이 `[Layer 1, Layer 2]`만으로 강제 완료 처리된다.
-  * 직후 워커 스레드 A가 동일 `req_id`의 나머지 Layer 3, 4, 5, 6 이벤트를 `ingest()`하면 `self._buffers[req_id]`가 새로 생성되고, Layer 6 도착 시 `_finalize_request(req_id)`([`tracer_agent.py:348-350`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L348-L350))가 기존 `self._completed[req_id]`를 덮어써 버리므로 **최종 완료된 트레이스에서 Layer 1~2가 영구 증발(`[3, 4, 5, 6]`만 남음)**한다!
+  * 직후 워커 스레드 A가 동일 `req_id`의 나머지 Layer 3, 4, 5, 6 이벤트를 `ingest()`하면 `self._buffers[req_id]`가 새로 생성되고, Layer 6 도착 시 `_finalize_request(req_id)`([`tracer_agent.py:348-350`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py))가 기존 `self._completed[req_id]`를 덮어써 버리므로 <strong>최종 완료된 트레이스에서 Layer 1~2가 영구 증발(`[3, 4, 5, 6]`만 남음)</strong>한다!
   * 또한 `return dict(self._completed)`는 외부 딕셔너리만 얕은 복사(Shallow Copy)하므로 내부 `List[KrayEvent]`는 호출자 간에 공유되며, `RequestCorrelator`에 명세서/인터페이스 호환 메서드(`ingest_event`, `flush_ready`, `_active` 프로퍼티)가 누락되어 있다.
   * **기존 테스트(`ADV-TEST-09`)의 사각지대**: [`test_verification_suite.py:1872-1875`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L1872-L1875)는 2개 이벤트(`layer_type=1`, `layer_type=6`)만 주입하고 `_ = correlator.get_completed_traces()` 반환값을 전혀 검증하지 않아 이 트레이스 절단(Trace Tearing) 버그를 놓쳤다.
 * **반증 재현 코드**:
@@ -8211,33 +8273,33 @@ def decode_event_metadata(ev: KrayEvent) -> Dict[str, Any]:
 ### 결함 #2: `MCPGatewayServer` 및 `RestHandler`의 비동기화(Unlocked) 상태 읽기, 공유 파일 덮어쓰기 경합 및 `0ms` 핫리로드 블로킹
 
 * **적발 위치**:
-  * [`tracer_agent.py:1534-1564`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1534-L1564) (`MCPGatewayServer.capture_trace`)
-  * [`tracer_agent.py:1609-1641`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1609-L1641) (`MCPGatewayServer.handle_jsonrpc`)
-  * [`tracer_agent.py:1666-1715`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1666-L1715) (`RestHandler.do_GET`)
+  * [`tracer_agent.py:1534-1564`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`MCPGatewayServer.capture_trace`)
+  * [`tracer_agent.py:1609-1641`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`MCPGatewayServer.handle_jsonrpc`)
+  * [`tracer_agent.py:1666-1715`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`RestHandler.do_GET`)
 * **원인 분석**:
-  * `RestHandler.do_GET`의 `/api/v1/health`([`tracer_agent.py:1674`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1674))는 `mcp_gateway._lock`을 획득하지 않은 채 `mcp_gateway.runtime_cfg` 딕셔너리를 직접 직렬화하며, `/api/v1/traces/latest`, `/api/v1/network-layers`, `/api/v1/inspect` 역시 락 없이 `mcp_gateway.latest_diagnosis`를 읽는다.
-  * `GET /`([`tracer_agent.py:1708-1709`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1708-L1709))는 락 없이 디스크의 `trace_dashboard.html`을 읽는 동안 다른 워커 스레드의 `capture_trace()`가 동일 파일(`self.work_dir / "trace_dashboard.html"`)을 덮어쓰므로 파일 I/O 경합이 발생한다.
-  * 반대로 `capture_trace()`([`tracer_agent.py:1541`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1541))는 무거운 외부 프로세스(`objdump -d`, `dot -Tsvg`)를 실행하는 내내 `self._lock`을 독점 보유하므로, 캡처 실행 중에 들어오는 `PUT /api/v1/config` 또는 `ebpf_configure_target` 호출이 블로킹되어 명세서의 **`0ms` 무블로킹 핫리로드 계약**을 위반한다.
+  * `RestHandler.do_GET`의 `/api/v1/health`([`tracer_agent.py:1674`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py))는 `mcp_gateway._lock`을 획득하지 않은 채 `mcp_gateway.runtime_cfg` 딕셔너리를 직접 직렬화하며, `/api/v1/traces/latest`, `/api/v1/network-layers`, `/api/v1/inspect` 역시 락 없이 `mcp_gateway.latest_diagnosis`를 읽는다.
+  * `GET /`([`tracer_agent.py:1708-1709`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py))는 락 없이 디스크의 `trace_dashboard.html`을 읽는 동안 다른 워커 스레드의 `capture_trace()`가 동일 파일(`self.work_dir / "trace_dashboard.html"`)을 덮어쓰므로 파일 I/O 경합이 발생한다.
+  * 반대로 `capture_trace()`([`tracer_agent.py:1541`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py))는 무거운 외부 프로세스(`objdump -d`, `dot -Tsvg`)를 실행하는 내내 `self._lock`을 독점 보유하므로, 캡처 실행 중에 들어오는 `PUT /api/v1/config` 또는 `ebpf_configure_target` 호출이 블로킹되어 명세서의 **`0ms` 무블로킹 핫리로드 계약**을 위반한다.
 
 ---
 
 ### 결함 #3: MCP JSON-RPC 2.0 표준 프로토콜 위반 (`notifications/initialized`, `inputSchema`, `-32700`, `-32600`, `-32602` 미지원)
 
 * **적발 위치**:
-  * [`tracer_agent.py:1565-1650`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1565-L1650) (`MCPGatewayServer.handle_jsonrpc`)
-  * [`tracer_agent.py:1736-1766`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1736-L1766) (`RestHandler.do_POST` `/mcp`)
-  * [`tracer_agent.py:1890-1897`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1890-L1897) (`main` `--serve mcp` 루프)
+  * [`tracer_agent.py:1565-1650`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`MCPGatewayServer.handle_jsonrpc`)
+  * [`tracer_agent.py:1736-1766`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`RestHandler.do_POST` `/mcp`)
+  * [`tracer_agent.py:1890-1897`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`main` `--serve mcp` 루프)
 * **원인 분석**:
   1. **초기화 핸드셰이크 알림(`notifications/initialized`) 거부**: Claude Desktop, Cursor, Antigravity 등 표준 MCP 클라이언트는 `initialize` 응답 수신 직후 `{"jsonrpc": "2.0", "method": "notifications/initialized"}`를 전송한다. 그러나 `handle_jsonrpc`는 이를 처리하지 않고 `-32601 Unknown method notifications/initialized` 에러를 반환하여 세션 초기화를 중단시킨다 (`ping` 메서드도 미지원).
-  2. **`tools/list`의 `inputSchema` 누락**: [`tracer_agent.py:1581-1590`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1581-L1590)에서 6개 도구가 `"name"`과 `"description"`만 반환하고 MCP 표준 필수 필드인 `"inputSchema": {"type": "object", "properties": {...}}`를 누락하여 AI 에이전트가 도구 파라미터 스키마를 인식하지 못한다.
+  2. **`tools/list`의 `inputSchema` 누락**: [`tracer_agent.py:1581-1590`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)에서 6개 도구가 `"name"`과 `"description"`만 반환하고 MCP 표준 필수 필드인 `"inputSchema": {"type": "object", "properties": {...}}`를 누락하여 AI 에이전트가 도구 파라미터 스키마를 인식하지 못한다.
   3. **`-32700 Parse error` 미처리 및 프로세스 크래시**:
-     * `--serve mcp` 표준입력 루프([`tracer_agent.py:1896`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1896))에서 잘못된 JSON 입력 시 `json.loads(line)`가 예외 처리 없이 `json.JSONDecodeError`를 발생시켜 MCP 서버 프로세스가 즉시 종료된다.
-     * `POST /mcp`([`tracer_agent.py:1744-1745`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1744-L1745))에서도 깨진 JSON 수신 시 JSON-RPC 2.0 에러 포맷(`code: -32700`)이 아닌 일반 `{"error": "Invalid JSON: ..."}`를 반환한다.
+     * `--serve mcp` 표준입력 루프([`tracer_agent.py:1896`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py))에서 잘못된 JSON 입력 시 `json.loads(line)`가 예외 처리 없이 `json.JSONDecodeError`를 발생시켜 MCP 서버 프로세스가 즉시 종료된다.
+     * `POST /mcp`([`tracer_agent.py:1744-1745`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py))에서도 깨진 JSON 수신 시 JSON-RPC 2.0 에러 포맷(`code: -32700`)이 아닌 일반 `{"error": "Invalid JSON: ..."}`를 반환한다.
   4. **`-32600 Invalid Request` 미처리**:
      * 요청이 `dict`가 아니거나(예: `[]`), `"jsonrpc": "2.0"`이 아니거나, `"method"`가 없거나 문자열이 아닐 때 `-32600 Invalid Request`를 반환하지 않고 `AttributeError`로 죽거나 `-32601 Unknown method`를 반환한다.
   5. **`-32602 Invalid params` 미처리 및 `KeyError` 크래시**:
      * `params`가 `dict`가 아닐 때, 또는 `tools/call`에서:
-       * `ebpf_compare_patches` 호출 시 `baseline_path`나 `patched_path`가 누락되면 [`tracer_agent.py:1630`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1630)에서 `KeyError: 'baseline_path'`가 발생하여 서버 스레드가 크래시한다.
+       * `ebpf_compare_patches` 호출 시 `baseline_path`나 `patched_path`가 누락되면 [`tracer_agent.py:1630`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)에서 `KeyError: 'baseline_path'`가 발생하여 서버 스레드가 크래시한다.
        * `ebpf_configure_target`에 범위 밖 포트(`port: 99999` 또는 `port: -1`)나 음수 `pid`를 전달해도 검증 없이 수용하거나 `ValueError`로 크래시한다.
        * `ebpf_capture_trace`에 허용되지 않은 `mode`, `ebpf_inspect_network_layers`에 허용되지 않은 `layer`/`proto`, `ebpf_render_topology`에 허용되지 않은 `format`을 전달해도 `-32602 Invalid params`를 반환하지 않는다.
 
@@ -8246,17 +8308,17 @@ def decode_event_metadata(ev: KrayEvent) -> Dict[str, Any]:
 ### 결함 #4: `RequestCorrelator` 실시간 트레이스와의 단절 및 `GET /api/v1/inspect` / `ebpf_inspect_code_or_asm`의 `target` 파라미터 무시
 
 * **적발 위치**:
-  * [`tracer_agent.py:1509-1648`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1509-L1648) (`MCPGatewayServer`)
-  * [`tracer_agent.py:1666-1715`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1666-L1715) (`RestHandler.do_GET`)
+  * [`tracer_agent.py:1509-1648`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`MCPGatewayServer`)
+  * [`tracer_agent.py:1666-1715`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`RestHandler.do_GET`)
 * **원인 분석**:
   1. **`RequestCorrelator` 실시간 연동 부재**: `MCPGatewayServer` 내부에 `RequestCorrelator` 인스턴스가 존재하지 않아, 실시간으로 `correlator.ingest(ev)`를 통해 유입된 `KrayEvent` 스트림(실제 병목 홉, TCP 재전송 플래그 `FLAG_TCP_RETRANSMIT`, 커널 SKB 드롭 `FLAG_SKB_DROP` 및 드롭 사유, 스레드 핸드오프, 동적 uprobe 오프셋, 링버퍼 드롭 카운트)이 `GET /api/v1/traces/latest`, `GET /api/v1/network-layers`, `ebpf_capture_trace`, `ebpf_inspect_network_layers`에 반영되지 않는다.
   2. **`target` 심볼/오프셋 동적 추출 누락**:
-     * [`tracer_agent.py:1620-1628`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1620-L1628) 및 [`tracer_agent.py:1694-1704`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1694-L1704)에서 `target="validate_auth_header"`, `target="parse_http_request"`, `target="format_http_response"`, 또는 `target="libcrypto_mock.so+0x1140"`을 요청하더라도 `BinarySymbolicator`를 호출하지 않고 오직 고정된 `execute_storage_query` 스니펫만 반환한다.
+     * [`tracer_agent.py:1620-1628`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) 및 [`tracer_agent.py:1694-1704`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)에서 `target="validate_auth_header"`, `target="parse_http_request"`, `target="format_http_response"`, 또는 `target="libcrypto_mock.so+0x1140"`을 요청하더라도 `BinarySymbolicator`를 호출하지 않고 오직 고정된 `execute_storage_query` 스니펫만 반환한다.
   3. **`ebpf_render_topology` 경로 하드코딩**:
-     * [`tracer_agent.py:1639`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1639)에서 `fast`나 `overflow` 모드로 캡처된 후에도 `mcp_trace_baseline.{fmt}` 경로만 반환하며, `format="html"`일 때 실제 파일(`trace_dashboard.html`)이 아닌 존재하지 않는 `mcp_trace_baseline.html` 경로를 반환한다.
+     * [`tracer_agent.py:1639`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)에서 `fast`나 `overflow` 모드로 캡처된 후에도 `mcp_trace_baseline.{fmt}` 경로만 반환하며, `format="html"`일 때 실제 파일(`trace_dashboard.html`)이 아닌 존재하지 않는 `mcp_trace_baseline.html` 경로를 반환한다.
   4. **`GET /api/v1/health` 필드 누락 및 미정의 `/api/*` 경로의 `200 OK` 오반환**:
      * `GET /api/v1/health`에 명세서 3.6.2절이 요구하는 로드된 모듈 목록(`loaded_modules`), 동적 uprobe 등록 상태(`registered_uprobes`), 상관관계 상태(`correlator_stats`)가 누락되어 있다.
-     * `RestHandler.do_GET`의 `else:` 분기([`tracer_agent.py:1705`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1705))가 존재하지 않는 `/api/v1/unknown` 요청에 대해서도 `404 Not Found` 대신 `200 OK` HTML을 반환한다.
+     * `RestHandler.do_GET`의 `else:` 분기([`tracer_agent.py:1705`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py))가 존재하지 않는 `/api/v1/unknown` 요청에 대해서도 `404 Not Found` 대신 `200 OK` HTML을 반환한다.
 
 ---
 
@@ -8466,7 +8528,7 @@ MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
 * **Finding 1.3 [HIGH] — Shared `parse_eth_vlan_cursor` Helper, Legacy QinQ `0x9100` (`ETH_P_QINQ1`), and Hardware VLAN Offload (`skb->vlan_tci`)**:
   * Added `ETH_P_QINQ1_HOST` (`0x9100`), factored out `parse_eth_vlan_cursor()`, and read `skb->vlan_tci & 0x0FFF` in `netif_receive_skb` when hardware VLAN RX stripping is active.
 * **Finding 1.4 [MEDIUM] — `decode_event_metadata` `vlan_id` vs. `rc` Bit-Packing Collision on `LAYER_INGRESS_NIC`**:
-  * In [`tracer_agent.py:224-235`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L224-L235), `LAYER_INGRESS_NIC` packs `vlan_id` in `ev->ip` bits `[27:16]`, so `result["rc"]` must be `0` on ingress events instead of reporting `vlan_id` as `rc`.
+  * In [`tracer_agent.py:224-235`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py), `LAYER_INGRESS_NIC` packs `vlan_id` in `ev->ip` bits `[27:16]`, so `result["rc"]` must be `0` on ingress events instead of reporting `vlan_id` as `rc`.
 
 
 ---
@@ -8633,7 +8695,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
 * **Falsification of `tracer_kernel.c`**:
   1. **Missing `nexthdr == 51` (AH) and `nexthdr == 59` (No Next Header)**: [`tracer_kernel.c:1744`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) only checks `nexthdr == 0 || nexthdr == 43 || nexthdr == 44 || nexthdr == 60`. If `nexthdr == 51` is present, the loop exits immediately and `kprobe__ipv6_rcv` drops the packet.
   2. **Loop Depth `i < 2` Truncation**: [`tracer_kernel.c:1743`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) uses `for (int i = 0; i < 2; i++)`. Any valid RFC 8200 chain with 3+ headers (such as `Hop-by-Hop (0) -> Routing (43) -> Fragment (44)` or `Hop-by-Hop (0) -> DestOpts (60) -> Routing (43) -> DestOpts (60)`) stops after the 2nd extension header and fails to reach `IPPROTO_TCP` / `IPPROTO_UDP`. Unrolling up to `i < 6` (`#pragma unroll`) is completely safe for the eBPF verifier on kernel 5.14.
-  3. **Hardcoded `40ULL << 16` L3 Header Size in `kprobe__ipv6_rcv` and `kprobe__tcp_v6_rcv`**: In [`tracer_kernel.c:1783`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) and [`tracer_kernel.c:1882`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c), `bytes_acked` encodes `(40ULL << 16)` even when extension headers increased the L3 header size to `trans_off - net_off` (e.g., `48` or `56` bytes), causing [`tracer_agent.py:678-680`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L678-L680) (`l3_hdr_bytes = (ev.bytes_acked >> 16) & 0xFF`) to report `40B` instead of the true IPv6 L3 header + extension header length!
+  3. **Hardcoded `40ULL << 16` L3 Header Size in `kprobe__ipv6_rcv` and `kprobe__tcp_v6_rcv`**: In [`tracer_kernel.c:1783`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) and [`tracer_kernel.c:1882`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c), `bytes_acked` encodes `(40ULL << 16)` even when extension headers increased the L3 header size to `trans_off - net_off` (e.g., `48` or `56` bytes), causing [`tracer_agent.py:678-680`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) (`l3_hdr_bytes = (ev.bytes_acked >> 16) & 0xFF`) to report `40B` instead of the true IPv6 L3 header + extension header length!
   4. **Miscomputed `tcp_payload_len` in `kprobe__tcp_v6_rcv` When Extension Headers Exist**: In [`tracer_kernel.c:1860-1862`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c):
      ```c
      u16 payload_len = bpf_ntohs(ip6h.payload_len);
@@ -9109,7 +9171,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
   - **Root Cause 2A (Hardcoded `IPPROTO_TCP` in `ip_output` / `ip6_output` Fallback)**: In [`kprobe__udp_sendmsg`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L943-L952), `egress_key.proto` is stored in `egress_flow_map` as `IPPROTO_UDP (17)`. When [`kprobe__ip_output`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l3_ip.bpf.c#L239-L330) or [`kprobe__ip6_output`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l3_ip.bpf.c#L332-L429) runs, `skb_egress_map.lookup(&skb_ptr)` returns `NULL`, so it falls back to `PT_REGS_PARM2(ctx)` (`sk_arg`) and calls `populate_sock_flow_key(sk_arg, &fallback_key, IPPROTO_TCP, 1)` at lines 1650 and 1802. Because `IPPROTO_TCP (6)` is hardcoded, `egress_flow_map.lookup(ekey)` at lines 1655 and 1807 **100% fails (`NULL`) for every UDP packet**. Even worse, lines 1652 and 1804 write that wrong `IPPROTO_TCP` key into `skb_egress_map[&skb_ptr]`, causing [`net_dev_queue`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L651-L674) (`TRACEPOINT_PROBE(net, net_dev_queue)`) and [`net_dev_xmit`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L676-L712) (`TRACEPOINT_PROBE(net, net_dev_xmit)`) to also fail `egress_flow_map.lookup(ekey)` and emit **zero `LAYER_IP_ROUTING` (`L3_IP`) and zero `LAYER_EGRESS_NIC` (`L2_EGRESS`) events for UDP**.
   - **Root Cause 2B (Unconnected UDP Server Socket `skc_daddr == 0, skc_dport == 0` Key Mismatch)**: For an unconnected UDP server socket (`bind(8080)`, `sendto(client_addr)`), `sk->__sk_common.skc_daddr == 0` and `skc_dport == 0` ([`net/ipv4/udp.c:1123-1135`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L1123-L1135)). However, [`kprobe__udp_sendmsg`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L943-L952) extracts the peer IP/port from `msg->msg_name` (or `tctx`) and inserts the full 4-tuple into `egress_flow_map`. Thus, reading `sk_arg` via `populate_sock_flow_key` in `kprobe__ip_output` produces `{daddr=0, dport=0}`, which still misses `egress_flow_map` even if `proto == IPPROTO_UDP`!
   - **Root Cause 2C (Hardcoded TCP Latency Baseline & Flags in `ip_output` / `ip6_output` / `net_dev_xmit`)**: For UDP, `estate->tcp_tx_ts` is `0`, so [`kprobe__ip_output`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l3_ip.bpf.c#L239-L330) (line 1660) and [`kprobe__ip6_output`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l3_ip.bpf.c#L332-L429) (line 1812) ignore `estate->sendmsg_ts` and emit a hardcoded `25000ULL` ns dummy duration, and lines 1668, 1712, and 1820 hardcode `FLAG_TCP_PSH | FLAG_TCP_ACK` on UDP packets.
-  - **Root Cause 2D (Simulator & Test Suite Blind Spot)**: [`sim_udp_unconnected_pipeline`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kernel_sim_harness.c#L842-L885) in `kernel_sim_harness.c` stops after `kprobe__udp_sendmsg` and never calls `kprobe__ip_output`, `tracepoint__net__net_dev_queue`, or `tracepoint__net__net_dev_xmit`. [`test_adv_04`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L1611-L1617) in `test_verification_suite.py` asserts `len(udp_evs) == 3`, cementing a false-positive test that hides the missing UDP L3/L2 egress events.
+  - **Root Cause 2D (Simulator & Test Suite Blind Spot)**: [`sim_udp_unconnected_pipeline`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kernel_sim_harness.c#L842-L885) in `kernel_sim_harness.c` stops after `kprobe__udp_sendmsg` and never calls `kprobe__ip_output`, `tracepoint__net__net_dev_queue`, or `tracepoint__net__net_dev_xmit`. [`test_adv_04`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L1769-L1850) in `test_verification_suite.py` asserts `len(udp_evs) == 3`, cementing a false-positive test that hides the missing UDP L3/L2 egress events.
 * **Defect 3 (High — Egress Drop Leak in `kfree_skb` Stage 1 & Premature Deletion on `NETDEV_TX_BUSY` / Multi-Segment TX in `tp_net_dev_xmit`)**:
   - **Root Cause 3A (`kfree_skb` Stage 1 Leak)**: In [`TRACEPOINT_PROBE(skb, kfree_skb)`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L462-L643), when an egress `skb` is dropped (`args->reason > 2`), Stage 1 looks up `ekey = skb_egress_map.lookup(&skb_ptr)`, emits the `FLAG_SKB_DROP` event, and immediately executes `return 0;` at line 817 **without calling `skb_egress_map.delete(&skb_ptr)`**. Because a dropped egress `skb` never reaches `tp_net_dev_xmit`, its `skb_ptr` permanently leaks in `skb_egress_map`.
   - **Root Cause 3B (`tp_net_dev_xmit` Premature Cleanup on `rc != NETDEV_TX_OK`)**: In [`net/core/dev.c:3803-3813`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/dev.c#L3803-L3813), when `ndo_start_xmit` returns `rc != NETDEV_TX_OK (0)` (e.g., `NETDEV_TX_BUSY = 0x10`), `trace_net_dev_xmit(skb, rc, dev, len)` still fires, and the Qdisc requeues the exact same `skb` (`dev_requeue_skb`) for a later `net_dev_xmit`. However, [`TRACEPOINT_PROBE(net, net_dev_xmit)`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L676-L712) unconditionally deletes both `egress_flow_map.delete(ekey)` and `skb_egress_map.delete(&skb_ptr)` even when `args->rc != 0`, breaking the retry transmission. Furthermore, unconditionally deleting `egress_flow_map.delete(ekey)` on the first segment of a multi-segment TCP write or prior to a TCP retransmission (`tcp_retransmit_skb` at [`tracer_kernel.c:1750`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c)) destroys `egress_flow_map` state needed by subsequent segments/retransmissions.
@@ -9372,7 +9434,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
   * Consequently, every kernel drop reason `>= 4` on Rocky 9.8 is misdiagnosed in [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L139-L151) (e.g., `TCP_CSUM = 9` is reported as `OTHERHOST`, `NETFILTER_DROP = 11` is reported as `IP_INHDR`, `PKT_TOO_SMALL = 8` is reported as `NETFILTER_DROP`, `SOCKET_RCVBUFF = 6` is reported as `SOCKET_FILTER`), andreasons `13..116` are missing altogether.
 * **Falsification 2 (CRITICAL — `trace_event_raw_kfree_skb` Layout, Ignored `location`/`protocol`, Hardcoded `OSI_L4_TCP`, and Stage 2/3 IPv6/UDP/L2 Blind Spots)**:
   * In Rocky Linux 9.8 [`vmlinux.h`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L117515-L117523) and [`include/trace/events/skb.h`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24-L52), `struct trace_event_raw_kfree_skb` contains `ent` (8B), `skbaddr` (8B), `location` (8B), `rx_sk` (8B), `protocol` (2B + 2B pad), and `reason` (4B).
-  * [`TRACEPOINT_PROBE(skb, kfree_skb)`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L462-L643) completely discards `args->location` (the exact kernel instruction pointer where `kfree_skb_reason` was invoked) and `args->protocol`, and hardcodes `call_depth = OSI_L4_TCP (4)` across all three stages (`lines 816, 832, 864`), making L3 IP drops (`OSI_L3_IP = 3`) impossible to emit despite [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L211-L260) checking `if cdepth in (OSI_L3_IP, OSI_L4_TCP):`.
+  * [`TRACEPOINT_PROBE(skb, kfree_skb)`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L462-L643) completely discards `args->location` (the exact kernel instruction pointer where `kfree_skb_reason` was invoked) and `args->protocol`, and hardcodes `call_depth = OSI_L4_TCP (4)` across all three stages (`lines 816, 832, 864`), making L3 IP drops (`OSI_L3_IP = 3`) impossible to emit despite [`decode_event_metadata`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/abi/metadata_decoder.py#L136-L176) checking `if cdepth in (OSI_L3_IP, OSI_L4_TCP):`.
   * Stage 2 (`rx_sk`) hardcodes `IPPROTO_TCP` and `is_egress = 0`, and Stage 3 (`skb` header parse) only parses IPv4 + TCP (`iph.protocol == IPPROTO_TCP`), completely failing on IPv6 drops, UDP drops, and early L2/L3 drops where `skb->network_header` is unset (`0` or `0xFFFF`).
 * **Falsification 3 (HIGH — `tp_kfree_skb` Drop Reason Filtering Rejects Valid `SKB_DROP_REASON_NOT_SPECIFIED == 2` Drops & Leaks `skb_egress_map`)**:
   * In Rocky 9.8 [`net/core/skbuff.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/skbuff.c#L1035-L1052), normal packet consumption (`consume_skb` / `sk_skb_reason_drop(..., SKB_CONSUMED)`) fires `trace_consume_skb`, **never** `trace_kfree_skb`. `trace_kfree_skb` only fires on actual drops (`reason >= SKB_DROP_REASON_NOT_SPECIFIED (2)`).
@@ -9384,9 +9446,9 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
   * Worse, [`TRACEPOINT_PROBE(net, net_dev_xmit)`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L676-L712) deletes `egress_flow_map.delete(ekey)` as soon as the **first** transmission leaves the NIC! When the RTO or fast-retransmit timer fires later (`tcp_retransmit_skb`), `egress_flow_map[ekey]` has already been deleted and `ingress_flow_map[key]` has the reversed tuple—meaning **100% of real post-xmit server TCP retransmissions are silently dropped by `tracer_kernel.c`**!
   * Additionally, `tcp_retransmit_skb` hardcodes `key.family = AF_INET` and ignores `args->family`, `args->saddr_v6`, and `args->daddr_v6`.
 * **Falsification 5 (CRITICAL — `RequestCorrelator` & `run_tracer_pipeline` Hardcode `retransmits: 0` and `skb_drops: 0`, Mis-sort Egress Drops/Retransmits, and Stall on L3/L4 Drops)**:
-  * In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1596-L1599), `run_tracer_pipeline` hardcodes `"retransmits": 0`, `"skb_drops": 0`, `"input_verdict": "PASS"`, and `"output_verdict": "PASS"` in `ai_diagnosis.json` (`network_layer_diagnostics["layers"]["L4"]`), completely ignoring actual `FLAG_SKB_DROP` and `FLAG_TCP_RETRANSMIT` events in `trace_events`!
-  * In [`RequestCorrelator._finalize_request`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L470-L498), events are sorted by `(int(e.layer_type), int(e.timestamp), int(e.is_return))`. Because [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) emits `LAYER_KERNEL_NET (2)` even for **egress** retransmissions and **egress** `skb_egress_map` drops, sorting by `layer_type` first teleports egress drops/retransmits (which occurred after `LAYER_USER_EXIT = 5`) backwards in time before `LAYER_USER_ENTRY (3)`!
-  * In [`RequestCorrelator.ingest`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L438-L466), an ingress packet dropped at L3/L4 (`FLAG_SKB_DROP`) never reaches `LAYER_USER_EXIT` or `LAYER_EGRESS_NIC`, so `_exit_seen_ts` is never set; the dropped request stalls in `_buffers` for `4 * grace_window_ns` (200ms) and exposes no summary attributes (`dropped`, `drop_reason`, `retransmit_count`) on the completed trace or diagnosis report.
+  * In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py), `run_tracer_pipeline` hardcodes `"retransmits": 0`, `"skb_drops": 0`, `"input_verdict": "PASS"`, and `"output_verdict": "PASS"` in `ai_diagnosis.json` (`network_layer_diagnostics["layers"]["L4"]`), completely ignoring actual `FLAG_SKB_DROP` and `FLAG_TCP_RETRANSMIT` events in `trace_events`!
+  * In [`RequestCorrelator._finalize_request`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L150-L184), events are sorted by `(int(e.layer_type), int(e.timestamp), int(e.is_return))`. Because [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) emits `LAYER_KERNEL_NET (2)` even for **egress** retransmissions and **egress** `skb_egress_map` drops, sorting by `layer_type` first teleports egress drops/retransmits (which occurred after `LAYER_USER_EXIT = 5`) backwards in time before `LAYER_USER_ENTRY (3)`!
+  * In [`RequestCorrelator.ingest`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L111-L149), an ingress packet dropped at L3/L4 (`FLAG_SKB_DROP`) never reaches `LAYER_USER_EXIT` or `LAYER_EGRESS_NIC`, so `_exit_seen_ts` is never set; the dropped request stalls in `_buffers` for `4 * grace_window_ns` (200ms) and exposes no summary attributes (`dropped`, `drop_reason`, `retransmit_count`) on the completed trace or diagnosis report.
 
 ---
 
@@ -9481,7 +9543,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
     }
     ```
   * On the traced server (`inet_sport == target_port`), `key` built from `args` has `saddr = ServerIP, daddr = ClientIP, sport = ServerPort, dport = ClientPort`.
-  * That is the **egress** key orientation (`is_egress = 1` in [`populate_sock_flow_key`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L433-L476))!
+  * That is the **egress** key orientation (`is_egress = 1` in [`populate_sock_flow_key`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L508-L551))!
   * `ingress_flow_map` is always keyed in the **ingress** wire orientation (`saddr = ClientIP, daddr = ServerIP, sport = ClientPort, dport = ServerPort`, per [`populate_sock_flow_key(..., is_egress=0)`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L433-L476) and [`tcp_v4_rcv`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L19-L136)).
   * Therefore, `ingress_flow_map.lookup(&key)` in `tcp_retransmit_skb` **never matches a server socket** unless `saddr/daddr` and `sport/dport` are swapped!
 * **Conflict 3B (`net_dev_xmit` Deletes `egress_flow_map` Before Any Real Retransmission Can Happen!)**:
@@ -9510,7 +9572,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
 #### 4. `RequestCorrelator` & `build_ai_diagnosis_report` (`run_tracer_pipeline`) Blind Spots in `tracer_agent.py`
 
 * **Conflict 4A (`run_tracer_pipeline` Hardcodes `retransmits: 0` and `skb_drops: 0` in `ai_diagnosis.json`)**:
-  * In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1590-L1605):
+  * In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py):
     ```python
     "L4": {
         "status": "HEALTHY",
@@ -9527,14 +9589,14 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
   * Even when `trace_events` contains `FLAG_SKB_DROP` (`0x10`) or `FLAG_TCP_RETRANSMIT` (`0x08`) events, `run_tracer_pipeline` (`lines 1500-1710`) and `correlate_and_symbolicate_sim_events` (`lines 714-795`) **never inspect `FLAG_SKB_DROP` or `FLAG_TCP_RETRANSMIT`**!
   * As a result, `ai_diagnosis.json` always reports `"retransmits": 0`, `"skb_drops": 0`, `"status": "HEALTHY"`, and `"input_verdict": "PASS"` even when the packet was dropped in the kernel or retransmitted 5 times!
 * **Conflict 4B (`RequestCorrelator._finalize_request` Out-of-Order Sorting of Egress Drops & Retransmits)**:
-  * In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L413):
+  * In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py):
     ```python
     events_list.sort(key=lambda e: (int(e.layer_type), int(e.timestamp), int(e.is_return)))
     ```
   * When an egress packet is dropped in Stage 1 of `tp_kfree_skb` (`skb_egress_map` match, [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c)) or retransmitted on egress in `tcp_retransmit_skb` (`egress_flow_map` match, [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c)), `tracer_kernel.c` emits `layer_type = LAYER_KERNEL_NET (2)`.
   * Because `RequestCorrelator._finalize_request` sorts by `layer_type` before `timestamp`, an egress drop or egress retransmit occurring at `t = 5000ns` (after `LAYER_USER_EXIT = 5` at `t = 4000ns`) is placed at index `layer_type = 2` **before** `LAYER_USER_ENTRY (3)` (`t = 1000ns`)!
 * **Conflict 4C (`RequestCorrelator` Drop Stall & Missing Drop/Retransmit Forensics Summary)**:
-  * In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L383-L429), when an ingress packet is dropped at L3/L4 (`FLAG_SKB_DROP`) and never reaches `L2_EGRESS` (`LAYER_EGRESS_NIC` + `OSI_L2_DATALINK`), `_exit_seen_ts` is never recorded on `req_id`.
+  * In [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py), when an ingress packet is dropped at L3/L4 (`FLAG_SKB_DROP`) and never reaches `L2_EGRESS` (`LAYER_EGRESS_NIC` + `OSI_L2_DATALINK`), `_exit_seen_ts` is never recorded on `req_id`.
   * Setting `self._exit_seen_ts[req_id] = int(event.timestamp)` when `int(event.flags) & FLAG_SKB_DROP` is ingested allows `flush_expired` to finalize dropped requests within a single `grace_window_ns` (after any trailing forensic events) instead of stalling for `4 * grace_window_ns`, and `RequestCorrelator` should record per-request drop/retransmit forensic summaries (`request_forensics[req_id]`).
 
 ---
@@ -9720,7 +9782,7 @@ And in [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wir
 
 ---
 
-#### Diff 2: [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L139-L151), [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L328-L514), and [`run_tracer_pipeline`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2780-L3655)
+#### Diff 2: [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L139-L151), [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L67-L195), and [`run_tracer_pipeline`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/runtime/pipeline.py#L67-L205)
 
 * Update `SKB_DROP_REASON_MAP` to match Rocky Linux 9.8 (`5.14.0-687.10.1.el9_8.0.1.aarch64`) [`vmlinux.h`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L23324-L23444).
 * Track per-request `retransmit_count`, `skb_drops`, and `drop_reasons` in `RequestCorrelator` and mark `_exit_seen_ts` when `FLAG_SKB_DROP` arrives so dropped packets do not stall for `4 * grace_window_ns`.
@@ -9780,7 +9842,7 @@ And in [`tracer_kernel.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wir
  }
 ```
 
-And in [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L375-L445):
+And in [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/correlator/request_correlator.py#L67-L195):
 ```diff
 --- a/tracer_agent.py
 +++ b/tracer_agent.py
@@ -9827,7 +9889,7 @@ And in [`RequestCorrelator`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-w
          return events_list
 ```
 
-And in [`run_tracer_pipeline`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2780-L3655):
+And in [`run_tracer_pipeline`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/runtime/pipeline.py#L67-L205):
 ```diff
 --- a/tracer_agent.py
 +++ b/tracer_agent.py
@@ -10496,8 +10558,8 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
 #### 6. Critical Flaw #5: User-Space `correlate_and_symbolicate_sim_events` (`tracer_agent.py`) Hardcodes `tid == 10425`, Hardcodes `"execute_storage_query"`, Ignores `OSI_L6_PRE_COMPUTE` Off-CPU Events, and Hardcodes `sched_runq_ms` / `sched_lock_ms` in `run_tracer_pipeline`
 * **Spec Contract ([`PROMPT_SPEC.md:716`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md#L716) & [`PROMPT_SPEC.md:925`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md#L925))**:
   * Requires `tracer_agent.py` to subtract direct child `OSI_L5_SYSCALL_MEM (6)` and `OSI_L6_PRE_COMPUTE (8)` wait events inside `[t_entry, t_return]` (or use the kernel-maintained `acc_off_cpu_ns` snapshot delta exported by `trace_uprobe_entry` / `trace_uprobe_return`) to separate `pure_on_cpu_compute_ms` and `off_cpu_io_wait_ms` for any traced function on any thread.
-* **Actual Implementation in [`tracer_agent.py:746-785`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L746-L785)**:
-  * At [`tracer_agent.py:747-751`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L747-L751):
+* **Actual Implementation in [`tracer_agent.py:746-785`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)**:
+  * At [`tracer_agent.py:747-751`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py):
     ```python
     worker_bio_ns = 0
     for ev in trace_events:
@@ -10505,7 +10567,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
         if int(ev.layer_type) == LAYER_USER_ENTRY and int(ev.call_depth) == OSI_L5_SYSCALL_MEM and int(ev.tid) == 10425:
             worker_bio_ns += int(ev.duration_ns)
     ```
-  * And at [`tracer_agent.py:770`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L770):
+  * And at [`tracer_agent.py:770`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py):
     ```python
     off_cpu_ns = worker_bio_ns if resolved["symbol"] == "execute_storage_query" else 0
     ```
@@ -10513,7 +10575,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
     1. **Mock-Pass Hardcoding of `tid == 10425` and `symbol == "execute_storage_query"`**: Any other worker thread TID (e.g., `20002`, `30001`, or forked child) or any other user function that sleeps on a mutex/condvar/futex (`OSI_L6_PRE_COMPUTE` at `call_depth > 0`) or performs Block I/O gets `off_cpu_ns = 0`!
     2. **Kernel Already Computes Exact Per-Function Off-CPU Delta via `fn_off_cpu_snap[depth]`**: Look at [`trace_uprobe_entry` (`tracer_kernel.c:1447-1461`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L19-L149), which stores `tctx->fn_off_cpu_snap[depth] = tctx->acc_off_cpu_ns;` and emits `off_cpu_snap` in `ev.duration_ns` of the `LAYER_USER_ENTRY` event! However, [`trace_uprobe_return` (`tracer_kernel.c:1464-1509`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L270-L274) never reads `tctx->acc_off_cpu_ns - tctx->fn_off_cpu_snap[depth]`, and `correlate_and_symbolicate_sim_events` completely ignores both `ev.duration_ns` on `LAYER_USER_ENTRY` and `OSI_L6_PRE_COMPUTE` events during `[t_entry, t_return]`!
     3. **Double-Counting Hazard Between `OSI_L5_SYSCALL_MEM` and `OSI_L6_PRE_COMPUTE` Inside `[t_entry, t_return]`**: In [`kernel_sim_harness.c:660-678`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kernel_sim_harness.c#L660-L678), while `execute_storage_query` is at `call_depth == 1`, the worker sleeps for `bio_ns` (`18,220,000 ns`). `block_rq_complete` emits `OSI_L5_SYSCALL_MEM` with `duration_ns = 18,220,000`, AND `sched_switch` emits `OSI_L6_PRE_COMPUTE` with `duration_ns = total_off_cpu_ns = 18,220,000`! Because `total_off_cpu_ns` (`now - off_cpu_enter_ts`) encompasses the entire sleep window of the Block I/O + post-wakeup runqueue latency (`runq_ns`), `OSI_L6_PRE_COMPUTE` (`total_off_cpu_ns`) is the **total Off-CPU time** of that function call, whereas `OSI_L5_SYSCALL_MEM` (`bio_ns`) is the Block I/O sub-component of that sleep!
-    4. **Hardcoded `sched_runq_ms` and `sched_lock_ms` in [`run_tracer_pipeline` (`tracer_agent.py:1358-1363`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1358-L1363)**:
+    4. **Hardcoded `sched_runq_ms` and `sched_lock_ms` in [`run_tracer_pipeline` (`tracer_agent.py:1358-1363`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)**:
        * Lines 1359–1360 hardcode `sched_runq_ms = 0.065` and `sched_lock_ms = 0.115` instead of extracting them from the `OSI_L6_PRE_COMPUTE` event decoded in `c_harness_result["events"]` (`meta["lock_wait_ns"] / 1e6` and `ev.duration_ns / 1e6`)!
 
 ---
@@ -10641,7 +10703,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
          u64 total_off_cpu_ns = nctx->off_cpu_enter_ts ? (now - nctx->off_cpu_enter_ts) : runq_ns;
 ```
 
-##### B. [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L745-L785) — Remove Hardcoded `tid == 10425` / `"execute_storage_query"` and Extract Real Scheduler Wait Metrics
+##### B. [`tracer_agent.py`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) — Remove Hardcoded `tid == 10425` / `"execute_storage_query"` and Extract Real Scheduler Wait Metrics
 ```diff
 --- a/tracer_agent.py
 +++ b/tracer_agent.py
@@ -10679,7 +10741,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
 +            off_cpu_ns = max(sched_off_cpu_ns, bio_off_cpu_ns)
              on_cpu_ns = max(0, total_dur_ns - off_cpu_ns)
 ```
-And in [`run_tracer_pipeline` (`tracer_agent.py:1358-1363`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1358-L1363), derive `sched_runq_ms` and `sched_lock_ms` from the pre-compute (`call_depth == OSI_L6_PRE_COMPUTE`) handoff event in `c_harness_result["events"]` when available, falling back to `0.065` / `0.115` only when no handoff event is present.
+And in [`run_tracer_pipeline` (`tracer_agent.py:1358-1363`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py), derive `sched_runq_ms` and `sched_lock_ms` from the pre-compute (`call_depth == OSI_L6_PRE_COMPUTE`) handoff event in `c_harness_result["events"]` when available, falling back to `0.065` / `0.115` only when no handoff event is present.
 
 
 ---
@@ -10712,7 +10774,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
   * `publish_handoff_slot` records `req_id`, `now`, `waker_tid`, and network 4-tuple in `pending_handoff_map` using an 8-slot ringbuffer.
   * `sys_exit_futex` claims the oldest unconsumed slot for the waking worker thread.
   * If `ret == -EAGAIN` (-11), the worker thread retried without sleeping, which must still claim handoff if available.
-* [`tracer_agent.py:1020-1080`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L1020-L1080):
+* [`tracer_agent.py:1020-1080`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py):
   * `_finalize_request` builds `seven_layer_matrix`:
   * If no explicit futex event occurred because `acceptor_tid == worker_tid`, `L6_PRE_COMPUTE_GATE` is synthesized between `L5_SYSCALL_MEMCPY` and `L7_APP_ALU` with duration computed from `first_uprobe_ts - last_l5_ts`.
 * [`test_verification_suite.py:380-420`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py#L380-L420):
@@ -10776,7 +10838,7 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
 * **Defect 15-3 — `run_tracer_pipeline` & `run_c_harness_wire_to_code_pipeline` Ignored `ev->drop_count` and `drop_cnt_map[0]`**:
   * [`compute_final_drop_count`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L188-L199) existed in `tracer_agent.py` but was not called in `run_tracer_pipeline`, which previously hardcoded `final_drop_count = int(simulate_drops)`. Wiring `correlator.max_event_drop_count` and `lib.sim_get_drop_count()` into `compute_final_drop_count()` ensures real C ringbuf drops propagate end-to-end into `ai_diagnosis.json`.
 * **Defect 15-4 — Saturating 32-Bit `ev->drop_count` Cast in `emit_kray_event`**:
-  * Caps `*cnt` at `0xFFFFFFFFU` before assigning `ev->drop_count` so $2^{32}$ ringbuf drops never wrap around to `0`.
+  * Caps `*cnt` at `0xFFFFFFFFU` before assigning `ev->drop_count` so $`2^{32}`$ ringbuf drops never wrap around to `0`.
 * **Defect 15-5 & 15-6 — Late Out-of-Order Events Arriving After `L2_EGRESS` Finalization & `max_inflight` LRU Bound**:
   * When `req_id` is already in `self._completed` and a delayed event (`L4_EGRESS` or `L7_FUNC_EXIT`) arrives on another CPU, `ingest()` now immediately merges and re-finalizes `self._completed[req_id]`.
   * Added `max_inflight = 4096` LRU eviction on `self._buffers` and updated `_first_seen_ts[req_id]` with `min()` across out-of-order timestamps.
@@ -10937,16 +10999,16 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
 
 ### FALSIFIED-17-04: `--mode live` in `tracer_agent.py` Is a Dead CLI Flag That Silently Runs User-Space Simulation Instead of Live eBPF Attachment
 * **Target Files & Lines**:
-  * [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2234-L2274)
+  * [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)
   * [PROMPT_SPEC.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md#L452)
   * [PROMPT_SPEC.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md#L743-L747)
   * [PROMPT_SPEC.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md#L945)
 * **Evidence & Falsification**:
   * [PROMPT_SPEC.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md#L743-L747) states that `tracer_agent.py` supports `--mode live` (converting `TRACEPOINT_PROBE` / `BPF_RINGBUF_OUTPUT`, parsing `/proc/kallsyms` at runtime via a Symbol Auto-Resolver, falling back to `XDP_FLAGS_SKB_MODE` on `lo`, and dynamically attaching uprobes/uretprobes).
-  * Inspecting [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2234-L2274) reveals that `--mode` (`choices=["live", "simulate"]`, default `"simulate"`) is parsed into `args.mode` at line 2234, **and is never read anywhere in the entire file**.
+  * Inspecting [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) reveals that `--mode` (`choices=["live", "simulate"]`, default `"simulate"`) is parsed into `args.mode` at line 2234, **and is never read anywhere in the entire file**.
   * Whether the user runs `python3 tracer_agent.py --mode live` or `--mode simulate`, `main()` unconditionally calls `run_tracer_pipeline(...)` without `args.mode`, which executes `KernelSimBridge` (`libtracer_kernel_sim.so` user-space C simulation) and never loads or attaches any BPF program into the kernel.
 * **Recommended Fix**:
-  * Pass `mode=args.mode` into `run_tracer_pipeline()` in [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py#L2260-L2274) and implement a live BPF loader backend (or explicitly raise a clear error if `--mode live` is requested when live BPF attachment is not active, rather than silently spoofing live kernel execution with `KernelSimBridge`).
+  * Pass `mode=args.mode` into `run_tracer_pipeline()` in [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) and implement a live BPF loader backend (or explicitly raise a clear error if `--mode live` is requested when live BPF attachment is not active, rather than silently spoofing live kernel execution with `KernelSimBridge`).
 
 ---
 
@@ -11110,9 +11172,9 @@ Cross-examination of [`PROMPT_SPEC.md`](file:///Users/flynn_macpro/githubs/dev-t
 ### 1. Executive Summary of Falsifications
 
 * **Flaw 19-1 — FlameGraph (`export_collapsed_stacks` / `render_flamegraph_folded`) Exclusive Self-Time vs. Inclusive Time Double-Counting**:
-  * Reconstructed per-TID call hierarchies using `call_depth` and computed exclusive self-time $\text{self\_us}(A) = \max(0, \text{inclusive\_us}(A) - \sum \text{children\_us})$ so parent `A` (`100us`) calling child `B` (`80us`) emits `A 20` and `A;B 80` (summing to `100us` in `flamegraph.pl` instead of `180us`).
+  * Reconstructed per-TID call hierarchies using `call_depth` and computed exclusive self-time $`\text{self\_us}(A) = \max(0, \text{inclusive\_us}(A) - \sum \text{children\_us})`$ so parent `A` (`100us`) calling child `B` (`80us`) emits `A 20` and `A;B 80` (summing to `100us` in `flamegraph.pl` instead of `180us`).
 * **Flaw 19-2 — Standalone Visual Exporters (`export_chrome_trace`, `export_collapsed_stacks`, `render_graphviz_dot`, `render_graphviz_svg`, `render_web_dashboard_html`, `render_tui_snapshot`)**:
-  * Implemented `export_chrome_trace(diag)` producing valid Chrome Trace JSON (`traceEvents` with `ph: "X"`, `ts` in $\mu\text{s}$, `dur >= 0`, and proper parent-child interval containment) and exposed all standalone visual functions.
+  * Implemented `export_chrome_trace(diag)` producing valid Chrome Trace JSON (`traceEvents` with `ph: "X"`, `ts` in $`\mu\text{s}`$, `dur >= 0`, and proper parent-child interval containment) and exposed all standalone visual functions.
 * **Flaw 19-3 — C++ Template Symbols (`<`, `>`, `&`) XML/HTML/DOT/Mermaid/TUI Escaping**:
   * XML-escaped all node labels in fallback SVG (`render_graphviz_svg`), escaped `\r`/`\n`/`"` in DOT labels, stripped `<script>` and escaped `<!--` / `\u2028` / `\u2029` in `render_web_dashboard_html`, sanitized `:`/`#`/`"` in `render_mermaid_sequence`, and stripped ANSI escape sequences in `render_tui_snapshot`.
 * **Flaw 19-4 — Egress `L5_SYSCALL_MEM` Hop in `hop_timeline`, Web UI Overflow Node Click Indexing & REST CORS (`OPTIONS`)**:

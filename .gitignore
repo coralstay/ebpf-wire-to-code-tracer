@@ -26,6 +26,14 @@ __pycache__/
 *.dylib
 *.so
 mock_server
+/tracer_daemon
+/test_progs
+/vmlinux.h
+/vmlinux.h.tmp
+/dist/
+/mcp_ai_*.json
+/mcp_trace_*.dot
+/mcp_trace_*.svg
 
 # 공개 저장소 제외 (TASK-16, 2026-10-31)
 # 외부 오픈소스로 가는 심볼릭 링크와 BPF 생성물. references/는 위에서 이미 제외.

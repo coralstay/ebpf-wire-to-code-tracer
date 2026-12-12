@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+# ---
+# title: kray
+# description: eBPF-WireToCode-Tracer 통합 메인 CLI 실행 래퍼(체크아웃·심링크·PREFIX 호환)
+# authors: [antigravity]
+# license: AGPL-3.0-only
+# status: draft
+# created_date: '2026-12-12'
+# updated_date: '2026-12-12'
+# ---
+# [왜] 저장소 루트 디렉터리 `kray/`와 이름 충돌을 피하면서도 체크아웃(`./bin/kray`) 및
+#   심볼릭 링크(`~/.local/bin/kray`, `/usr/local/bin/kray`, `~/githubs/bin/kray`)에서
+#   바로 실행 가능한 메인 CLI 진입점을 제공한다(POSIX.1-2024, clig.dev).
+# [동작] 입력: CLI 인자(argv) → 처리: 심볼릭 링크 실경로 기준 패키지 루트를 sys.path에 추가하고
+#   kray.cli.kray_main.cli_main을 호출 → 출력: BSD sysexits 종료 코드.
+# [확인] test_cli_installable.py에서 직접 실행 및 심볼릭 링크 실행 검증.
+# [한계] 실제 커널 트레이싱은 Linux 호스트(로컬 또는 --host 원격)를 요구한다.
+
+"""Standalone executable shim for the primary `kray` CLI command."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_SCRIPT_PATH = Path(__file__).resolve()
+_REPO_ROOT = _SCRIPT_PATH.parent.parent
+_PREFIX_LIB = _SCRIPT_PATH.parent.parent / "lib" / "kray"
+
+for _candidate in (_PREFIX_LIB, _REPO_ROOT):
+    if (_candidate / "kray" / "__init__.py").is_file() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+from kray.cli.kray_main import cli_main
+
+if __name__ == "__main__":
+    sys.exit(cli_main())

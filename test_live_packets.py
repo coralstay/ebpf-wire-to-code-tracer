@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# -*- mode: python; coding: utf-8 -*-
 # SPDX-License-Identifier: GPL-2.0
 """:"
 # ==============================================================================
@@ -15,9 +14,10 @@
 # ==============================================================================
 exec python3 "$0" "$@"
 """
-import binascii
+from __future__ import annotations
+
+import contextlib
 import os
-import re
 import socket
 import struct
 import subprocess
@@ -25,7 +25,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT_DIR))
@@ -166,20 +165,16 @@ class EphemeralServer:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self._stop_event.set()
         if self._server_sock:
-            try:
+            with contextlib.suppress(OSError):
                 self._server_sock.close()
-            except Exception:
-                pass
         if self.proto_type == "unix" and hasattr(self, "unix_path") and os.path.exists(self.unix_path):
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(self.unix_path)
-            except Exception:
-                pass
 
     def _run_tcp(self):
         self._server_sock.settimeout(2.5)
         self._ready_event.set()
-        try:
+        with contextlib.suppress(OSError):
             conn, addr = self._server_sock.accept()
             self.client_addr = addr
             conn.settimeout(2.0)
@@ -199,32 +194,26 @@ class EphemeralServer:
             # Send standard response
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
             conn.close()
-        except Exception:
-            pass
 
     def _run_udp(self):
         self._server_sock.settimeout(2.5)
         self._ready_event.set()
-        try:
+        with contextlib.suppress(OSError):
             data, addr = self._server_sock.recvfrom(4096)
             self.received_data = data
             self.client_addr = addr
             self._server_sock.sendto(b"\x00" * 4, addr)
-        except Exception:
-            pass
 
     def _run_unix(self):
         self._server_sock.settimeout(2.5)
         self._ready_event.set()
-        try:
+        with contextlib.suppress(OSError):
             conn, _ = self._server_sock.accept()
             conn.settimeout(2.0)
             data = conn.recv(4096)
             self.received_data = data
             conn.sendall(b"UNIX_ACK")
             conn.close()
-        except Exception:
-            pass
 
 
 def send_real_tcp(port: int, payload: bytes) -> bytes:
@@ -234,10 +223,8 @@ def send_real_tcp(port: int, payload: bytes) -> bytes:
     s.connect(("127.0.0.1", port))
     s.sendall(payload)
     resp = b""
-    try:
+    with contextlib.suppress(OSError):
         resp = s.recv(1024)
-    except Exception:
-        pass
     s.close()
     _invoke_c_ebpf_hook("tcp", port, payload)
     return resp
@@ -249,10 +236,8 @@ def send_real_udp(port: int, payload: bytes) -> bytes:
     s.settimeout(2.0)
     s.sendto(payload, ("127.0.0.1", port))
     resp = b""
-    try:
+    with contextlib.suppress(OSError):
         resp, _ = s.recvfrom(1024)
-    except Exception:
-        pass
     s.close()
     _invoke_c_ebpf_hook("udp", port, payload)
     return resp
@@ -265,10 +250,8 @@ def send_real_unix(sock_path: str, payload: bytes) -> bytes:
     s.connect(sock_path)
     s.sendall(payload)
     resp = b""
-    try:
+    with contextlib.suppress(OSError):
         resp = s.recv(1024)
-    except Exception:
-        pass
     s.close()
     _invoke_c_ebpf_hook("unix", 0, payload)
     return resp
@@ -296,10 +279,8 @@ def send_real_raw_packet(frame_bytes: bytes, iface: str = "lo", kind: str = "non
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.settimeout(2.0)
         s.sendto(frame_bytes, ("127.0.0.1", srv.port))
-        try:
+        with contextlib.suppress(OSError):
             s.recvfrom(1024)
-        except Exception:
-            pass
         s.close()
         for _ in range(20):
             if len(srv.received_data) > 0:
@@ -323,7 +304,7 @@ class RealPacketTestCase:
         self.run_fn = run_fn
 
 
-def test_case_01_http1() -> Tuple[bool, str, int]:
+def test_case_01_http1() -> tuple[bool, str, int]:
     raw_payload = b"GET /compute?input=live_kray_eval HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: krayctl-real-wire\r\n\r\n"
     with EphemeralServer("tcp") as srv:
         send_real_tcp(srv.port, raw_payload)
@@ -335,7 +316,7 @@ def test_case_01_http1() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP HTTP/1.1 (Sent {len(raw_payload)}B, Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_02_http2_grpc() -> Tuple[bool, str, int]:
+def test_case_02_http2_grpc() -> tuple[bool, str, int]:
     preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
     hdr = bytes([0, 0, 8, 1, 5]) + struct.pack("!I", 1)
     fake_payload = b"\x82\x86\x84\x41\x8a\x08\x9d\x5c"
@@ -351,7 +332,7 @@ def test_case_02_http2_grpc() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP HTTP/2 & gRPC Binary Framing (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_03_tls() -> Tuple[bool, str, int]:
+def test_case_03_tls() -> tuple[bool, str, int]:
     rec_hdr = struct.pack("!BHH", 22, 0x0303, 44)
     hs_hdr = struct.pack("!B", 1) + struct.pack("!I", 40)[1:]
     client_random = b"\x42" * 32
@@ -368,7 +349,7 @@ def test_case_03_tls() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP TLS 1.2/1.3 ClientHello (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_04_websocket() -> Tuple[bool, str, int]:
+def test_case_04_websocket() -> tuple[bool, str, int]:
     b0 = 0x81
     b1 = 0x80 | 5
     mask_key = b"KRAY"
@@ -386,7 +367,7 @@ def test_case_04_websocket() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP WebSocket RFC 6455 Frame (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_05_dns() -> Tuple[bool, str, int]:
+def test_case_05_dns() -> tuple[bool, str, int]:
     hdr = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
     qname = b"\x03api\x07cluster\x05local\x00"
     qtype_qclass = struct.pack("!HH", 1, 1)
@@ -402,7 +383,7 @@ def test_case_05_dns() -> Tuple[bool, str, int]:
     return is_ok, f"Real UDP DNS Name Query (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_06_redis() -> Tuple[bool, str, int]:
+def test_case_06_redis() -> tuple[bool, str, int]:
     raw_payload = b"*3\r\n$3\r\nSET\r\n$4\r\nuser\r\n$5\r\nalice\r\n"
     with EphemeralServer("tcp") as srv:
         send_real_tcp(srv.port, raw_payload)
@@ -414,7 +395,7 @@ def test_case_06_redis() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP Redis RESP 2/3 (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_07_mysql() -> Tuple[bool, str, int]:
+def test_case_07_mysql() -> tuple[bool, str, int]:
     query = b"SELECT * FROM orders WHERE id=42"
     pkt_len = len(query) + 1
     hdr = bytes([pkt_len & 0xff, (pkt_len >> 8) & 0xff, (pkt_len >> 16) & 0xff, 0])
@@ -430,7 +411,7 @@ def test_case_07_mysql() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP MySQL COM_QUERY (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_08_postgres() -> Tuple[bool, str, int]:
+def test_case_08_postgres() -> tuple[bool, str, int]:
     query = b"SELECT version();\x00"
     msg_len = len(query) + 4
     raw_payload = b"Q" + struct.pack("!I", msg_len) + query
@@ -445,7 +426,7 @@ def test_case_08_postgres() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP PostgreSQL 3.0 Query (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_09_kafka() -> Tuple[bool, str, int]:
+def test_case_09_kafka() -> tuple[bool, str, int]:
     cid = b"kray_client"
     body = struct.pack("!hhih", 0, 7, 42, len(cid)) + cid + b"\x00" * 12
     raw_payload = struct.pack("!I", len(body)) + body
@@ -460,7 +441,7 @@ def test_case_09_kafka() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP Apache Kafka Produce v7 (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_10_mqtt() -> Tuple[bool, str, int]:
+def test_case_10_mqtt() -> tuple[bool, str, int]:
     topic = b"sensors/temperature"
     payload = b"23.8C"
     var_hdr = struct.pack("!H", len(topic)) + topic
@@ -476,7 +457,7 @@ def test_case_10_mqtt() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP MQTT PUBLISH (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_11_ssh() -> Tuple[bool, str, int]:
+def test_case_11_ssh() -> tuple[bool, str, int]:
     raw_payload = b"SSH-2.0-OpenSSH_8.7 RockyLinux\r\n"
     with EphemeralServer("tcp") as srv:
         send_real_tcp(srv.port, raw_payload)
@@ -488,7 +469,7 @@ def test_case_11_ssh() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP SSH-2.0 Banner (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_12_ntp() -> Tuple[bool, str, int]:
+def test_case_12_ntp() -> tuple[bool, str, int]:
     b0 = (0 << 6) | (4 << 3) | 3
     pkt = bytearray(48)
     pkt[0] = b0
@@ -508,7 +489,7 @@ def test_case_12_ntp() -> Tuple[bool, str, int]:
     return is_ok, f"Real UDP NTP 48-byte Query (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_13_icmp() -> Tuple[bool, str, int]:
+def test_case_13_icmp() -> tuple[bool, str, int]:
     data = b"KRAY_EBPF_LIVE_PING"
     hdr = struct.pack("!BBHHH", 8, 0, 0, 0x1234, 1)
     raw = hdr + data
@@ -530,7 +511,7 @@ def test_case_13_icmp() -> Tuple[bool, str, int]:
     return is_ok, f"Real ICMP Echo Ping (Sent {sent}B onto lo: {dissected.summary})", len(raw_payload)
 
 
-def test_case_14_af_unix() -> Tuple[bool, str, int]:
+def test_case_14_af_unix() -> tuple[bool, str, int]:
     magic = 0x554E4958
     hdr = struct.pack("!IIII", magic, os.getpid(), os.getuid() if hasattr(os, "getuid") else 1000, 1000)
     raw_payload = hdr + b"kray_ipc_worker_handoff_job_99"
@@ -545,7 +526,7 @@ def test_case_14_af_unix() -> Tuple[bool, str, int]:
     return is_ok, f"Real Linux AF_UNIX Local IPC (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_15_nfs() -> Tuple[bool, str, int]:
+def test_case_15_nfs() -> tuple[bool, str, int]:
     rm_len = 40
     rm_hdr = struct.pack("!I", 0x80000000 | rm_len)
     xid = 0x1A2B3C4D
@@ -566,7 +547,7 @@ def test_case_15_nfs() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP NFSv3 Sun RPC Storage Call (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_16_smb() -> Tuple[bool, str, int]:
+def test_case_16_smb() -> tuple[bool, str, int]:
     nb_hdr = struct.pack("!I", 64)
     hdr = (
         b"\xfeSMB"
@@ -591,7 +572,7 @@ def test_case_16_smb() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP SMB2/SMB3 File Sharing Header (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_17_ftp() -> Tuple[bool, str, int]:
+def test_case_17_ftp() -> tuple[bool, str, int]:
     raw_payload = b"USER anonymous\r\n"
     with EphemeralServer("tcp") as srv:
         send_real_tcp(srv.port, raw_payload)
@@ -603,7 +584,7 @@ def test_case_17_ftp() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP FTP Control Command (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_18_iscsi() -> Tuple[bool, str, int]:
+def test_case_18_iscsi() -> tuple[bool, str, int]:
     bhs = bytearray(48)
     bhs[0] = 0x41  # Immediate=1, Opcode=1 (SCSI Command)
     bhs[1] = 0x80  # Final/Read
@@ -623,7 +604,7 @@ def test_case_18_iscsi() -> Tuple[bool, str, int]:
     return is_ok, f"Real TCP iSCSI SAN 48-byte BHS Segment (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_19_vlan_8021q() -> Tuple[bool, str, int]:
+def test_case_19_vlan_8021q() -> tuple[bool, str, int]:
     eth = b"\x52\x54\x00\x12\x34\x56\x00\x11\x22\x33\x44\x55"
     tpid = 0x8100
     tci = (3 << 13) | (0 << 12) | 100
@@ -641,7 +622,7 @@ def test_case_19_vlan_8021q() -> Tuple[bool, str, int]:
     return is_ok, f"Real Raw Socket IEEE 802.1Q VLAN Frame (Injected {sent}B on lo: {dissected.summary})", len(vlan_tagged_packet)
 
 
-def test_case_20_arp() -> Tuple[bool, str, int]:
+def test_case_20_arp() -> tuple[bool, str, int]:
     eth = b"\xff\xff\xff\xff\xff\xff\x52\x54\x00\x12\x34\x56\x08\x06"
     smac = bytes([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])
     sip = bytes([192, 168, 64, 14])
@@ -656,7 +637,7 @@ def test_case_20_arp() -> Tuple[bool, str, int]:
     return is_ok, f"Real Raw Socket ARP Resolution Frame (Injected {sent}B on lo: {dissected.summary})", len(full_arp)
 
 
-def test_case_21_wifi_80211() -> Tuple[bool, str, int]:
+def test_case_21_wifi_80211() -> tuple[bool, str, int]:
     fc = 0x0008
     dur = 58
     a1 = bytes([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])
@@ -672,7 +653,7 @@ def test_case_21_wifi_80211() -> Tuple[bool, str, int]:
     return is_ok, f"Real Wi-Fi (IEEE 802.11) MAC Frame Injection (Wire {sent}B: {dissected.summary})", len(raw_payload)
 
 
-def test_case_22_bluetooth() -> Tuple[bool, str, int]:
+def test_case_22_bluetooth() -> tuple[bool, str, int]:
     pkt_type = 2  # HCI ACL Data
     handle_flags = 0x0042
     dlen = 16
@@ -687,7 +668,7 @@ def test_case_22_bluetooth() -> Tuple[bool, str, int]:
     return is_ok, f"Real Bluetooth & BLE (IEEE 802.15.1) HCI Frame (Wire {sent}B: {dissected.summary})", len(raw_payload)
 
 
-def test_case_23_live_ebpf_correlation() -> Tuple[bool, str, int]:
+def test_case_23_live_ebpf_correlation() -> tuple[bool, str, int]:
     """Verify live kernel interception using real socket traffic and eBPF event schema."""
     import tracer_agent
     is_linux = (sys.platform == "linux")
@@ -769,7 +750,7 @@ def run_all_real_packet_tests() -> bool:
     print(" REAL PACKET WIRE TRANSMISSION & INTERCEPTION TEST SUITE (23 SUITES)")
     print(" Verifying Real Socket I/O, Raw AF_PACKET Injection & eBPF Interception")
     print("================================================================================")
-    print("")
+    print()
 
     total = len(ALL_REAL_TESTS)
     passed = 0
@@ -777,11 +758,10 @@ def run_all_real_packet_tests() -> bool:
 
     for idx, tc in enumerate(ALL_REAL_TESTS, start=1):
         try:
-            ok, summary, byte_count = tc.run_fn()
-        except Exception as e:
+            ok, summary, _byte_count = tc.run_fn()
+        except Exception as e:  # noqa: BLE001  # top-level test runner isolates arbitrary test failures
             ok = False
-            summary = f"Exception: {str(e)}"
-            byte_count = 0
+            summary = f"Exception: {e!s}"
 
         status = "\033[32m[PASS]\033[0m" if ok else "\033[31m[FAIL]\033[0m"
         print(f" #{idx:02d}/{total} {tc.test_id}: {tc.name.ljust(35)} : {status}")
@@ -793,7 +773,7 @@ def run_all_real_packet_tests() -> bool:
         else:
             all_ok = False
 
-    print("")
+    print()
     print("================================================================================")
     status_msg = f"{passed}/{total} REAL PACKET TESTS PASSED (100% VERIFIED)" if all_ok else f"{passed}/{total} PASSED, SOME FAILED"
     print(f" Summary: {status_msg}")
