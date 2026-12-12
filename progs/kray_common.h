@@ -30,13 +30,13 @@
 #ifndef PROGS_KRAY_COMMON_H
 #define PROGS_KRAY_COMMON_H
 
-#if defined(__aarch64__) || !defined(__x86_64__)
-#ifndef __TARGET_ARCH_arm64
-#define __TARGET_ARCH_arm64
-#endif
-#else
-#ifndef __TARGET_ARCH_x86
+#if !defined(__TARGET_ARCH_arm64) && !defined(__TARGET_ARCH_x86) && \
+    !defined(__TARGET_ARCH_riscv) && !defined(__TARGET_ARCH_s390) && \
+    !defined(__TARGET_ARCH_powerpc)
+#if defined(__x86_64__)
 #define __TARGET_ARCH_x86
+#else
+#define __TARGET_ARCH_arm64
 #endif
 #endif
 
@@ -351,7 +351,7 @@ BPF_LRU_HASH(flow_meta_map, struct kray_flow_tuple_t, struct kray_flow_meta_t, 8
 
 BPF_LRU_HASH(sock_req_map, u64, struct sock_req_state_t, 8192);
 BPF_LRU_HASH(sock_role_map, u64, u8, 8192);
-BPF_RINGBUF_OUTPUT(events, 1 << 16);
+BPF_RINGBUF_OUTPUT(events, 1 << 10); /* 4 MiB default (1024 * 4096 B); override via --ringbuf-mb */
 BPF_ARRAY(drop_cnt_map, u64, 1);
 
 struct uprobe_rate_limiter_t {
@@ -362,6 +362,81 @@ struct uprobe_rate_limiter_t {
 
 BPF_ARRAY(uprobe_rate_limit_map, struct uprobe_rate_limiter_t, 1);
 BPF_PERCPU_ARRAY(kprobe_recursion_guard, u32, 1);
+#endif /* KRAY_COMMON_MAPS_DECLARED */
+#endif /* !KRAY_USER_DAEMON */
+
+/* ============================================================================
+ * Always-On In-Kernel log2 Latency Histogram & Tail Exemplar Types (DRAFT-3)
+ * Visible to BPF programs, KRAY_USER_SIM harness, and KRAY_USER_DAEMON.
+ * ============================================================================ */
+#define KRAY_HIST_LAYERS   7
+#define KRAY_HIST_BUCKETS  32
+
+#define KRAY_EXEMPLAR_FLAG_DROP     0x08U /* FLAG_SKB_DROP */
+#define KRAY_EXEMPLAR_FLAG_RETRANS  0x04U /* FLAG_TCP_RETRANSMIT */
+#define KRAY_EXEMPLAR_FLAG_RST      0x02U /* FLAG_TCP_RST (network layers only) */
+#define KRAY_EXEMPLAR_FLAGS_DEFAULT (KRAY_EXEMPLAR_FLAG_DROP | KRAY_EXEMPLAR_FLAG_RETRANS | KRAY_EXEMPLAR_FLAG_RST)
+
+struct kray_always_on_cfg_t {
+    u64 min_latency_ns;      /* Tail-latency threshold in ns (default: 10,000,000 ns = 10 ms) */
+    u32 enabled;             /* 0: full-streaming mode, 1: Always-On histogram + Exemplar mode */
+    u32 exemplar_flags_mask; /* Anomaly flags bypassing latency gate (DROP | RETRANS | RST) */
+};
+
+struct kray_always_on_stats_t {
+    u64 total_observed;      /* Total telemetry events observed in-kernel under Always-On */
+    u64 suppressed_events;   /* Normal fast events suppressed (0 B RingBuf submission) */
+    u64 exemplar_emitted;    /* Total RingBuf events submitted for triggered tail/anomaly exemplars */
+    u64 anomaly_emitted;     /* Subset of emitted events carrying anomaly flags (DROP/RETRANS/RST) */
+};
+
+struct kray_layer_hist_t {
+    u64 buckets[KRAY_HIST_BUCKETS]; /* log2(us): b[0]=<1us, b[k]=[2^(k-1),2^k)us, b[31]>=2^30us */
+    u64 count;
+    u64 sum_ns;
+    u64 max_ns;
+};
+
+struct kray_req_exemplar_t {
+    u64 stage_ns[KRAY_HIST_LAYERS]; /* Accumulated stage duration (ns) for L2..L7 indices 0..6 */
+    u64 l7_ip;                      /* Last L7 uprobe IP so exemplar preserves bottleneck symbol */
+    u32 pid;
+    u32 tid;
+    u32 parent_tid;
+    u32 saddr;
+    u32 daddr;
+    u16 sport;
+    u16 dport;
+    u8  triggered;                  /* 1 once this req_id exceeded threshold or hit an anomaly */
+    u8  anomaly_flags;              /* Observed anomaly flag bits */
+    u8  stage_mask;                 /* Bitmask (1 << layer_idx) of recorded stages */
+    u8  pad;
+};
+
+struct kray_always_on_scratch_t {
+    struct kray_event_t slots[4];
+    u32 seq;
+    u32 pad;
+};
+
+#ifndef KRAY_NOINLINE
+#if defined(__clang__) || defined(__GNUC__)
+#define KRAY_NOINLINE __attribute__((noinline))
+#else
+#define KRAY_NOINLINE
+#endif
+#endif
+
+#ifndef KRAY_USER_DAEMON
+#ifndef KRAY_ALWAYS_ON_MAPS_DECLARED
+#define KRAY_ALWAYS_ON_MAPS_DECLARED
+
+BPF_ARRAY(always_on_cfg_map, struct kray_always_on_cfg_t, 1);
+BPF_PERCPU_ARRAY(always_on_stats_map, struct kray_always_on_stats_t, 1);
+BPF_PERCPU_ARRAY(layer_hist_map, struct kray_layer_hist_t, KRAY_HIST_LAYERS);
+BPF_LRU_HASH(req_exemplar_map, u64, struct kray_req_exemplar_t, 8192);
+BPF_PERCPU_ARRAY(zero_exemplar_map, struct kray_req_exemplar_t, 1);
+BPF_PERCPU_ARRAY(always_on_scratch_map, struct kray_always_on_scratch_t, 1);
 
 static __always_inline int kprobe_enter_guard(void) {
     u32 zero = 0;
@@ -475,6 +550,264 @@ static __always_inline void populate_sock_flow_key(
     key->dport = is_egress ? rem_port : local_port;
 }
 
+static __always_inline u32 kray_log2_u64(u64 v)
+{
+    u32 r = 0;
+    if (v >> 32) { v >>= 32; r += 32; }
+    if (v >> 16) { v >>= 16; r += 16; }
+    if (v >> 8)  { v >>= 8;  r += 8;  }
+    if (v >> 4)  { v >>= 4;  r += 4;  }
+    if (v >> 2)  { v >>= 2;  r += 2;  }
+    if (v >> 1)  {           r += 1;  }
+    return r;
+}
+
+static __always_inline u32 kray_latency_bucket(u64 dur_ns)
+{
+    u64 dur_us = dur_ns / 1000ULL;
+    if (dur_us == 0)
+        return 0U;
+    u32 b = kray_log2_u64(dur_us) + 1U;
+    if (b >= KRAY_HIST_BUCKETS)
+        b = KRAY_HIST_BUCKETS - 1U;
+    return b;
+}
+
+static __always_inline u32 kray_hist_layer_idx(u8 layer_type, u8 call_depth)
+{
+    if (layer_type == LAYER_USER_FUNC)
+        return 6U; /* L7_APP */
+    if (call_depth == OSI_L2_DATALINK)
+        return 0U; /* L2_DATALINK */
+    if (call_depth == OSI_L3_IP)
+        return 1U; /* L3_IP */
+    if (call_depth == OSI_L4_TCP)
+        return 2U; /* L4_TRANSPORT */
+    if (call_depth == OSI_L4_SOCKET)
+        return 3U; /* L4.5_SOCKET */
+    if (call_depth == OSI_L5_SYSCALL_MEM)
+        return 4U; /* L5_SYSCALL */
+    if (call_depth == OSI_L6_PRE_COMPUTE)
+        return 5U; /* L6_SCHED */
+    if (call_depth == OSI_L7_APP)
+        return 6U; /* L7_APP */
+    if (layer_type == LAYER_INGRESS_NIC || layer_type == LAYER_EGRESS_NIC)
+        return 0U;
+    if (layer_type == LAYER_USER_ENTRY || layer_type == LAYER_USER_EXIT)
+        return 3U;
+    return 2U;
+}
+
+static __always_inline int kray_ringbuf_emit_raw(const struct kray_event_t *src)
+{
+    u32 zero = 0;
+    struct kray_event_t *ev = events.ringbuf_reserve(sizeof(struct kray_event_t));
+    if (!ev) {
+        u64 *cnt = drop_cnt_map.lookup(&zero);
+        if (cnt)
+            __sync_fetch_and_add(cnt, 1);
+        return 0;
+    }
+    u64 *cnt = drop_cnt_map.lookup(&zero);
+    ev->req_id      = src->req_id;
+    ev->ip          = src->ip;
+    ev->timestamp   = src->timestamp;
+    ev->duration_ns = src->duration_ns;
+    ev->pid         = src->pid;
+    ev->tid         = src->tid;
+    ev->parent_tid  = src->parent_tid;
+    ev->src_ip      = src->src_ip;
+    ev->dst_ip      = src->dst_ip;
+    ev->src_port    = src->src_port;
+    ev->dst_port    = src->dst_port;
+    ev->layer_type  = src->layer_type;
+    ev->is_return   = src->is_return;
+    ev->call_depth  = src->call_depth;
+    ev->flags       = src->flags;
+    ev->drop_count  = cnt ? (u32)(*cnt) : 0;
+    events.ringbuf_submit(ev, 0);
+    return 1;
+}
+
+static __always_inline int kray_emit_backfill_stage(
+    u64 req_id, u64 ts, u32 stage_idx, u64 stage_dur, const struct kray_req_exemplar_t *ex)
+{
+    if (stage_dur == 0)
+        return 0;
+    u32 zero = 0;
+    struct kray_event_t *ev = events.ringbuf_reserve(sizeof(struct kray_event_t));
+    if (!ev) {
+        u64 *cnt = drop_cnt_map.lookup(&zero);
+        if (cnt)
+            __sync_fetch_and_add(cnt, 1);
+        return 0;
+    }
+    u64 *cnt = drop_cnt_map.lookup(&zero);
+    u8 ltype = LAYER_KERNEL_NET;
+    u8 is_ret = 0;
+    u8 cdepth = OSI_L4_TCP;
+    u64 ip_val = 0;
+    if (stage_idx == 0) {
+        ltype = LAYER_INGRESS_NIC; cdepth = OSI_L2_DATALINK;
+    } else if (stage_idx == 1) {
+        ltype = LAYER_KERNEL_NET;  cdepth = OSI_L3_IP;
+    } else if (stage_idx == 2) {
+        ltype = LAYER_KERNEL_NET;  cdepth = OSI_L4_TCP;
+    } else if (stage_idx == 3) {
+        ltype = LAYER_USER_ENTRY;  cdepth = OSI_L4_SOCKET;
+    } else if (stage_idx == 4) {
+        ltype = LAYER_USER_ENTRY;  cdepth = OSI_L5_SYSCALL_MEM;
+    } else if (stage_idx == 5) {
+        ltype = LAYER_USER_ENTRY;  cdepth = OSI_L6_PRE_COMPUTE;
+    } else {
+        ltype = LAYER_USER_FUNC;   is_ret = 1; cdepth = 0; ip_val = ex->l7_ip;
+    }
+    ev->req_id      = req_id;
+    ev->ip          = ip_val;
+    ev->timestamp   = ts;
+    ev->duration_ns = stage_dur;
+    ev->pid         = ex->pid;
+    ev->tid         = ex->tid;
+    ev->parent_tid  = ex->parent_tid;
+    ev->src_ip      = ex->saddr;
+    ev->dst_ip      = ex->daddr;
+    ev->src_port    = ex->sport;
+    ev->dst_port    = ex->dport;
+    ev->layer_type  = ltype;
+    ev->is_return   = is_ret;
+    ev->call_depth  = cdepth;
+    ev->flags       = 0;
+    ev->drop_count  = cnt ? (u32)(*cnt) : 0;
+    events.ringbuf_submit(ev, 0);
+    return 1;
+}
+
+static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
+{
+    u32 zero = 0;
+    struct kray_always_on_cfg_t *acfg = always_on_cfg_map.lookup(&zero);
+    struct kray_always_on_scratch_t *sc = always_on_scratch_map.lookup(&zero);
+    if (!acfg || !sc)
+        return 0;
+
+    slot &= 3U;
+    struct kray_event_t *ev = &sc->slots[slot];
+
+    struct kray_always_on_stats_t *st = always_on_stats_map.lookup(&zero);
+    if (st)
+        st->total_observed++;
+
+    u32 layer_idx = kray_hist_layer_idx(ev->layer_type, ev->call_depth);
+    if (layer_idx >= KRAY_HIST_LAYERS)
+        layer_idx = 0U;
+
+    u64 dur_ns = ev->duration_ns;
+    if (dur_ns > 0) {
+        struct kray_layer_hist_t *hist = layer_hist_map.lookup(&layer_idx);
+        if (hist) {
+            u32 b = kray_latency_bucket(dur_ns) & (KRAY_HIST_BUCKETS - 1U);
+            hist->buckets[b]++;
+            hist->count++;
+            hist->sum_ns += dur_ns;
+            if (dur_ns > hist->max_ns)
+                hist->max_ns = dur_ns;
+        }
+    }
+
+    u32 flag_mask = acfg->exemplar_flags_mask ? acfg->exemplar_flags_mask : KRAY_EXEMPLAR_FLAGS_DEFAULT;
+    u8 eff_flags = ev->flags;
+    /* Bit 0x02 is FLAG_TCP_RST only on L2/L3/L4 network layers (on L7 it is FLAG_STRIPPED_SYMBOL) */
+    if (ev->layer_type != LAYER_INGRESS_NIC &&
+        ev->layer_type != LAYER_KERNEL_NET &&
+        ev->layer_type != LAYER_EGRESS_NIC) {
+        eff_flags &= (u8)(~FLAG_TCP_RST);
+    }
+    bool is_anomaly = (((u32)eff_flags & flag_mask) != 0);
+
+    u64 req_id = ev->req_id;
+    struct kray_req_exemplar_t *ex = NULL;
+    if (req_id != 0) {
+        ex = req_exemplar_map.lookup(&req_id);
+        if (!ex) {
+            struct kray_req_exemplar_t *zex = zero_exemplar_map.lookup(&zero);
+            if (zex) {
+                req_exemplar_map.update(&req_id, zex);
+                ex = req_exemplar_map.lookup(&req_id);
+            }
+        }
+        if (ex) {
+            if (layer_idx == 0)      { ex->stage_ns[0] += dur_ns; ex->stage_mask |= (1U << 0); }
+            else if (layer_idx == 1) { ex->stage_ns[1] += dur_ns; ex->stage_mask |= (1U << 1); }
+            else if (layer_idx == 2) { ex->stage_ns[2] += dur_ns; ex->stage_mask |= (1U << 2); }
+            else if (layer_idx == 3) { ex->stage_ns[3] += dur_ns; ex->stage_mask |= (1U << 3); }
+            else if (layer_idx == 4) { ex->stage_ns[4] += dur_ns; ex->stage_mask |= (1U << 4); }
+            else if (layer_idx == 5) { ex->stage_ns[5] += dur_ns; ex->stage_mask |= (1U << 5); }
+            else                     { ex->stage_ns[6] += dur_ns; ex->stage_mask |= (1U << 6); }
+
+            if (ev->layer_type == LAYER_USER_FUNC && ev->ip != 0)
+                ex->l7_ip = ev->ip;
+            if (ev->pid != 0)        ex->pid = ev->pid;
+            if (ev->tid != 0)        ex->tid = ev->tid;
+            if (ev->parent_tid != 0) ex->parent_tid = ev->parent_tid;
+            if (ev->src_ip != 0)     ex->saddr = ev->src_ip;
+            if (ev->dst_ip != 0)     ex->daddr = ev->dst_ip;
+            if (ev->src_port != 0)   ex->sport = ev->src_port;
+            if (ev->dst_port != 0)   ex->dport = ev->dst_port;
+            if (is_anomaly)          ex->anomaly_flags |= eff_flags;
+        }
+    }
+
+    u64 total_req_ns = dur_ns;
+    if (ex) {
+        total_req_ns = ex->stage_ns[0] + ex->stage_ns[1] + ex->stage_ns[2] +
+                       ex->stage_ns[3] + ex->stage_ns[4] + ex->stage_ns[5] +
+                       ex->stage_ns[6];
+    }
+    u64 thresh = acfg->min_latency_ns;
+    bool is_tail_spike = (thresh > 0) &&
+                         (dur_ns >= thresh || total_req_ns >= thresh);
+    bool already_triggered = (ex != NULL && ex->triggered != 0);
+    bool is_final_egress = (ev->layer_type == LAYER_EGRESS_NIC && ev->is_return == 1 && req_id != 0);
+
+    if (!is_anomaly && !is_tail_spike && !already_triggered) {
+        if (st)
+            st->suppressed_events++;
+        if (is_final_egress)
+            req_exemplar_map.delete(&req_id);
+        return 0;
+    }
+
+    if (ex && !ex->triggered) {
+        ex->triggered = 1;
+        u64 ts = ev->timestamp;
+        u8 smask = ex->stage_mask;
+        if (layer_idx != 0 && (smask & (1U << 0)) && kray_emit_backfill_stage(req_id, ts, 0, ex->stage_ns[0], ex) && st)
+            st->exemplar_emitted++;
+        if (layer_idx != 1 && (smask & (1U << 1)) && kray_emit_backfill_stage(req_id, ts, 1, ex->stage_ns[1], ex) && st)
+            st->exemplar_emitted++;
+        if (layer_idx != 2 && (smask & (1U << 2)) && kray_emit_backfill_stage(req_id, ts, 2, ex->stage_ns[2], ex) && st)
+            st->exemplar_emitted++;
+        if (layer_idx != 3 && (smask & (1U << 3)) && kray_emit_backfill_stage(req_id, ts, 3, ex->stage_ns[3], ex) && st)
+            st->exemplar_emitted++;
+        if (layer_idx != 4 && (smask & (1U << 4)) && kray_emit_backfill_stage(req_id, ts, 4, ex->stage_ns[4], ex) && st)
+            st->exemplar_emitted++;
+        if (layer_idx != 5 && (smask & (1U << 5)) && kray_emit_backfill_stage(req_id, ts, 5, ex->stage_ns[5], ex) && st)
+            st->exemplar_emitted++;
+        if (layer_idx != 6 && (smask & (1U << 6)) && kray_emit_backfill_stage(req_id, ts, 6, ex->stage_ns[6], ex) && st)
+            st->exemplar_emitted++;
+    }
+
+    if (kray_ringbuf_emit_raw(ev) && st) {
+        st->exemplar_emitted++;
+        if (is_anomaly)
+            st->anomaly_emitted++;
+    }
+
+    if (is_final_egress)
+        req_exemplar_map.delete(&req_id);
+    return 0;
+}
+
 static __always_inline void emit_kray_event(
     u64 req_id, u64 ip, u64 ts, u64 dur_ns,
     u32 pid, u32 tid, u32 parent_tid,
@@ -482,6 +815,32 @@ static __always_inline void emit_kray_event(
     u8 layer_type, u8 is_return, u8 call_depth, u8 flags)
 {
     u32 zero = 0;
+    struct kray_always_on_cfg_t *acfg = always_on_cfg_map.lookup(&zero);
+    if (acfg && acfg->enabled) {
+        struct kray_always_on_scratch_t *sc = always_on_scratch_map.lookup(&zero);
+        if (sc) {
+            u32 slot = __sync_fetch_and_add(&sc->seq, 1) & 3U;
+            struct kray_event_t *sev = &sc->slots[slot];
+            sev->req_id      = req_id;
+            sev->ip          = ip;
+            sev->timestamp   = ts;
+            sev->duration_ns = dur_ns;
+            sev->pid         = pid;
+            sev->tid         = tid;
+            sev->parent_tid  = parent_tid;
+            sev->src_ip      = saddr;
+            sev->dst_ip      = daddr;
+            sev->src_port    = sport;
+            sev->dst_port    = dport;
+            sev->layer_type  = layer_type;
+            sev->is_return   = is_return;
+            sev->call_depth  = call_depth;
+            sev->flags       = flags;
+            sev->drop_count  = 0;
+            (void)kray_always_on_handle(slot);
+            return;
+        }
+    }
     struct kray_event_t *ev = events.ringbuf_reserve(sizeof(struct kray_event_t));
     if (!ev) {
         u64 *cnt = drop_cnt_map.lookup(&zero);
@@ -639,7 +998,7 @@ static __always_inline void retire_handoff_slot(u32 tgid, u64 req_id)
     }
 }
 
-#endif /* KRAY_COMMON_MAPS_DECLARED */
+#endif /* KRAY_ALWAYS_ON_MAPS_DECLARED */
 #endif /* !KRAY_USER_DAEMON */
 
 #endif /* PROGS_KRAY_COMMON_H */

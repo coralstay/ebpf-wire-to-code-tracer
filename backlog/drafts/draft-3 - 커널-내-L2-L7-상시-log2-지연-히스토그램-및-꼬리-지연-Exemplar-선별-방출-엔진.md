@@ -27,7 +27,7 @@ dependencies:
    - `tracer_daemon` 종료/주기 요약 및 `krayctl trace` JSON/텍스트 출력에 커널 히스토그램 기반 계층별 분위수 분포표를 추가하고, 기존 전수 스트리밍 모드(`-m 0` 기본 동작)와의 하위 호환성 100%를 보장한다.
 
 ## 완료 판정 기준 (Acceptance Criteria)
-- [ ] #1 커널 BPF 모듈이 `-Wframe-larger-than=320 -Wall -Werror` 및 Rocky 9.8(`5.14` aarch64) Verifier를 통과하면서 L2~L7 계층별 `BPF_PERCPU_ARRAY` `log2` 히스토그램을 정확히 집계함을 `test_progs` 및 라이브 테스트로 검증한다
-- [ ] #2 지속 트래픽 + 간헐적 `50ms` 지연 주입 실험에서 전수 스트리밍 대비 상시 히스토그램+Exemplar 모드의 RingBuf 제출 이벤트 수가 `95%+` 감소하면서도 주입된 꼬리 지연 스파이크 요청이 `100%` 포착됨을 실측으로 입증한다
-- [ ] #3 기존 100개 시나리오(`krayctl verify all-100 --live`) 및 7대 마스터 스위트가 회귀 없이 전량 통과한다
+- [x] #1 커널 BPF 모듈이 `-Wframe-larger-than=320 -Wall -Werror` 및 Rocky 9.8(`5.14` aarch64) Verifier를 통과하면서 L2~L7 계층별 `BPF_PERCPU_ARRAY` `log2` 히스토그램을 정확히 집계함을 `test_progs` 및 라이브 테스트로 검증한다
+- [x] #2 지속 트래픽 + 간헐적 `50ms` 지연 주입 실험에서 전수 스트리밍 대비 상시 히스토그램+Exemplar 모드의 RingBuf 제출 이벤트 수가 `95%+` 감소하면서도 주입된 꼬리 지연 스파이크 요청이 `100%` 포착됨을 실측으로 입증한다
+- [x] #3 기존 100개 시나리오(`krayctl verify all-100 --live`) 및 7대 마스터 스위트가 회귀 없이 전량 통과한다
 <!-- SECTION:DESCRIPTION:END -->

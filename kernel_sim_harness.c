@@ -7,6 +7,7 @@
 
 #define KRAY_USER_SIM 1
 #include "tracer_kernel.c"
+#include "daemon/daemon_hist.h"
 
 /* ============================================================================
  * Simulation Control & Inspection API (Exported for Python ctypes)
@@ -31,6 +32,12 @@ void sim_reset_all(void)
     memset(__sim_arr_drop_cnt_map, 0, sizeof(__sim_arr_drop_cnt_map));
     memset(__sim_arr_uprobe_rate_limit_map, 0, sizeof(__sim_arr_uprobe_rate_limit_map));
     memset(__sim_percpu_arr_kprobe_recursion_guard, 0, sizeof(__sim_percpu_arr_kprobe_recursion_guard));
+    memset(__sim_arr_always_on_cfg_map, 0, sizeof(__sim_arr_always_on_cfg_map));
+    memset(__sim_percpu_arr_always_on_stats_map, 0, sizeof(__sim_percpu_arr_always_on_stats_map));
+    memset(__sim_percpu_arr_layer_hist_map, 0, sizeof(__sim_percpu_arr_layer_hist_map));
+    memset(__sim_store_req_exemplar_map, 0, sizeof(__sim_store_req_exemplar_map));
+    memset(__sim_percpu_arr_zero_exemplar_map, 0, sizeof(__sim_percpu_arr_zero_exemplar_map));
+    memset(__sim_percpu_arr_always_on_scratch_map, 0, sizeof(__sim_percpu_arr_always_on_scratch_map));
 
     __sim_cap_ingress_flow_map    = 8192;
     __sim_cap_active_ctx_map      = 8192;
@@ -39,6 +46,7 @@ void sim_reset_all(void)
     __sim_cap_skb_egress_map      = 8192;
     __sim_cap_inflight_bio_map    = 4096;
     __sim_cap_sock_role_map       = 8192;
+    __sim_cap_req_exemplar_map    = 8192;
 
     __sim_is_lru_ingress_flow_map    = 1;
     __sim_is_lru_active_ctx_map      = 1;
@@ -47,6 +55,7 @@ void sim_reset_all(void)
     __sim_is_lru_skb_egress_map      = 1;
     __sim_is_lru_inflight_bio_map    = 1;
     __sim_is_lru_sock_role_map       = 1;
+    __sim_is_lru_req_exemplar_map    = 1;
 
     __sim_rb_write_events = 0;
     __sim_rb_read_events  = 0;
@@ -87,6 +96,11 @@ void sim_configure_runtime(u32 target_pid, u16 target_port, u8 capture_enabled, 
 u32 sim_pending_events_count(void)
 {
     return __sim_rb_write_events - __sim_rb_read_events;
+}
+
+u32 sim_get_ringbuf_default_bytes(void)
+{
+    return __sim_rb_default_bytes_events;
 }
 
 int sim_pop_event(struct kray_event_t *out_ev)
@@ -132,6 +146,11 @@ int sim_verify_zero_templates_untouched(void)
     const u8 *ring_bytes = (const u8 *)__sim_percpu_arr_zero_ring_map;
     for (size_t i = 0; i < sizeof(__sim_percpu_arr_zero_ring_map); i++) {
         if (ring_bytes[i] != 0)
+            return 0;
+    }
+    const u8 *ex_bytes = (const u8 *)__sim_percpu_arr_zero_exemplar_map;
+    for (size_t i = 0; i < sizeof(__sim_percpu_arr_zero_exemplar_map); i++) {
+        if (ex_bytes[i] != 0)
             return 0;
     }
     return 1;
@@ -1115,4 +1134,86 @@ int sim_get_uprobe_rate_limit_throttled(void)
     u32 zero = 0;
     struct uprobe_rate_limiter_t *limiter = uprobe_rate_limit_map.lookup(&zero);
     return limiter ? limiter->throttle_active : 0;
+}
+
+void sim_configure_always_on(u32 enabled, u64 min_latency_ns, u32 exemplar_flags_mask)
+{
+    u32 zero = 0;
+    struct kray_always_on_cfg_t cfg = {};
+    cfg.enabled             = enabled;
+    cfg.min_latency_ns      = min_latency_ns;
+    cfg.exemplar_flags_mask = exemplar_flags_mask ? exemplar_flags_mask : KRAY_EXEMPLAR_FLAGS_DEFAULT;
+    always_on_cfg_map.update(&zero, &cfg);
+}
+
+void sim_get_always_on_stats(struct kray_always_on_stats_t *out)
+{
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    for (u32 c = 0; c < KRAY_SIM_MAX_CPUS; c++) {
+        out->total_observed    += __sim_percpu_arr_always_on_stats_map[c][0].total_observed;
+        out->suppressed_events += __sim_percpu_arr_always_on_stats_map[c][0].suppressed_events;
+        out->exemplar_emitted  += __sim_percpu_arr_always_on_stats_map[c][0].exemplar_emitted;
+        out->anomaly_emitted   += __sim_percpu_arr_always_on_stats_map[c][0].anomaly_emitted;
+    }
+}
+
+void sim_get_layer_hist(u32 layer_idx, struct kray_layer_hist_t *out)
+{
+    if (!out || layer_idx >= KRAY_HIST_LAYERS)
+        return;
+    memset(out, 0, sizeof(*out));
+    for (u32 c = 0; c < KRAY_SIM_MAX_CPUS; c++) {
+        const struct kray_layer_hist_t *h = &__sim_percpu_arr_layer_hist_map[c][layer_idx];
+        out->count  += h->count;
+        out->sum_ns += h->sum_ns;
+        if (h->max_ns > out->max_ns)
+            out->max_ns = h->max_ns;
+        for (u32 b = 0; b < KRAY_HIST_BUCKETS; b++)
+            out->buckets[b] += h->buckets[b];
+    }
+}
+
+u32 sim_latency_bucket(u64 dur_ns)
+{
+    return kray_latency_bucket(dur_ns);
+}
+
+double sim_hist_quantile_us(const struct kray_layer_hist_t *h, double q)
+{
+    return kray_hist_quantile_us(h, q);
+}
+
+void sim_hist_aggregate_percpu(
+    const struct kray_layer_hist_t *percpu_slice, int ncpus, struct kray_layer_hist_t *out)
+{
+    kray_hist_aggregate_percpu(percpu_slice, ncpus, out);
+}
+
+int sim_hist_format_json_line(
+    char *buf, size_t buf_sz, u64 min_latency_ns,
+    const struct kray_always_on_stats_t *stats,
+    const struct kray_layer_hist_t *layers)
+{
+    return kray_hist_format_json_line(buf, buf_sz, min_latency_ns, stats, layers);
+}
+
+int sim_emit_l7_stripped_event(u64 req_id, u64 ip, u64 dur_ns)
+{
+    u64 pid_tgid = bpf_get_current_pid_tgid();
+    u32 pid = (u32)(pid_tgid >> 32);
+    u32 tid = (u32)pid_tgid;
+    u64 now = bpf_ktime_get_ns();
+    emit_kray_event(
+        req_id, ip, now, dur_ns,
+        pid, tid, 0,
+        0x0100007F, 0x0100007F, 55000, 8080,
+        LAYER_USER_FUNC, 1, 0, FLAG_STRIPPED_SYMBOL);
+    return 0;
+}
+
+int sim_has_req_exemplar(u64 req_id)
+{
+    return (req_exemplar_map.lookup(&req_id) != NULL) ? 1 : 0;
 }

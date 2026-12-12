@@ -25,7 +25,7 @@ dependencies: []
    - `mock_bpf_runtime.h`, `help_docs.py`, `README.md`의 링버퍼 메모리 서술 및 CLI 도움말을 갱신하고 `test_scen_105` 무결성을 유지한다.
 
 ## 완료 판정 기준 (Acceptance Criteria)
-- [ ] #1 `s_cgroup_low_headroom` 활성화(또는 `64 MB ~ 128 MB` cgroup 메모리 한도 환경) 시 `skel->maps.__bpf_rb_events` 크기가 안전 범위(`<= 2 MB`)로 동적 축소되어 `ENOMEM` 없이 로드·추적됨을 실커널(`ebpf-vm`) 테스트로 입증한다
-- [ ] #2 `--ringbuf-mb` CLI 옵션에 유효값(2의 거듭제곱)과 비유효값(0, 음수, 비거듭제곱)을 넣었을 때 `bpftool map show` 실할당 크기 일치 및 `EX_USAGE(64)` 거부를 검증한다
-- [ ] #3 `make clean && make all` 0 경고 및 macOS·`ebpf-vm` 7대 스위트(`test_scen_105` 포함) 회귀 0건을 달성한다
+- [x] #1 `s_cgroup_low_headroom` 활성화(또는 `64 MB ~ 128 MB` cgroup 메모리 한도 환경) 시 `skel->maps.__bpf_rb_events` 크기가 안전 범위(`<= 2 MB`)로 동적 축소되어 `ENOMEM` 없이 로드·추적됨을 실커널(`ebpf-vm`) 테스트로 입증한다
+- [x] #2 `--ringbuf-mb` CLI 옵션에 유효값(2의 거듭제곱)과 비유효값(0, 음수, 비거듭제곱)을 넣었을 때 `bpftool map show` 실할당 크기 일치 및 `EX_USAGE(64)` 거부를 검증한다
+- [x] #3 `make clean && make all` 0 경고 및 macOS·`ebpf-vm` 7대 스위트(`test_scen_105` 포함) 회귀 0건을 달성한다
 <!-- SECTION:DESCRIPTION:END -->

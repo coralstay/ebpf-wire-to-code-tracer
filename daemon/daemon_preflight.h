@@ -15,13 +15,15 @@
 
 #include "daemon_types.h"
 #include <sys/syscall.h>
+#ifdef __linux__
 #include <linux/capability.h>
+#endif
 
 static bool has_ebpf_capabilities(void)
 {
     if (geteuid() == 0)
         return true;
-#ifdef SYS_capget
+#if defined(__linux__) && defined(SYS_capget)
     struct __user_cap_header_struct hdr = {
         .version = _LINUX_CAPABILITY_VERSION_3,
         .pid = 0,
@@ -38,10 +40,41 @@ static bool has_ebpf_capabilities(void)
     return false;
 }
 
-static void resolve_cgroup_v2_memory_paths(char *max_out, size_t max_len, char *cur_out, size_t cur_len)
+static bool read_u64_sysfs_file(const char *path, uint64_t *out_val, bool *out_is_max)
 {
-    snprintf(max_out, max_len, "/sys/fs/cgroup/memory.max");
-    snprintf(cur_out, cur_len, "/sys/fs/cgroup/memory.current");
+    if (out_is_max)
+        *out_is_max = false;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    char buf[64] = {0};
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0)
+        return false;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' ' || buf[n - 1] == '\r'))
+        buf[--n] = '\0';
+    if (n == 0)
+        return false;
+    if (strcmp(buf, "max") == 0) {
+        if (out_is_max)
+            *out_is_max = true;
+        return true;
+    }
+    errno = 0;
+    char *endptr = NULL;
+    unsigned long long val = strtoull(buf, &endptr, 10);
+    if (endptr == buf || *endptr != '\0' || errno == ERANGE)
+        return false;
+    *out_val = (uint64_t)val;
+    return true;
+}
+
+static void read_self_cgroup_v2_relpath(char *rel_path, size_t rel_cap)
+{
+    if (!rel_path || rel_cap == 0)
+        return;
+    rel_path[0] = '\0';
 
     FILE *fp = fopen("/proc/self/cgroup", "r");
     if (!fp)
@@ -50,24 +83,112 @@ static void resolve_cgroup_v2_memory_paths(char *max_out, size_t max_len, char *
     char line[512];
     while (fgets(line, sizeof(line), fp)) {
         if (strncmp(line, "0::/", 4) == 0) {
-            char *subpath = line + 3;
-            size_t len = strlen(subpath);
-            while (len > 0 && (subpath[len - 1] == '\n' || subpath[len - 1] == '\r'))
-                subpath[--len] = '\0';
-            if (len > 1) {
-                char candidate_max[512];
-                char candidate_cur[512];
-                snprintf(candidate_max, sizeof(candidate_max), "/sys/fs/cgroup%s/memory.max", subpath);
-                snprintf(candidate_cur, sizeof(candidate_cur), "/sys/fs/cgroup%s/memory.current", subpath);
-                if (access(candidate_max, R_OK) == 0 && access(candidate_cur, R_OK) == 0) {
-                    snprintf(max_out, max_len, "%s", candidate_max);
-                    snprintf(cur_out, cur_len, "%s", candidate_cur);
-                }
+            const char *sub = line + 3;
+            size_t len = strlen(sub);
+            while (len > 0 && (sub[len - 1] == '\n' || sub[len - 1] == '\r'))
+                len--;
+            while (len > 1 && sub[len - 1] == '/')
+                len--;
+            if (len < rel_cap) {
+                memcpy(rel_path, sub, len);
+                rel_path[len] = '\0';
             }
             break;
         }
     }
     fclose(fp);
+}
+
+static bool inspect_cgroup_v2_memory_limit(
+    uint64_t *out_max_bytes,
+    uint64_t *out_cur_bytes,
+    uint64_t *out_headroom_bytes)
+{
+    char rel_path[512] = {0};
+    read_self_cgroup_v2_relpath(rel_path, sizeof(rel_path));
+
+    bool found = false;
+    uint64_t best_max = 0;
+    uint64_t best_cur = 0;
+    uint64_t best_headroom = 0;
+
+    /* Walk from the process's leaf cgroup v2 path up through ancestors to /sys/fs/cgroup */
+    for (;;) {
+        char max_path[768];
+        char cur_path[768];
+        if (rel_path[0] != '\0' && strcmp(rel_path, "/") != 0) {
+            int nm = snprintf(max_path, sizeof(max_path), "/sys/fs/cgroup%s/memory.max", rel_path);
+            int nc = snprintf(cur_path, sizeof(cur_path), "/sys/fs/cgroup%s/memory.current", rel_path);
+            if (nm <= 0 || (size_t)nm >= sizeof(max_path) || nc <= 0 || (size_t)nc >= sizeof(cur_path))
+                break;
+        } else {
+            snprintf(max_path, sizeof(max_path), "/sys/fs/cgroup/memory.max");
+            snprintf(cur_path, sizeof(cur_path), "/sys/fs/cgroup/memory.current");
+        }
+
+        uint64_t max_bytes = 0;
+        uint64_t cur_bytes = 0;
+        bool is_max = false;
+        bool cur_is_max = false;
+        if (read_u64_sysfs_file(max_path, &max_bytes, &is_max) && !is_max && max_bytes > 0 &&
+            read_u64_sysfs_file(cur_path, &cur_bytes, &cur_is_max) && !cur_is_max) {
+            uint64_t headroom = (max_bytes > cur_bytes) ? (max_bytes - cur_bytes) : 0;
+            if (!found || headroom < best_headroom || (headroom == best_headroom && max_bytes < best_max)) {
+                found = true;
+                best_max = max_bytes;
+                best_cur = cur_bytes;
+                best_headroom = headroom;
+            }
+        }
+
+        if (rel_path[0] == '\0' || strcmp(rel_path, "/") == 0)
+            break;
+        char *slash = strrchr(rel_path, '/');
+        if (!slash || slash == rel_path) {
+            rel_path[0] = '\0';
+        } else {
+            *slash = '\0';
+        }
+    }
+
+    if (found) {
+        *out_max_bytes = best_max;
+        *out_cur_bytes = best_cur;
+        *out_headroom_bytes = best_headroom;
+    }
+    return found;
+}
+
+static void check_cgroup_v2_memory_headroom(bool json_output)
+{
+    uint64_t cg_max_bytes = 0;
+    uint64_t cg_cur_bytes = 0;
+    uint64_t cg_headroom = 0;
+    if (!inspect_cgroup_v2_memory_limit(&cg_max_bytes, &cg_cur_bytes, &cg_headroom))
+        return;
+
+    const uint64_t threshold_headroom_64mb = 64ULL * 1024ULL * 1024ULL;
+    const uint64_t threshold_limit_128mb = 128ULL * 1024ULL * 1024ULL;
+
+    if (cg_headroom < threshold_headroom_64mb || cg_max_bytes <= threshold_limit_128mb) {
+        s_cgroup_low_headroom = true;
+        if (json_output) {
+            fprintf(stderr,
+                    "{\"warning\":\"LOW_CGROUP_MEMORY\",\"headroom_mb\":%llu,\"current_mb\":%llu,\"max_mb\":%llu}\n",
+                    (unsigned long long)(cg_headroom / (1024ULL * 1024ULL)),
+                    (unsigned long long)(cg_cur_bytes / (1024ULL * 1024ULL)),
+                    (unsigned long long)(cg_max_bytes / (1024ULL * 1024ULL)));
+        } else {
+            fprintf(stderr, "================================================================================\n");
+            fprintf(stderr, " [!] WARNING: Cgroups v2 Memory Guard triggered (headroom < 64MB or limit <= 128MB)!\n");
+            fprintf(stderr, "     Available Headroom: %llu MB (Current: %llu MB, Max Limit: %llu MB)\n",
+                    (unsigned long long)(cg_headroom / (1024ULL * 1024ULL)),
+                    (unsigned long long)(cg_cur_bytes / (1024ULL * 1024ULL)),
+                    (unsigned long long)(cg_max_bytes / (1024ULL * 1024ULL)));
+            fprintf(stderr, "     Action: Dynamically scaling 8 LRU maps to 2048 entries and __bpf_rb_events to <= 2 MB.\n");
+            fprintf(stderr, "================================================================================\n");
+        }
+    }
 }
 
 static int check_system_prerequisites(bool json_output)
@@ -114,55 +235,8 @@ static int check_system_prerequisites(bool json_output)
         }
     }
 
-    /* 4. Check Cgroups v2 Memory Headroom Guard (< 64MB) */
-    char cgroup_max_path[512];
-    char cgroup_cur_path[512];
-    resolve_cgroup_v2_memory_paths(cgroup_max_path, sizeof(cgroup_max_path), cgroup_cur_path, sizeof(cgroup_cur_path));
-    if (access(cgroup_max_path, R_OK) == 0 && access(cgroup_cur_path, R_OK) == 0) {
-        char max_buf[64] = {0};
-        char cur_buf[64] = {0};
-        int max_fd = open(cgroup_max_path, O_RDONLY);
-        int cur_fd = open(cgroup_cur_path, O_RDONLY);
-        if (max_fd >= 0 && cur_fd >= 0) {
-            ssize_t max_bytes_read = read(max_fd, max_buf, sizeof(max_buf) - 1);
-            ssize_t cur_bytes_read = read(cur_fd, cur_buf, sizeof(cur_buf) - 1);
-            if (max_bytes_read > 0 && cur_bytes_read > 0) {
-                while (max_bytes_read > 0 && (max_buf[max_bytes_read - 1] == '\n' || max_buf[max_bytes_read - 1] == ' ' || max_buf[max_bytes_read - 1] == '\r'))
-                    max_buf[--max_bytes_read] = '\0';
-                while (cur_bytes_read > 0 && (cur_buf[cur_bytes_read - 1] == '\n' || cur_buf[cur_bytes_read - 1] == ' ' || cur_buf[cur_bytes_read - 1] == '\r'))
-                    cur_buf[--cur_bytes_read] = '\0';
-
-                if (strcmp(max_buf, "max") != 0) {
-                    uint64_t max_bytes = strtoull(max_buf, NULL, 10);
-                    uint64_t cur_bytes = strtoull(cur_buf, NULL, 10);
-                    uint64_t headroom = (max_bytes > cur_bytes) ? (max_bytes - cur_bytes) : 0;
-                    const uint64_t threshold_64mb = 64ULL * 1024ULL * 1024ULL;
-
-                    if (headroom < threshold_64mb) {
-                        s_cgroup_low_headroom = true;
-                        if (json_output) {
-                            fprintf(stderr, "{\"warning\":\"LOW_CGROUP_MEMORY\",\"headroom_mb\":%llu,\"current_mb\":%llu,\"max_mb\":%llu}\n",
-                                    (unsigned long long)(headroom / (1024 * 1024)),
-                                    (unsigned long long)(cur_bytes / (1024 * 1024)),
-                                    (unsigned long long)(max_bytes / (1024 * 1024)));
-                        } else {
-                            fprintf(stderr, "================================================================================\n");
-                            fprintf(stderr, " [!] WARNING: Cgroups v2 Memory Headroom is critically low (< 64MB)!\n");
-                            fprintf(stderr, "     Available Headroom: %llu MB (Current: %llu MB, Max Limit: %llu MB)\n",
-                                    (unsigned long long)(headroom / (1024 * 1024)),
-                                    (unsigned long long)(cur_bytes / (1024 * 1024)),
-                                    (unsigned long long)(max_bytes / (1024 * 1024)));
-                            fprintf(stderr, "     Risk: Container OOM-killer may terminate daemon during BPF map allocation.\n");
-                            fprintf(stderr, " [!] Remediation: Increase container memory limit (e.g. docker run -m 512m).\n");
-                            fprintf(stderr, "================================================================================\n");
-                        }
-                    }
-                }
-            }
-        }
-        if (max_fd >= 0) close(max_fd);
-        if (cur_fd >= 0) close(cur_fd);
-    }
+    /* 4. Check Cgroups v2 Memory Headroom Guard (headroom < 64MB or memory.max <= 128MB) */
+    check_cgroup_v2_memory_headroom(json_output);
 
     return 0;
 }
@@ -654,50 +728,16 @@ static bool eh_find_func_bounds_from_eh_frame(
     }
     return false;
 }
-#endif
 
-/*
- * Scan AArch64 ELF function bytes for hardware RET/RETAA/RETAB and tail-call
- * exit instruction offsets so return instrumentation can use standard
- * unwind-safe uprobes instead of LR-hijacking uretprobes (which break C++
- * DWARF/libgcc unwinding). Supports stripped binaries via .eh_frame FDE bounds.
- */
-static bool collect_elf_func_ret_offsets(
-    const char *path,
+static void elf_scan_symbols_for_func_bounds(
+    Elf *e,
+    size_t shstrndx,
     uint64_t func_file_off,
-    uint64_t *ret_offs,
-    size_t max_ret_offs,
-    size_t *out_cnt,
-    bool *out_is_aarch64,
+    bool *out_found_bounds,
+    uint64_t *out_func_size,
+    uint64_t *out_sec_end_off,
     bool *out_has_cpp_eh)
 {
-    if (out_cnt) *out_cnt = 0;
-    if (out_is_aarch64) *out_is_aarch64 = false;
-    if (out_has_cpp_eh) *out_has_cpp_eh = false;
-#ifdef __linux__
-    if (!path || !ret_offs || !out_cnt || max_ret_offs == 0 || access(path, R_OK) != 0)
-        return false;
-    if (elf_version(EV_CURRENT) == EV_NONE)
-        return false;
-
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
-        return false;
-
-    Elf *e = elf_begin(fd, ELF_C_READ, NULL);
-    if (!e) {
-        close(fd);
-        return false;
-    }
-
-    GElf_Ehdr ehdr;
-    bool is_arm64 = (gelf_getehdr(e, &ehdr) != NULL && ehdr.e_machine == EM_AARCH64);
-    if (out_is_aarch64)
-        *out_is_aarch64 = is_arm64;
-
-    size_t shstrndx = 0;
-    (void)elf_getshdrstrndx(e, &shstrndx);
-
     bool found_bounds = false;
     uint64_t func_size = 0;
     uint64_t sec_end_off = 0;
@@ -756,6 +796,163 @@ static bool collect_elf_func_ret_offsets(
         }
     }
 
+    *out_found_bounds = found_bounds;
+    *out_func_size = func_size;
+    *out_sec_end_off = sec_end_off;
+    *out_has_cpp_eh = has_cpp_eh;
+}
+
+static bool is_aarch64_ret_or_tail_call(
+    uint32_t insn,
+    uint64_t insn_off,
+    uint64_t func_start,
+    uint64_t func_end,
+    const uint32_t prev_insns[3])
+{
+    if ((insn & 0xfffffc1fU) == 0xd65f0000U || /* RET [Xn] */
+        insn == 0xd65f0bffU ||                 /* RETAA */
+        insn == 0xd65f0fffU) {                 /* RETAB */
+        return true;
+    }
+
+    /* Out-of-bounds B #imm26 tail-call */
+    if ((insn & 0xfc000000U) == 0x14000000U) {
+        int32_t imm26 = (int32_t)(insn << 6) >> 6;
+        int64_t target_off = (int64_t)insn_off + ((int64_t)imm26 * 4LL);
+        if (target_off < (int64_t)func_start || target_off >= (int64_t)func_end)
+            return true;
+    }
+
+    /* Out-of-bounds B.cond #imm19 or CBZ/CBNZ #imm19 conditional tail-call */
+    if ((insn & 0xff000010U) == 0x54000000U || (insn & 0x7e000000U) == 0x34000000U) {
+        int32_t imm19 = (int32_t)((insn >> 5) & 0x7ffffU);
+        if (imm19 & 0x40000)
+            imm19 |= ~0x7ffff;
+        int64_t target_off = (int64_t)insn_off + ((int64_t)imm19 * 4LL);
+        if (target_off < (int64_t)func_start || target_off >= (int64_t)func_end)
+            return true;
+    }
+
+    /* Out-of-bounds TBZ/TBNZ #imm14 conditional tail-call */
+    if ((insn & 0x7e000000U) == 0x36000000U) {
+        int32_t imm14 = (int32_t)((insn >> 5) & 0x3fffU);
+        if (imm14 & 0x2000)
+            imm14 |= ~0x3fff;
+        int64_t target_off = (int64_t)insn_off + ((int64_t)imm14 * 4LL);
+        if (target_off < (int64_t)func_start || target_off >= (int64_t)func_end)
+            return true;
+    }
+
+    /* Indirect tail-call BR Xn (IP0/IP1 or epilogue-preceded only, excluding switch tables) */
+    if ((insn & 0xfffffc1fU) == 0xd61f0000U) {
+        uint32_t rn = (insn >> 5) & 0x1fU;
+        if (rn == 16U || rn == 17U)
+            return true;
+        for (int pi = 0; pi < 3; pi++) {
+            uint32_t p = prev_insns[pi];
+            if ((p & 0xfe407fffU) == 0xa8407bfdU || /* LDP X29, X30, [SP, ...] */
+                (p & 0xffc003ffU) == 0xf94003feU || /* LDR X30, [SP, #imm] */
+                (p & 0xffe00fffU) == 0xf84007feU || /* LDR X30, [SP], #imm */
+                p == 0xd50323bfU ||                 /* AUTIASP */
+                p == 0xd50323ffU) {                 /* AUTIBSP */
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+static void scan_aarch64_ret_offsets(
+    int fd,
+    uint64_t func_file_off,
+    uint64_t scan_len,
+    uint64_t *ret_offs,
+    size_t max_ret_offs,
+    size_t *out_cnt)
+{
+    uint8_t buf[1024];
+    uint32_t prev_insns[3] = {0, 0, 0};
+    uint64_t func_end = func_file_off + scan_len;
+    uint64_t pos = 0;
+
+    while (pos + 4 <= scan_len && *out_cnt < max_ret_offs) {
+        size_t to_read = (size_t)((scan_len - pos > sizeof(buf)) ? sizeof(buf) : (scan_len - pos));
+        to_read &= ~(size_t)3;
+        if (to_read < 4)
+            break;
+        ssize_t nread = pread(fd, buf, to_read, (off_t)(func_file_off + pos));
+        if (nread < 4)
+            break;
+        size_t aligned_n = ((size_t)nread) & ~(size_t)3;
+        for (size_t b = 0; b + 4 <= aligned_n && *out_cnt < max_ret_offs; b += 4) {
+            uint32_t insn = (uint32_t)buf[b] |
+                            ((uint32_t)buf[b + 1] << 8) |
+                            ((uint32_t)buf[b + 2] << 16) |
+                            ((uint32_t)buf[b + 3] << 24);
+            uint64_t insn_off = func_file_off + pos + b;
+            if (is_aarch64_ret_or_tail_call(insn, insn_off, func_file_off, func_end, prev_insns)) {
+                ret_offs[(*out_cnt)++] = insn_off;
+            }
+            prev_insns[0] = prev_insns[1];
+            prev_insns[1] = prev_insns[2];
+            prev_insns[2] = insn;
+        }
+        pos += aligned_n;
+    }
+}
+#endif
+
+/*
+ * Scan AArch64 ELF function bytes for hardware RET/RETAA/RETAB and tail-call
+ * exit instruction offsets so return instrumentation can use standard
+ * unwind-safe uprobes instead of LR-hijacking uretprobes (which break C++
+ * DWARF/libgcc unwinding). Supports stripped binaries via .eh_frame FDE bounds.
+ */
+static bool collect_elf_func_ret_offsets(
+    const char *path,
+    uint64_t func_file_off,
+    uint64_t *ret_offs,
+    size_t max_ret_offs,
+    size_t *out_cnt,
+    bool *out_is_aarch64,
+    bool *out_has_cpp_eh)
+{
+    if (out_cnt) *out_cnt = 0;
+    if (out_is_aarch64) *out_is_aarch64 = false;
+    if (out_has_cpp_eh) *out_has_cpp_eh = false;
+#ifdef __linux__
+    if (!path || !ret_offs || !out_cnt || max_ret_offs == 0 || access(path, R_OK) != 0)
+        return false;
+    if (elf_version(EV_CURRENT) == EV_NONE)
+        return false;
+
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+
+    Elf *e = elf_begin(fd, ELF_C_READ, NULL);
+    if (!e) {
+        close(fd);
+        return false;
+    }
+
+    GElf_Ehdr ehdr;
+    bool is_arm64 = (gelf_getehdr(e, &ehdr) != NULL && ehdr.e_machine == EM_AARCH64);
+    if (out_is_aarch64)
+        *out_is_aarch64 = is_arm64;
+
+    size_t shstrndx = 0;
+    (void)elf_getshdrstrndx(e, &shstrndx);
+
+    bool found_bounds = false;
+    uint64_t func_size = 0;
+    uint64_t sec_end_off = 0;
+    bool has_cpp_eh = false;
+    elf_scan_symbols_for_func_bounds(
+        e, shstrndx, func_file_off,
+        &found_bounds, &func_size, &sec_end_off, &has_cpp_eh);
+
     /* Stripped binary fallback: recover exact [pc_begin, pc_begin + pc_range) from .eh_frame FDEs */
     if (!found_bounds && is_arm64) {
         found_bounds = eh_find_func_bounds_from_eh_frame(
@@ -778,90 +975,7 @@ static bool collect_elf_func_ret_offsets(
     if (scan_len > 262144ULL)
         scan_len = 262144ULL;
 
-    uint8_t buf[1024];
-    uint32_t prev_insns[3] = {0, 0, 0};
-    uint64_t pos = 0;
-    while (pos + 4 <= scan_len && *out_cnt < max_ret_offs) {
-        size_t to_read = (size_t)((scan_len - pos > sizeof(buf)) ? sizeof(buf) : (scan_len - pos));
-        to_read &= ~(size_t)3;
-        if (to_read < 4)
-            break;
-        ssize_t nread = pread(fd, buf, to_read, (off_t)(func_file_off + pos));
-        if (nread < 4)
-            break;
-        size_t aligned_n = ((size_t)nread) & ~(size_t)3;
-        for (size_t b = 0; b + 4 <= aligned_n && *out_cnt < max_ret_offs; b += 4) {
-            uint32_t insn = (uint32_t)buf[b] |
-                            ((uint32_t)buf[b + 1] << 8) |
-                            ((uint32_t)buf[b + 2] << 16) |
-                            ((uint32_t)buf[b + 3] << 24);
-            uint64_t insn_off = func_file_off + pos + b;
-            bool is_ret_or_tail = (
-                (insn & 0xfffffc1fU) == 0xd65f0000U || /* RET [Xn] */
-                insn == 0xd65f0bffU ||                 /* RETAA */
-                insn == 0xd65f0fffU                    /* RETAB */
-            );
-            /* Out-of-bounds B #imm26 tail-call */
-            if (!is_ret_or_tail && (insn & 0xfc000000U) == 0x14000000U) {
-                int32_t imm26 = (int32_t)(insn << 6) >> 6;
-                int64_t target_off = (int64_t)insn_off + ((int64_t)imm26 * 4LL);
-                if (target_off < (int64_t)func_file_off ||
-                    target_off >= (int64_t)(func_file_off + scan_len)) {
-                    is_ret_or_tail = true;
-                }
-            }
-            /* Out-of-bounds B.cond #imm19 or CBZ/CBNZ #imm19 conditional tail-call */
-            if (!is_ret_or_tail &&
-                ((insn & 0xff000010U) == 0x54000000U || (insn & 0x7e000000U) == 0x34000000U)) {
-                int32_t imm19 = (int32_t)((insn >> 5) & 0x7ffffU);
-                if (imm19 & 0x40000)
-                    imm19 |= ~0x7ffff;
-                int64_t target_off = (int64_t)insn_off + ((int64_t)imm19 * 4LL);
-                if (target_off < (int64_t)func_file_off ||
-                    target_off >= (int64_t)(func_file_off + scan_len)) {
-                    is_ret_or_tail = true;
-                }
-            }
-            /* Out-of-bounds TBZ/TBNZ #imm14 conditional tail-call */
-            if (!is_ret_or_tail && (insn & 0x7e000000U) == 0x36000000U) {
-                int32_t imm14 = (int32_t)((insn >> 5) & 0x3fffU);
-                if (imm14 & 0x2000)
-                    imm14 |= ~0x3fff;
-                int64_t target_off = (int64_t)insn_off + ((int64_t)imm14 * 4LL);
-                if (target_off < (int64_t)func_file_off ||
-                    target_off >= (int64_t)(func_file_off + scan_len)) {
-                    is_ret_or_tail = true;
-                }
-            }
-            /* Indirect tail-call BR Xn (IP0/IP1 or epilogue-preceded only, excluding switch tables) */
-            if (!is_ret_or_tail && (insn & 0xfffffc1fU) == 0xd61f0000U) {
-                uint32_t rn = (insn >> 5) & 0x1fU;
-                bool epilogue_seen = false;
-                for (int pi = 0; pi < 3; pi++) {
-                    uint32_t p = prev_insns[pi];
-                    if ((p & 0xfe407fffU) == 0xa8407bfdU || /* LDP X29, X30, [SP, ...] */
-                        (p & 0xffc003ffU) == 0xf94003feU || /* LDR X30, [SP, #imm] */
-                        (p & 0xffe00fffU) == 0xf84007feU || /* LDR X30, [SP], #imm */
-                        p == 0xd50323bfU ||                 /* AUTIASP */
-                        p == 0xd50323ffU) {                 /* AUTIBSP */
-                        epilogue_seen = true;
-                        break;
-                    }
-                }
-                if (rn == 16U || rn == 17U || epilogue_seen) {
-                    is_ret_or_tail = true;
-                }
-            }
-            if (is_ret_or_tail) {
-                ret_offs[(*out_cnt)++] = insn_off;
-            }
-            prev_insns[0] = prev_insns[1];
-            prev_insns[1] = prev_insns[2];
-            prev_insns[2] = insn;
-        }
-        pos += aligned_n;
-    }
-
+    scan_aarch64_ret_offsets(fd, func_file_off, scan_len, ret_offs, max_ret_offs, out_cnt);
     close(fd);
     return true;
 #else

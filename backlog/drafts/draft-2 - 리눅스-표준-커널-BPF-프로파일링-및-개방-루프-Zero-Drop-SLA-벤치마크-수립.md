@@ -26,7 +26,7 @@ dependencies:
    - 폐쇄 루프 왜곡을 제거한 일정 도착률 부하 생성기로 트래픽 속도를 단계별로 높이며 ① RingBuf 드롭(`drop_count == 0`)이 유지되는 최대 무손실 RPS 임계치와 ② 트레이서 OFF vs ON(ABABAB 교차) 구간의 `p50 / p99 / p99.9` 지연 증폭률을 측정해 `references/` 리포트로 수록한다.
 
 ## 완료 판정 기준 (Acceptance Criteria)
-- [ ] #1 `ebpf-vm` 실커널에서 훅별 `avg_run_ns`, 전체 CPU 점유율, 고정 커널 메모리(`bytes_memlock`), 데몬 RSS를 자동 추출해 JSON/Markdown SLA 성적표로 생성하는 재현 가능한 벤치마크 스크립트를 추가한다
-- [ ] #2 동시 블로킹 연결 스트레스 시 `kretprobe` `nmissed` 실측치와 개방 루프 부하 기준 최대 무손실(Zero-Drop) RPS 및 `Δp99.9`를 실측·검증하고 실험 완료 후 `kernel.bpf_stats_enabled=0` 원복까지 자동 보장한다
-- [ ] #3 생성된 SLA 리포트의 모든 파일·심볼 링크가 `test_scen_105` 무결성 게이트를 통과한다
+- [x] #1 `ebpf-vm` 실커널에서 훅별 `avg_run_ns`, 전체 CPU 점유율, 고정 커널 메모리(`bytes_memlock`), 데몬 RSS를 자동 추출해 JSON/Markdown SLA 성적표로 생성하는 재현 가능한 벤치마크 스크립트를 추가한다
+- [x] #2 동시 블로킹 연결 스트레스 시 `kretprobe` `nmissed` 실측치와 개방 루프 부하 기준 최대 무손실(Zero-Drop) RPS 및 `Δp99.9`를 실측·검증하고 실험 완료 후 `kernel.bpf_stats_enabled=0` 원복까지 자동 보장한다
+- [x] #3 생성된 SLA 리포트의 모든 파일·심볼 링크가 `test_scen_105` 무결성 게이트를 통과한다
 <!-- SECTION:DESCRIPTION:END -->

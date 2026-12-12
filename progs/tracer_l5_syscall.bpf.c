@@ -626,6 +626,8 @@ int kretprobe__tcp_sendmsg(struct pt_regs *ctx)
             eg_key.family = AF_INET6;
             egress_flow_map.delete(&eg_key);
         }
+        if (completed_req_id != 0)
+            req_exemplar_map.delete(&completed_req_id);
 
         struct flow_key_t ing_key = {};
         ing_key.saddr  = tctx->daddr;

@@ -5,16 +5,24 @@
 # Target Architecture: aarch64 (Rocky Linux 9.8 5.14.0-687.10.1.el9_8.0.1.aarch64)
 # ==============================================================================
 
-CLANG ?= $(shell if [ -x "/opt/homebrew/opt/llvm/bin/clang" ]; then echo "/opt/homebrew/opt/llvm/bin/clang"; else which clang; fi)
-BPFTOOL ?= bpftool
-ARCH ?= arm64
+CLANG ?= $(shell if [ -x "/opt/homebrew/opt/llvm/bin/clang" ]; then echo "/opt/homebrew/opt/llvm/bin/clang"; else command -v clang 2>/dev/null || echo clang; fi)
+BPFTOOL ?= $(shell command -v bpftool 2>/dev/null || for p in /usr/sbin/bpftool /sbin/bpftool /usr/bin/bpftool /usr/local/sbin/bpftool; do if [ -x "$$p" ]; then echo "$$p"; break; fi; done)
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Linux)
+DETECTED_ARCH := $(shell uname -m | sed 's/x86_64/x86/;s/amd64/x86/;s/aarch64/arm64/;s/riscv64/riscv/;s/ppc64le/powerpc/')
+else
+DETECTED_ARCH := arm64
+endif
+ARCH ?= $(DETECTED_ARCH)
 TARGET_ARCH ?= -D__TARGET_ARCH_$(ARCH)
 
 ROOT_DIR := ..
 REF_BTF_DIR := $(ROOT_DIR)/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers
+VMLINUX_DIR := $(if $(wildcard $(REF_BTF_DIR)/vmlinux.h),$(REF_BTF_DIR),$(ROOT_DIR))
+VMLINUX_H := $(VMLINUX_DIR)/vmlinux.h
 
 BPF_CFLAGS := -target bpf -mcpu=v3 $(TARGET_ARCH) -DKRAY_BPF_CORE -O2 -g \
-              -I$(ROOT_DIR) -I$(REF_BTF_DIR) -Wall -Werror
+              -I$(ROOT_DIR) -I$(VMLINUX_DIR) -Wframe-larger-than=320 -Wall -Werror
 
 SRCS := tracer_l2_xdp.bpf.c tracer_l3_ip.bpf.c tracer_l4_tcp.bpf.c tracer_l5_syscall.bpf.c tracer_l6_sched.bpf.c tracer_l7_uprobe.bpf.c
 OBJS := $(SRCS:.bpf.c=.bpf.o)
@@ -26,16 +34,29 @@ all: $(OBJS) $(SKELS) tracer_modular_combined.bpf.o
 
 skeletons: $(SKELS)
 
+$(ROOT_DIR)/vmlinux.h:
+	@if [ ! -r /sys/kernel/btf/vmlinux ]; then \
+		echo "Error: Neither $(REF_BTF_DIR)/vmlinux.h nor /sys/kernel/btf/vmlinux is readable." >&2; \
+		echo "Hint: Run on a BTF-enabled Linux 5.8+ kernel (CONFIG_DEBUG_INFO_BTF=y) or provide REF_BTF_DIR." >&2; \
+		exit 1; \
+	fi
+	@if [ -z "$(BPFTOOL)" ] || { [ ! -x "$(BPFTOOL)" ] && ! command -v "$(BPFTOOL)" >/dev/null 2>&1; }; then \
+		echo "Error: bpftool not found; cannot generate vmlinux.h from /sys/kernel/btf/vmlinux." >&2; \
+		exit 1; \
+	fi
+	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $@.tmp && mv $@.tmp $@
+	@echo "Generated CO-RE BTF header from running kernel: $@"
+
 tracer_modular_combined.bpf.o: $(OBJS)
-	@if command -v $(BPFTOOL) >/dev/null 2>&1; then \
+	@if [ -n "$(BPFTOOL)" ] && { [ -x "$(BPFTOOL)" ] || command -v "$(BPFTOOL)" >/dev/null 2>&1; }; then \
 		$(BPFTOOL) gen object $@ $(OBJS) && echo "Linked combined modular BPF object: $@"; \
 	fi
 
-%.bpf.o: %.bpf.c kray_common.h $(ROOT_DIR)/kray_bpf_core_compat.h
+%.bpf.o: %.bpf.c kray_common.h $(ROOT_DIR)/kray_bpf_core_compat.h $(VMLINUX_H)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 %.skel.h: %.bpf.o
-	@if command -v $(BPFTOOL) >/dev/null 2>&1; then \
+	@if [ -n "$(BPFTOOL)" ] && { [ -x "$(BPFTOOL)" ] || command -v "$(BPFTOOL)" >/dev/null 2>&1; }; then \
 		$(BPFTOOL) gen skeleton $< > $@ && echo "Generated skeleton: $@"; \
 	fi
 

@@ -504,8 +504,12 @@ static inline int bpf_probe_read_kernel(void *dst, u32 size, const void *unsafe_
 /*
  * Fidelity Note: Real kernel bpf_ringbuf_reserve() does NOT zero-fill memory;
  * we poison reserved slots with 0xAA to catch any uninitialized struct fields.
+ * Default kernel RingBuf size is `(pages) * 4096` bytes (e.g. 1 << 10 = 4 MiB);
+ * userspace simulation tracks the compile-time default byte size alongside the
+ * in-memory event ring.
  */
 #define BPF_RINGBUF_OUTPUT(name, pages) \
+    static const u32 __sim_rb_default_bytes_##name __attribute__((unused)) = ((u32)(pages) * 4096U); \
     static unsigned char __sim_rb_buf_##name[KRAY_SIM_RINGBUF_MAX_EVENTS][64]; \
     static u32 __sim_rb_write_##name = 0; \
     static u32 __sim_rb_read_##name  = 0; \

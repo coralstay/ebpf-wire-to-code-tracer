@@ -63,6 +63,12 @@ struct layer_stats_t {
 
 static struct layer_stats_t s_layer_stats[8];
 
+#define KRAY_RINGBUF_DEFAULT_MB          4U
+#define KRAY_RINGBUF_LOW_HEADROOM_MB     1U
+#define KRAY_RINGBUF_LOW_HEADROOM_CAP_MB 2U
+#define KRAY_RINGBUF_MAX_MB              256U
+#define KRAY_ALWAYS_ON_DEFAULT_THRESH_NS 10000000ULL /* 10 ms (10,000 us) default tail threshold */
+
 struct daemon_cfg {
     uint32_t target_pid;
     uint16_t target_port;
@@ -75,9 +81,12 @@ struct daemon_cfg {
     uint64_t min_latency_ns;
     uint32_t duration_sec;
     uint64_t max_events;
+    uint32_t ringbuf_mb;
     uint8_t filter_layer;
     bool json_output;
     bool verbose;
+    bool always_on;
+    bool min_latency_set;
 };
 
 static struct daemon_cfg config = {
@@ -92,9 +101,12 @@ static struct daemon_cfg config = {
     .min_latency_ns = 0,
     .duration_sec = 0,
     .max_events = 0,
+    .ringbuf_mb = 0,
     .filter_layer = 0,
     .json_output = false,
     .verbose = false,
+    .always_on = false,
+    .min_latency_set = false,
 };
 
 static void sig_handler(int sig)

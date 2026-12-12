@@ -14,6 +14,10 @@
 #define KRAY_DAEMON_FORMATTER_H
 
 #include "daemon_types.h"
+#include "daemon_hist.h"
+
+static bool kray_stream_use_color(int fd);
+static const char *kray_layer_color_code(uint8_t layer_type, bool use_color);
 
 static uint8_t event_osi_layer(uint8_t layer, uint8_t osi_sublayer)
 {
@@ -209,10 +213,13 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
                 if (now_sec - s_uprobe_rate_alert_ts >= 2) {
                     s_uprobe_rate_alert_ts = now_sec;
                     if (!config.json_output) {
-                        fprintf(stderr, "\033[1;33m[!] WARNING: Adaptive Uprobe Rate-Limiting Guard engaged: "
+                        bool err_color = kray_stream_use_color(STDERR_FILENO);
+                        fprintf(stderr, "%s[!] WARNING: Adaptive Uprobe Rate-Limiting Guard engaged: "
                                         "Call rate exceeded 10,000 calls/sec (%u calls/sec). "
-                                        "Throttling uprobe telemetry to prevent latency collapse.\033[0m\n",
-                                s_uprobe_rate_calls);
+                                        "Throttling uprobe telemetry to prevent latency collapse.%s\n",
+                                err_color ? "\033[1;33m" : "",
+                                s_uprobe_rate_calls,
+                                err_color ? "\033[0m" : "");
                     }
                 }
                 return 0; /* Throttle event processing */
@@ -229,8 +236,10 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
 
     /* Surgical Tail-Latency Spike Filter (-m / --min-latency-us):
      * Suppress fast normal telemetry events unless they exceed the latency threshold
-     * or carry critical anomaly flags (SKB Drop 0x08 / TCP Retransmit 0x04 / TCP RST 0x02) */
-    if (config.min_latency_ns > 0 && ev->duration_ns < config.min_latency_ns && (ev->flags & (0x08 | 0x04 | 0x02)) == 0)
+     * or carry critical anomaly flags (SKB Drop 0x08 / TCP Retransmit 0x04 / TCP RST 0x02).
+     * Under --always-on, kernel-side req_exemplar_map already performs request-level gating
+     * and causal backfill, so userspace preserves all hops of triggered exemplar requests. */
+    if (!config.always_on && config.min_latency_ns > 0 && ev->duration_ns < config.min_latency_ns && (ev->flags & (0x08 | 0x04 | 0x02)) == 0)
         return 0;
 
     if (config.max_events > 0 && s_emitted_event_count >= config.max_events) {
@@ -292,8 +301,11 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
         if (now - s_last_drop_alert_ts >= 2) {
             s_last_drop_alert_ts = now;
             if (!config.json_output) {
-                fprintf(stderr, "\033[1;31m[!] WARNING: Ring Buffer Overrun Detected! +%u events dropped (Cumulative: %u)\033[0m\n",
-                        drops_delta, ev_drop_count);
+                bool err_color = kray_stream_use_color(STDERR_FILENO);
+                fprintf(stderr, "%s[!] WARNING: Ring Buffer Overrun Detected! +%u events dropped (Cumulative: %u)%s\n",
+                        err_color ? "\033[1;31m" : "",
+                        drops_delta, ev_drop_count,
+                        err_color ? "\033[0m" : "");
             }
         }
     }
@@ -331,25 +343,22 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
     }
 
     time_t raw_time = time(NULL);
-    struct tm *tm_info = localtime(&raw_time);
-    char time_str[32];
-    strftime(time_str, sizeof(time_str), "%H:%M:%S", tm_info);
-
-    const char *color_code = "\033[0m";
-    switch (ev->layer_type) {
-    case 1: color_code = "\033[36m"; break; /* Cyan (L2) */
-    case 2: color_code = "\033[34m"; break; /* Blue (L3/L4) */
-    case 3: color_code = "\033[33m"; break; /* Yellow (L5/L6) */
-    case 4: color_code = "\033[32m"; break; /* Green (L7 Code) */
-    case 5: color_code = "\033[35m"; break; /* Magenta (L5 Exit) */
-    case 6: color_code = "\033[31m"; break; /* Red (L2-L4 Egress) */
+    struct tm tm_buf;
+    memset(&tm_buf, 0, sizeof(tm_buf));
+    char time_str[32] = "00:00:00";
+    if (localtime_r(&raw_time, &tm_buf) != NULL) {
+        strftime(time_str, sizeof(time_str), "%H:%M:%S", &tm_buf);
     }
+
+    bool out_color = kray_stream_use_color(STDOUT_FILENO);
+    const char *color_code = kray_layer_color_code(ev->layer_type, out_color);
+    const char *color_reset = out_color ? "\033[0m" : "";
 
     const char *lname = layer_name(ev->layer_type, ev->call_depth, ev->is_return);
 
-    printf("%s[%s]\033[0m %s%-16s\033[0m req:0x%016llx tid:%-5u | dur:%8.2fus | %s:%-5u -> %s:%-5u",
-           color_code, time_str,
-           color_code, lname,
+    printf("%s[%s]%s %s%-16s%s req:0x%016llx tid:%-5u | dur:%8.2fus | %s:%-5u -> %s:%-5u",
+           color_code, time_str, color_reset,
+           color_code, lname, color_reset,
            (unsigned long long)ev->req_id,
            ev->tid,
            (double)ev->duration_ns / 1000.0,
@@ -461,6 +470,148 @@ static void print_production_diagnostic_summary(void)
                 (unsigned long long)bottleneck_req_id);
     }
     fprintf(stderr, "================================================================================\n");
+}
+
+/*
+ * Stream-aware ANSI color eligibility (no-color.org & clig.dev):
+ *   - Non-empty NO_COLOR disables ANSI escapes on all streams (NO_COLOR="" is unset)
+ *   - TERM=dumb disables ANSI escapes
+ *   - Non-empty FORCE_COLOR overrides non-TTY detection
+ *   - Otherwise emit ANSI escapes only when fd is attached to an interactive TTY
+ */
+static bool kray_stream_use_color(int fd)
+{
+    const char *no_color = getenv("NO_COLOR");
+    if (no_color && no_color[0] != '\0')
+        return false;
+    const char *term = getenv("TERM");
+    if (term && strcmp(term, "dumb") == 0)
+        return false;
+    const char *force_color = getenv("FORCE_COLOR");
+    if (force_color && force_color[0] != '\0')
+        return true;
+    return isatty(fd) != 0;
+}
+
+static const char *kray_layer_color_code(uint8_t layer_type, bool use_color)
+{
+    if (!use_color)
+        return "";
+    switch (layer_type) {
+    case 1: return "\033[36m"; /* Cyan (L2) */
+    case 2: return "\033[34m"; /* Blue (L3/L4) */
+    case 3: return "\033[33m"; /* Yellow (L5/L6) */
+    case 4: return "\033[32m"; /* Green (L7 Code) */
+    case 5: return "\033[35m"; /* Magenta (L5 Exit) */
+    case 6: return "\033[31m"; /* Red (L2-L4 Egress) */
+    default: return "\033[0m";
+    }
+}
+
+static void kray_read_always_on_stats(int stats_map_fd, int ncpus, struct kray_always_on_stats_t *tot_stats)
+{
+    if (!tot_stats)
+        return;
+    memset(tot_stats, 0, sizeof(*tot_stats));
+    if (stats_map_fd < 0 || ncpus <= 0)
+        return;
+
+    struct kray_always_on_stats_t *percpu_st = calloc((size_t)ncpus, sizeof(*percpu_st));
+    if (!percpu_st)
+        return;
+
+    uint32_t zero = 0;
+    if (bpf_map_lookup_elem(stats_map_fd, &zero, percpu_st) == 0) {
+        for (int c = 0; c < ncpus; c++) {
+            tot_stats->total_observed    += percpu_st[c].total_observed;
+            tot_stats->suppressed_events += percpu_st[c].suppressed_events;
+            tot_stats->exemplar_emitted  += percpu_st[c].exemplar_emitted;
+            tot_stats->anomaly_emitted   += percpu_st[c].anomaly_emitted;
+        }
+    }
+    free(percpu_st);
+}
+
+static void kray_print_always_on_hist_table(
+    FILE *out,
+    uint64_t min_latency_ns,
+    const struct kray_always_on_stats_t *tot_stats,
+    const struct kray_layer_hist_t agg[KRAY_HIST_LAYERS])
+{
+    double sup_pct = (tot_stats->total_observed > 0)
+                         ? (100.0 * (double)tot_stats->suppressed_events / (double)tot_stats->total_observed)
+                         : 0.0;
+
+    fprintf(out, "================================================================================\n");
+    fprintf(out, " [KERNEL IN-BAND LOG2 LATENCY HISTOGRAM (Always-On)]\n");
+    fprintf(out, " Threshold: >= %llu us | Observed: %llu | Suppressed: %llu (%.1f%%) | Exemplars Emitted: %llu | Anomaly Emitted: %llu\n",
+            (unsigned long long)(min_latency_ns / 1000ULL),
+            (unsigned long long)tot_stats->total_observed,
+            (unsigned long long)tot_stats->suppressed_events,
+            sup_pct,
+            (unsigned long long)tot_stats->exemplar_emitted,
+            (unsigned long long)tot_stats->anomaly_emitted);
+    fprintf(out, "--------------------------------------------------------------------------------\n");
+    fprintf(out, " %-14s | %8s | %10s | %10s | %10s | %10s | %10s\n",
+            "Layer", "Count", "p50 (us)", "p95 (us)", "p99 (us)", "p99.9 (us)", "Max (us)");
+    fprintf(out, "--------------------------------------------------------------------------------\n");
+    for (uint32_t l = 0; l < KRAY_HIST_LAYERS; l++) {
+        double p50_us  = kray_hist_quantile_us(&agg[l], 0.50);
+        double p95_us  = kray_hist_quantile_us(&agg[l], 0.95);
+        double p99_us  = kray_hist_quantile_us(&agg[l], 0.99);
+        double p999_us = kray_hist_quantile_us(&agg[l], 0.999);
+        double max_us  = (double)agg[l].max_ns / 1000.0;
+        fprintf(out, " %-14s | %8llu | %10.2f | %10.2f | %10.2f | %10.2f | %10.2f\n",
+                kray_hist_layer_label(l),
+                (unsigned long long)agg[l].count,
+                p50_us, p95_us, p99_us, p999_us, max_us);
+    }
+    fprintf(out, "================================================================================\n");
+}
+
+/*
+ * Aggregate per-CPU Always-On log2 histograms and emit either pure JSON Lines
+ * (via daemon_hist.h) to stdout or a human-readable quantile table to stderr.
+ */
+static void print_always_on_kernel_histogram(int hist_map_fd, int stats_map_fd)
+{
+    if (!config.always_on || hist_map_fd < 0)
+        return;
+
+    int ncpus = libbpf_num_possible_cpus();
+    if (ncpus <= 0)
+        return;
+
+    struct kray_always_on_stats_t tot_stats;
+    kray_read_always_on_stats(stats_map_fd, ncpus, &tot_stats);
+
+    struct kray_layer_hist_t agg[KRAY_HIST_LAYERS];
+    memset(agg, 0, sizeof(agg));
+    struct kray_layer_hist_t *percpu_h = calloc((size_t)ncpus, sizeof(*percpu_h));
+    if (!percpu_h)
+        return;
+
+    for (uint32_t l = 0; l < KRAY_HIST_LAYERS; l++) {
+        memset(percpu_h, 0, (size_t)ncpus * sizeof(*percpu_h));
+        if (bpf_map_lookup_elem(hist_map_fd, &l, percpu_h) == 0) {
+            kray_hist_aggregate_percpu(percpu_h, ncpus, &agg[l]);
+        }
+    }
+    free(percpu_h);
+
+    if (config.json_output) {
+        char json_line[4096];
+        int written = kray_hist_format_json_line(
+            json_line, sizeof(json_line), config.min_latency_ns, &tot_stats, agg);
+        if (written > 0) {
+            fputs(json_line, stdout);
+            fputc('\n', stdout);
+            fflush(stdout);
+        }
+        return;
+    }
+
+    kray_print_always_on_hist_table(stderr, config.min_latency_ns, &tot_stats, agg);
 }
 
 #endif /* KRAY_DAEMON_FORMATTER_H */

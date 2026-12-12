@@ -77,7 +77,7 @@
 #define BPF_RINGBUF_OUTPUT(name, pages) \
     struct { \
         __uint(type, BPF_MAP_TYPE_RINGBUF); \
-        __uint(max_entries, (pages) * 4096); \
+        __uint(max_entries, (pages) * 4096); /* pages in 4 KiB units (default 1 << 10 = 4 MiB) */ \
     } __bpf_rb_##name SEC(".maps") __attribute__((weak)); \
     static __always_inline void *__kray_rb_reserve_##name(u64 size) { \
         return bpf_ringbuf_reserve(&__bpf_rb_##name, size, 0); \
