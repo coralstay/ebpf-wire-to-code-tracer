@@ -40,11 +40,9 @@ jobs:
 
       - name: Install Rocky Linux 9 eBPF toolchain
         run: |
-          dnf install -y --allowerasing \
-            dnf-plugins-core gcc gcc-c++ clang llvm make bpftool \
-            libbpf-devel elfutils-libelf-devel zlib-devel python3 tar gzip binutils
-          dnf config-manager --set-enabled crb || true
-          dnf install -y libbpf-static || true
+          dnf install -y --allowerasing --enablerepo=crb \
+            gcc gcc-c++ clang llvm make bpftool \
+            libbpf-devel libbpf-static elfutils-libelf-devel zlib-devel python3 tar gzip binutils
 
       - name: Resolve release tag
         id: meta
