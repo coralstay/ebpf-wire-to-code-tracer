@@ -41,7 +41,14 @@
 #endif
 
 #ifdef KRAY_BPF_CORE
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-declarations"
+#endif
 #include "vmlinux.h"
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
