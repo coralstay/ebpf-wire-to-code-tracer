@@ -1,8 +1,8 @@
 # Session 5: DRAFT-3, Installable CLI, Static musl Releases v2.0.1-v2.0.3 & ref/ Hub
 
 > **Session Slug**: `05_cli_release_ref_c98dc3dd`  
-> **Period (UTC)**: `2026-12-12T08:46:21Z` .. `2026-12-13T01:54:53Z`  
-> **Totals**: 사용자 프롬프트 `27`건 · 어시스턴트 출력 `190`건 (최종 응답 `107`건)  
+> **Period (UTC)**: `2026-12-12T08:46:21Z` .. `2026-12-13T02:04:12Z`  
+> **Totals**: 사용자 프롬프트 `28`건 · 어시스턴트 출력 `191`건 (최종 응답 `108`건)  
 > **Source Mode**: `transcript_full.jsonl (un-truncated)` (로컬 경로 `~`/`<REPO>` 정제 및 민감정보 0건 검수 완료)  
 > **Summary**: DRAFT-3 Always-On completion, installable kray CLI, musl static builds, B-gate CI + SLSA, educational coralstay README + 30-source fact-check, 87-source ref/ hub
 
@@ -1932,6 +1932,60 @@ python3 ref/sync_ref.py search -i "BPF_MAP_TYPE_SK_STORAGE"
 
 ```text
 A안 으로해.사용자 프롬프트 뿐만아니라, 출력 프롬프트도 함께. 저장해야함.
+```
+
+### Assistant Output 027.1 (`Final Response` · `step 1799` · `2026-12-13T02:03:19Z`)
+
+**A안**대로 프로젝트 시작(`2026-10-29`)부터 현재(`2026-12-13`)까지 **전체 5개 세션의 사용자 입력 프롬프트(`282`건)와 어시스턴트 출력 응답(`734`건) 전량**을 생략(`<truncated>`) 없이 추출해 저장소 내부에 보관하고 `main` 및 `release/v2.0`(`20dcbe7`)에 서명 커밋·푸시했습니다.
+
+---
+
+### 1. 저장된 파일 구조
+
+- **정제 마크다운 아카이브 (Git 추적 · 총 `1,988.1 KiB`)**: `README.md` · 단일 정본 세션 목록 `sessions.tsv`
+  1. `01_genesis_fe34d401.md` — `2026-10-29` · 사용자 프롬프트 `26`건 · 어시스턴트 출력 `31`건 (`165.8 KiB`)
+  2. `02_spec_audit_45f25f88.md` — `2026-10-29 .. 11-04` · 사용자 프롬프트 `53`건 · 어시스턴트 출력 `83`건 (`442.9 KiB`) — 기존 아카이브에 빠져 있던 10회 설계 결함 감사 세션까지 복원
+  3. `03_impl_ebpf_146f4985.md` — `2026-11-04 .. 12-10` · 사용자 프롬프트 `66`건 · 어시스턴트 출력 `266`건 (`528.8 KiB`) — Phase 1~9 · `DRAFT-1`/`DRAFT-2`/`DRAFT-3` 착수 전량
+  4. `04_auditor_acb4a18e.md` — `2026-11-05 .. 12-10` · 사용자 프롬프트 `110`건 · 어시스턴트 출력 `164`건 (`671.2 KiB`) — 40개 서브에이전트 감사 및 실커널 레드팀 라운드 1~4 전량
+  5. `05_cli_release_ref_c98dc3dd.md` — `2026-12-12 .. 12-13` · 사용자 프롬프트 `27`건 · 어시스턴트 출력 `190`건 (`179.5 KiB`) — 현재 세션(`DRAFT-3`, CLI 배포, `musl` 정적 빌드 `v2.0.1~v2.0.3`, B안 게이트, README 검증, `ref/` 허브)
+- **무가공 원본 `JavaScript Object Notation Lines (줄 단위 JSON, JSONL)` 백업 (`.gitignore` 로컬 전용 · 총 `54.4 MiB`)**: `references/experiment_archives/raw_transcripts/session_*_full.jsonl` (`5`종)
+- **재추출 · 검수 · 오프라인 검색 스크립트**: `export_prompts_archive.py` (Python 3.9+ 표준 라이브러리 전용)
+- **문서 연결**: `00_EXPERIMENT_AND_INTERACTION_MASTER_ARCHIVE.md`, `references/README.md`, `README.md`
+
+---
+
+### 2. 이후 새 대화가 쌓였을 때 갱신 · 검색 방법
+
+```bash
+# 1. 최신 프롬프트와 어시스턴트 출력을 다시 추출 (마크다운 정제 + 로컬 원본 JSONL 갱신)
+python3 scripts/export_prompts_archive.py export
+
+# 2. 공개 저장소 안전성 검수 (민감 토큰·비밀키 0건, 개인 홈 경로 0건, 로컬 file:// 링크 0건)
+python3 scripts/export_prompts_archive.py verify
+
+# 3. 5개 세션 전체 프롬프트·출력 오프라인 정규식 검색
+python3 scripts/export_prompts_archive.py search "musl"
+python3 scripts/export_prompts_archive.py search -i "DRAFT-3"
+```
+
+---
+
+### 3. 검증 요약
+
+- `python3 scripts/export_prompts_archive.py verify` → `6`개 파일 민감 토큰 `0`건 · 개인 경로 `0`건 · `file://` 링크 `0`건 통과
+- `test_cli_installable.py` `18/18` 통과 (`test_18_prompts_archive_export_and_privacy_gate` 추가)
+- `test_all_command_scenarios.py` `test_scen_105` 통과 (`0.105s`)
+- `~/githubs/bin/ruff check` · `~/githubs/bin/source-header lint` 모두 `0` 오류
+- `ai-antigravity` 서명 커밋 `20dcbe7` → `origin/main`, `origin/release/v2.0` 푸시 완료
+
+> 참고: 지금 방금 출력한 본 응답 자체는 커밋 시점 이후의 마지막 응답이므로, 이 마지막 응답까지 포함해 최신화하고 싶으시면 다음 작업 후 `python3 scripts/export_prompts_archive.py export`를 한 번 실행하시면 자동 반영됩니다.
+
+---
+
+## Turn 028 — User Prompt (`step 1800` · `2026-12-13T02:04:12Z`)
+
+```text
+그래. 지금도 실행하렴.
 ```
 
 _No visible assistant text output recorded for this turn._
