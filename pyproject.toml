@@ -5,7 +5,7 @@ backend-path = ["."]
 
 [project]
 name = "kray-tracer"
-version = "2.0.2"
+version = "2.0.3"
 description = "eBPF-powered 7-layer Wire-to-Code latency tracer, Always-On log2 histogram engine, and 22-protocol dissector"
 readme = "README.md"
 requires-python = ">=3.9"

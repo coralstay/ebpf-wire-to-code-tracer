@@ -1,606 +1,516 @@
-# eBPF Wire-to-Code Tracer (kray)
+<div align="center">
 
-> Nanosecond-Precision 7-Layer (Wire-to-PreCompute-to-ALU) Telemetry Collector for Linux Kernels (Rocky Linux 9.8 aarch64 & x86_64)
+# ebpf-wire-to-code-tracer (`kray`)
+
+**네트워크 카드 수신(`L2 XDP`)부터 커널 스택(`L3~L6`)·애플리케이션 함수(`L7 Uprobe`)·송신(`Egress`)까지 단일 `req_id`로 연결해 나노초 지연을 실측하고, 사용하면서 `eBPF` 원리까지 익히는 커널 계측 도구**
+
+`L2~L7 Wire-to-Code` · `CO-RE eBPF` · `Always-On Histogram` · `Static musl Binary`
+
+[![릴리즈](./badges/release.svg)](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3)
+[![실행 환경](./badges/runtime.svg)](#1-실행-지원-환경-및-배포-검증-매트릭스)
+[![커널 계측](./badges/kernel.svg)](#4-계층별-구현-심층-해부-l2--l7--egress--always-on)
+[![라이선스](./badges/license.svg)](#6-모듈형-디렉터리-구조--10권-아카이브-목차--라이선스)
+
+</div>
 
 ---
 
+> **최신 릴리스 (`v2.0.3` 서명 태그 고정):** 리눅스(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `Secure Hash Algorithm 256-bit (SHA-256)` 체크섬 검증과 `Supply-chain Levels for Software Artifacts (SLSA)` 빌드 증명을 제공합니다. ([GitHub Releases `v2.0.3`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3) · [배포 검증 게이트 `verify_release_gate.py`](scripts/verify_release_gate.py))
+>
+> **워크스페이스 역할 ([coralstay](https://github.com/coralstay) `[26]`):** 4계층 실환경 커널 계측 도구로서, 애플리케이션 로그가 놓치는 리눅스 커널 내부 지연을 나노초 단위로 실측해 상류 설계·튜닝·태스크로 환류합니다.
+>
+> **학습 중심 문서 구성:** `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)`가 생소한 개발자도 설치·실행하면서 개념을 함께 익힐 수 있도록 **지원 환경 → 전체 흐름도 → eBPF 핵심 개념 7선 → 계층별 설계·원리·실습 카드 → 실무 퀵스타트** 순서로 구성했습니다 *(상세 기술 명세·포스트모템·검증 아카이브 `[Book II]`~`[Book X]`는 본 문서 하단에 통합 수록되어 있습니다)*.
+
 ---
 
-## 0. 통합 마스터 문서 목차 (Master Document Table of Contents)
+# [Book I] 개요, 지원 환경, eBPF 학습 가이드 및 운영 퀵스타트
 
-프로젝트 내 흩어져 있던 모든 기술 문서·설계 명세·포스트모템·표준 가이드·검증 보고서를 **단 한 줄의 누락도 없이 이 단일 파일([README.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md))에 완전 통합**했습니다.
+## 왜 애플리케이션 로그와 APM만으로는 유령 지연을 못 잡는가?
 
-| 권(Book) | 통합된 원본 문서 및 섹션 | 핵심 수록 내용 |
+현대 언어 런타임(Java NIO/Netty, Go `netpoll`, Node.js `libuv`, Python `asyncio`, Rust Tokio)과 상용 애플리케이션 성능 모니터링 도구(Application Performance Monitoring, APM)는 코드 내부 함수의 실행 시간은 잘 기록합니다. 하지만 **애플리케이션의 시계는 패킷이 네트워크 카드(Network Interface Card, NIC)에 도착한 순간 켜지지 않고, 애플리케이션 스레드가 `read()` 시스템 콜로 소켓 버퍼에서 바이트를 꺼낸 뒤에야 켜집니다.**
+
+실무에서 자주 마주하는 **“클라이언트는 100ms가 걸렸다고 하는데, 서버 로그에는 2ms로 찍히는 유령 지연(Phantom Latency)”** 은 아래 4가지 구조적 사각지대에서 발생합니다.
+
+| 구간 | 고수준 언어·APM의 시각 (보이는 것) | 실제 리눅스 커널 내부 (`kray`가 나노초로 실측하는 것) |
 | :--- | :--- | :--- |
-| **Book I** | `README.md` (섹션 1 ~ 7) | 프로젝트 존재 이유(고수준 언어 I/O 사각지대 4종), 5대 실전 검증 시나리오(`krayctl verify 1..5`), `krayctl` 퀵스타트, 7계층 아키텍처, 모듈형 디렉터리 구조 |
-| **Book II** | **UTM 하이퍼바이저·Rocky Linux 9.8 설치/실행 가이드 & 커널 소스 명세** | UTM(`v4.7.5`, `Apple Virtualization.framework`) 상세 스펙, VM 시작/정지/실행 방법, Rocky Linux 9.8 aarch64 클린 설치 및 eBPF 툴체인 패키지 프로비저닝 절차, 커널(`5.14.0-687.10.1.el9_8.0.1.src.rpm`) 공식 다운로드 링크 |
-| **Book III** | 구 `ARCHITECTURE.md` 전문 | 7계층 세부 커널 훅 명세, 5대 검증 시나리오 수식 매핑표, Verifier 512B 스택 가드 원칙, 3계층 무셸(`Zero-.sh`) 모듈화 설계 |
-| **Book IV** | 구 `LICENSING.md` 전문 | 커널 BPF(`GPL-2.0`) 및 유저 공간 도구(`AGPL-3.0-only` / `MIT`) 듀얼 라이선스 명세 |
-| **Book V** | 구 `UNIFIED_TECHNICAL_SPECIFICATION.md` 전문 | 11개 파트 마스터 기술 명세서, 22종 프로토콜 명세, 6대 하드웨어/커널 실증 증명, **59개 unittest 메서드 / 111개 전수 CLI 명령어 시나리오 카탈로그** |
-| **Book VI** | 구 `references/cli-argument-standards-and-conventions.md` 전문 | Michael Kerrisk *TLPI* & Linux `man-pages(7)` & POSIX IEEE 1003.1 Guidelines 1~13 & BSD `<sysexits.h>` 표준 레퍼런스 |
-| **Book VII** | 구 `references/ebpf-production-postmortems-and-arm64-limits.md` 전문 | Cilium·Cloudflare·Datadog·Meta·Netflix 프로덕션 장애 부검, ARM64 약한 메모리 순서(`dmb ishld`), 커널 CVE, Cgroups v2 OOM 계산식 |
-| **Book VIII** | 구 `references/failure-conditions-and-hardening-report.md` 전문 | 4대 엔지니어링 관점 경계 분석, 8대 실패 모드(`FAIL-01..08`), 호스트·타겟 VM 20회 연속 무결성 벤치마크 |
-| **Book IX** | 구 `PROMPT_SPEC.md` 전문 | 초기 시스템 아키텍처 블루프린트 및 상세 구현 요구사항 명세 전문 |
-| **Book X** | 구 `archive/**/*.md` (33개 검증 보고서 전문) | 사전 설계 감사 보고서, 심화 테스트 엔지니어링 보고서, 10인 및 20인 서브에이전트 계층별 코드 검증 보고서 전수 수록 |
+| **① 수신 사각지대 (`Ingress Blindness`)** | `epoll_wait()`가 깨어나 `read()`를 호출한 시점을 요청 시작으로 기록 | 패킷은 이미 수십 ms 전 `NIC`([`xdp_ingress_filter`](progs/tracer_l2_xdp.bpf.c#L17-L20))와 `TCP` 스택([`kprobe__tcp_v4_rcv`](progs/tracer_l4_tcp.bpf.c#L19-L21))에 도착했지만, `Garbage Collection (가비지 컬렉션)` 멈춤이나 이벤트 루프 포화로 **커널 소켓 수신 버퍼(`sk_rcvbuf`)에 방치**됨 |
+| **② 스레드 핸드오프와 스케줄러 대기** | 스레드 풀(`ExecutorService` 등)에 작업을 넘기면 곧장 실행되는 것처럼 보임 | 내부에서는 `Fast Userspace Mutex (futex)` 락 경합([`sys_enter_futex`](progs/tracer_l6_sched.bpf.c#L16-L22))과 운영체제 중앙처리장치 실행 대기열(CPU Runqueue, `sched_wakeup` ➔ `sched_switch`) 대기가 쌓이고, 다른 코어로 밀려나며 캐시 미스가 발생함 |
+| **③ 실행 중 비실행 착시 (`Off-CPU`)** | 특정 함수가 30ms 걸렸으므로 알고리즘이 느리다고 오판 | 실제 연산(On-CPU)은 1ms뿐이고, 나머지 29ms는 메모리 복사 중 페이지 폴트([`kprobe__handle_mm_fault`](progs/tracer_l5_syscall.bpf.c#L362-L370)), 디스크 블록 입출력([`block_rq_complete`](progs/tracer_l5_syscall.bpf.c#L911-L925)), 또는 스케줄러 선점(`acc_off_cpu_ns`)으로 소모됨 |
+| **④ 송신 완료 착각 (`Egress Blindness`)** | `send()`/`write()`가 0.1ms 만에 반환되면 응답 전송이 끝났다고 기록 | 사용자 버퍼에서 커널 송신 버퍼([`kprobe__tcp_sendmsg`](progs/tracer_l5_syscall.bpf.c#L452-L460))로 복사만 끝났을 뿐, 실제 패킷은 혼잡 윈도우·큐잉 규칙(Qdisc)에 막히거나 커널 내부에서 드롭([`kfree_skb`](progs/tracer_l4_tcp.bpf.c#L462-L470))·재전송([`tcp_retransmit_skb`](progs/tracer_l4_tcp.bpf.c#L394-L405))되고 있음 |
 
 ---
 
-# [Book I] 프로젝트 개요, 5대 실전 검증 시나리오 및 퀵스타트 가이드
+## 1. 실행 지원 환경 및 배포 검증 매트릭스
 
+### 1) 어디에서 동작하는가? (실측 검증 환경표)
 
-## 1. 개요 및 프로젝트 존재 이유 (Overview & Why This Project Exists)
+`kray`는 **커널 데이터 플레인(`kray-daemon`, C + `libbpf` 정적 링크)** 과 **운영 제어 플레인(`kray`/`krayctl`, `Python 3.9+` 표준 라이브러리 전용)** 이 분리되어 있어, 리눅스 프로덕션 서버에서는 로컬 직접 추적을, `macOS` 워크스테이션에서는 원격 `SSH` 제어 및 오프라인 22종 프로토콜 해부를 수행합니다.
 
-eBPF Wire-to-Code Tracer(`kray`)는 물리 NIC에 패킷이 도착하는 순간(L2 XDP)부터 커널 프로토콜 스택(L3 IP, L4 TCP), 소켓 버퍼 큐(L5), 스레드 풀 핸드오프 및 CPU 런큐 대기(L6 Pre-Compute Gate), 그리고 유저 애플리케이션 함수 실행(L7 Uprobe) 및 응답 송신(Egress)까지 **전 구간을 단일 64비트 Request ID(`req_id`)로 연결하여 나노초 단위 지연 시간**을 측정하는 차세대 eBPF 관측성 도구입니다.
+| 구분 | 대상 환경 · 아키텍처 | 실제 검증 수준 | 비고 및 제약 경계 |
+| :--- | :--- | :--- | :--- |
+| **리눅스 커널 (`x86_64` / `amd64`)** | `Linux 5.8+` (`CONFIG_DEBUG_INFO_BTF=y`)<br>실측: `Linux 7.0.0` (Ubuntu 24.04) | **배포 전 CI 자동 차단 게이트 통과**<br>(비권한 `EX_NOPERM(77)` · `sudo Always-On` · 표준 `RingBuf` · `L7 Uprobe` · `SIGINT` 누수 `0`건) | 가상 네트워크 카드에서는 `XDP`가 `Generic SKB` 모드로 자동 폴백 |
+| **리눅스 커널 (`aarch64` / `arm64`)** | `Linux 5.8+` (`CONFIG_DEBUG_INFO_BTF=y`)<br>실측: `Linux 5.14.0` (Rocky 9.8) · `Linux 7.0.0` (Ubuntu 24.04) | **구형 엔터프라이즈(`5.14`) + 최신(`7.0`) 양쪽 실커널 5단계 게이트 통과** | `ARM64` 약한 메모리 순서(`dmb ishld`) 펜스 및 `.eh_frame` 언와인드 안전 `Uprobe` 적용 |
+| **리눅스 배포판 (3대 계열 정교 검증)** | **Alpine Linux 3.21** (`musl` · `busybox ash` · `wget` 전용)<br>**Debian 12 slim** (`GNU C Library 2.36` · `dash` · `Python 3.11`)<br>**Rocky Linux 9** (`GNU C Library 2.34` · `bash` · `Python 3.9`) | **배포 전 CI 컨테이너 매트릭스 자동 통과**<br>(신규 설치 · 무-`PATH` 실행 · 덮어쓰기 재설치 · `SHA-256` 변조 차단 · 제거) | `kray-daemon`은 `musl -static -Wl,-z,noexecstack` + `strip --strip-debug`로 빌드되어 **공유 라이브러리 의존성 `0`개 (`~1.9 MiB`, `GNU_STACK RW`)** |
+| **macOS (`arm64` · `x86_64`)** | `macOS` (`darwin-universal` 패키지, `Python 3.9+`) | **CI 실물 아카이브 E2E + macOS ➔ Rocky 9.8 원격 `SSH` 추적 실측 통과** | 커널 `eBPF` 적재는 리눅스 커널 전용 — `macOS`는 원격 `--host` `SSH` 제어, 진단(`doctor`), 22종 프로토콜 해부(`proto`), 대시보드 생성 수행 |
 
-리눅스 커널 업스트림 [`tools/testing/selftests/bpf`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/upstream-kernel-bpf-docs/selftests/) 아키텍처를 100% 준용하여, 마이크로 BPF 모듈화([progs/](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/)), BPF Skeleton 자동 생성(`bpftool gen skeleton`), 그리고 순수 C 기반 네이티브 테스트 러너([test_progs.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_progs.c)) 및 경량 데몬([tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c))을 제공합니다.
+### 2) 사전 요구사항 및 적용 한계
 
-### 왜 Java / Go / Node.js 등 언어 차원의 I/O API와 APM만으로는 부족한가?
+- **리눅스 커널 실행 필수 조건 (`kray doctor`로 즉시 진단)**:
+  - `Linux 5.8+` 및 `BPF Type Format (BTF)` 활성화(`/sys/kernel/btf/vmlinux` 읽기 가능)
+  - `BPF File System (bpffs)` 마운트(`/sys/fs/bpf`) 및 권한(`root`, `sudo`, 또는 `CAP_BPF` + `CAP_PERFMON` + `CAP_NET_ADMIN`)
+  - 제어 `Command-Line Interface (명령줄 인터페이스)` 실행용 `Python 3.9+` (외부 패키지 `pip` 의존성 `0`개)
+  - 배포판에 `gcc`/`clang`/`make`/`libbpf-devel`이 없어도 사전 빌드된 정적 `kray-daemon`이 바로 실행됩니다.
+- **의도적으로 선을 그은 한계 (`Limit`)**:
+  - `Linux 5.8` 미만 또는 `CONFIG_DEBUG_INFO_BTF=n` 커널에서는 `Compile Once – Run Everywhere (CO-RE)` 리로케이션이 불가합니다.
+  - 컨테이너 내부에서 실행 시 리눅스 커널은 호스트와 공유하므로, 커널 추적은 권한 있는 호스트(또는 특권 사이드카)에서 수행해야 합니다.
+  - 단일 스레드 비동기 코루틴(`Go goroutine`, `Java VirtualThread`, `Node.js` 단일 이벤트 루프) 내부의 사용자 공간 문맥 전환은 커널 스레드 ID(`tid`)만으로 완전히 분리할 수 없으며, 런타임 스케줄러 `Uprobe` 결합이 추가로 필요합니다.
 
-현대 프로그래밍 언어(Java NIO/Netty/Virtual Thread, Go netpoll, Node.js libuv, Rust Tokio 등)는 훌륭한 고수준 비동기 I/O API와 프로파일러를 제공합니다. 그럼에도 불구하고 이 프로젝트가 존재하는 핵심 이유는 "**언어 런타임의 시계는 패킷이 물리 NIC에 도착했을 때 켜지지 않기 때문**"입니다.
-
-실무에서 가장 흔히 겪는 **"클라이언트는 응답이 100ms 걸렸다고 불평하는데, 서버 애플리케이션(Java/Go/C++) 로그에는 처리 시간이 2ms로 찍히는 유령 지연(Phantom Latency)"** 현상은 아래 4가지 구조적 사각지대에서 발생합니다:
-
-| 구간 | Java / 고수준 언어 I/O API의 시각 | 실제 리눅스 커널 내부에서 벌어지는 일 (`kray`가 보는 시각) |
-| :--- | :--- | :--- |
-| **① 수신 대기 (Ingress Blindness)** | `Selector.select()`(`epoll_wait`)가 깨어나서 `SocketChannel.read()`를 호출하는 순간부터 요청이 시작됐다고 믿음 | 패킷은 이미 50ms 전에 NIC([`xdp_ingress_filter`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c#L18))와 TCP 스택([`kprobe__tcp_v4_rcv`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L20))에 도착했지만, JVM GC(Stop-The-World)나 이벤트 루프 포화로 **커널 소켓 수신 버퍼(`sk_rcvbuf`)에서 50ms 동안 방치**됨 |
-| **② 스레드 핸드오프와 스케줄러** | `CompletableFuture`나 `ExecutorService.submit()`에 작업을 넘기면 코드 상으로는 즉시 실행되는 것처럼 보임 | 내부적으로는 [`sys_enter_futex`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L16) 락 경합을 겪고, 깨어난 뒤에도 OS CPU 런큐([`sched_wakeup`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L260) → [`sched_switch`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L269))에서 다른 프로세스에 밀려 대기하며 다른 CPU 코어로 튕겨 나감(캐시 미스 발생) |
-| **③ 코드 실행 중 Off-CPU 착시** | 특정 함수가 완료되는 데 30ms가 걸리면 "이 함수 알고리즘이 느리다"고 찍힘 | 실제로는 순수 CPU 연산([`trace_uprobe_entry`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c#L20))은 1ms뿐이고, 나머지 29ms는 커널 메모리 복사 중 페이지 폴트([`kprobe__handle_mm_fault`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L362)), 디스크 블록 I/O([`block_rq_complete`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L909)), 혹은 OS 스케줄러 선점(`acc_off_cpu_ns`)으로 허비됨 |
-| **④ 송신 완료의 착각 (Egress Blindness)** | `channel.writeAndFlush()`나 `send()`가 리턴되면 "응답 전송 완료(0.1ms)"라고 로그를 남김 | 유저 버퍼에서 커널 송신 버퍼([`kprobe__tcp_sendmsg`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L452))로 복사만 끝났을 뿐, 실제 패킷은 TCP 혼잡 윈도우나 Qdisc 큐에 막혀 못 나가거나 커널 내부에서 드롭([`kfree_skb`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L462)) 및 재전송([`tcp_retransmit_skb`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L394))되고 있음 |
-
----
-
-## 2. 이 프로그램으로 수행하는 5대 실전 검증 시나리오 (`krayctl verify`)
-
-막연한 추측 대신 [krayctl](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/krayctl)과 [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c)를 사용하여 다음 5가지 실전 아키텍처 가설을 나노초 단위의 수치로 즉시 검증할 수 있습니다.
+### 3) 설치 · 공급망 무결성 검증 · 제거 (`v2.0.3` 서명 태그 고정 권장)
 
 ```bash
-# 5대 실전 검증 시나리오 전체 목록 및 고수준 I/O 사각지대 요약 보기
-krayctl verify list
-```
+# 1) 원격 한 줄 즉시 설치 (권장: 불변 서명 태그 v2.0.3 고정 — SHA-256 검증 + musl 정적 바이너리)
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sh -s -- --version v2.0.3
 
-### 검증 1: 소켓 수신 버퍼 적체(`sk_rcvbuf` Dwell Time) vs 애플리케이션 읽기 지연 검증
-* **검증 질문**: *"응답 지연의 원인이 내 비즈니스 로직 때문인가, 아니면 GC/이벤트 루프 포화로 패킷이 커널 소켓 버퍼에서 대기했기 때문인가?"*
-* **커널 계측 원리**: [`progs/tracer_l5_syscall.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L57-L81)에서 패킷이 커널 L4 TCP 스택에 도착한 시각(`state->tcp_rcv_ts`)과 애플리케이션 스레드가 `read()`/`recvmsg()`를 호출해 꺼내간 시각(`now`)의 차이인 <strong>`dwell_ns`</strong>를 `L5:SOCKET_RECV` 이벤트의 `dur` 필드로 산출합니다.
-* **실행 명령어**:
-  ```bash
-  krayctl verify 1              # 검증 시나리오 1 메커니즘 및 해석 가이드 출력
-  krayctl verify 1 --live       # 타겟 VM에서 L5 소켓 버퍼 체류 시간 라이브 트레이싱 실행
-  krayctl trace -L 5            # L5 계층 단독 격리 관측
-  ```
-
-### 검증 2: I/O 모델 간 스레드 핸드오프 비용 검증 (Reactor Epoll → Worker Thread Pool)
-* **검증 질문**: *"Epoll 이벤트 루프 스레드가 직접 요청을 처리할 때와, Futex/Condition Variable을 통해 워커 스레드 풀로 작업을 넘길 때(Netty EventLoop → ExecutorService 패턴) 스케줄러와 락 비용이 실제로 몇 마이크로초 발생하는가?"*
-* **커널 계측 원리**: [`progs/tracer_l6_sched.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c)에서 [`pending_handoff_map`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L341)의 64-슬롯 락프리 링(`HANDOFF_RING_SIZE = 64`)을 통해 리스너 스레드(`waker_tid`)가 워커 스레드(`tid`)로 `req_id`를 넘기는 과정을 추적하고, <strong>Futex 락 대기 시간(`lock_wait_ns`) + OS 런큐 대기 시간(`runq_ns = t_switch - t_wakeup`) + 코어 간 마이그레이션(`prev_cpu_id` → `target_cpu_id`)</strong>을 `L6:PRE_COMPUTE` 이벤트로 증명합니다.
-* **실행 명령어**:
-  ```bash
-  krayctl verify 2              # 검증 시나리오 2 메커니즘 및 해석 가이드 출력
-  krayctl verify 2 --live       # 타겟 VM에서 L6 스레드 핸드오프 및 런큐 지연 라이브 트레이싱 실행
-  krayctl trace -L 6            # L6 스케줄러/Futex 계층 단독 격리 관측
-  ```
-
-### 검증 3: 순수 CPU 연산(On-CPU ALU) vs 스케줄러 기아(Off-CPU Preemption) 분리 검증
-* **검증 질문**: *"특정 유저 함수가 30ms 걸렸을 때, 정말로 알고리즘 연산이 느린 것인가, 아니면 실행 도중 OS 스케줄러에 의해 CPU를 빼앗겼거나(Preemption) 락 대기로 잠든 것인가?"*
-* **커널 계측 원리**: [`progs/tracer_l7_uprobe.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c)의 16단계 ALU Shadow Stack이 함수 진입/복귀 시각(`fn_dur`)을 기록하는 동시에, [`progs/tracer_l6_sched.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L269-L311)의 `sched_switch` 훅이 해당 스레드의 누적 Off-CPU 시간(`acc_off_cpu_ns`)을 스냅샷(`fn_off_cpu_snap`)으로 대조하여 순수 On-CPU 연산 시간과 Off-CPU 이탈 시간을 분리합니다.
-* **실행 명령어**:
-  ```bash
-  krayctl verify 3              # 검증 시나리오 3 메커니즘 및 해석 가이드 출력
-  krayctl verify 3 --live       # 타겟 VM에서 L7 Uprobe Shadow Stack 라이브 트레이싱 실행
-  krayctl trace -L 7            # L7 유저 함수 계층 단독 격리 관측
-  ```
-
-### 검증 4: 커널-유저 메모리 복사(`skb_copy_datagram_iter`), 페이지 폴트 및 블록 I/O 귀속 검증
-* **검증 질문**: *"대용량 페이로드 I/O 처리 중 발생하는 미세 지연이 커널→유저 버퍼 메모리 복사 때문인가, 아니면 그 과정에서 발생한 페이지 폴트(`handle_mm_fault`)와 디스크 I/O(`block_rq_*`) 때문인가?"*
-* **커널 계측 원리**: [`progs/tracer_l5_syscall.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L271-L370)에서 `skb_copy_datagram_iovec`/`skb_copy_datagram_iter` 복사 구간 동안 발생하는 `handle_mm_fault` 횟수(`page_faults`)와 복사 바이트 수(`copied_bytes`), 그리고 [`block_rq_complete`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L909-L936)의 디스크 대기 시간을 해당 `req_id`의 `L5:SYSCALL_MEM` 이벤트에 패킹하여 출력합니다.
-* **실행 명령어**:
-  ```bash
-  krayctl verify 4              # 검증 시나리오 4 메커니즘 및 해석 가이드 출력
-  krayctl verify 4 --live       # 타겟 VM에서 L5 메모리 복사 및 페이지 폴트 라이브 트레이싱 실행
-  krayctl trace -L 5 -j         # JSON 스트림으로 페이지 폴트/복사 바이트 정밀 확인
-  ```
-
-### 검증 5: 송신 완료의 착각(Egress Blindness) 및 요청 단위 패킷 드롭 사유(`kfree_skb`) 검증
-* **검증 질문**: *"애플리케이션에서 `writeAndFlush()`/`send()`는 0.1ms 만에 성공했는데 클라이언트가 타임아웃을 겪을 때, 어느 요청(`req_id`)의 패킷이 커널 어디서 무슨 이유(`SKB_DROP_REASON_*`)로 드롭되었거나 재전송되었는가?"*
-* **커널 계측 원리**: [`progs/tracer_l4_tcp.bpf.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c#L394-L714)에서 [`skb_egress_map`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h#L344)으로 송신 SKB 포인터를 추적하고, `tracepoint:skb:kfree_skb`(`reason > 2`) 및 `tracepoint:tcp:tcp_retransmit_skb` 발생 시 전체 서버 통계가 아닌 **해당 API 요청의 `req_id`와 워커 스레드 `tid`에 직접 드롭 사유 코드와 재전송 횟수를 매핑**합니다.
-* **실행 명령어**:
-  ```bash
-  krayctl verify 5              # 검증 시나리오 5 메커니즘 및 해석 가이드 출력
-  krayctl verify 5 --live       # 타겟 VM에서 L4 TCP 드롭 및 재전송 라이브 트레이싱 실행
-  krayctl trace -L 4            # L4 TCP 전송/드롭/재전송 계층 단독 격리 관측
-  ```
-
----
-
-## 3. 휴먼 운영자 도구: 독립 설치형 `kray` CLI & `krayctl` 퀵스타트
-
-소스 저장소나 데모 서버(`mock_server`) 없이도 리눅스 프로덕션 서버·macOS 운영 워크스테이션 어디서나 단독 실행할 수 있는 **독립 설치형 CLI [`kray`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/bin/kray)**와 100% 하위 호환 래퍼 [`krayctl`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/krayctl)을 제공합니다. POSIX IEEE Std 1003.1 및 GNU/clig.dev CLI 규격을 준수하며, 외부 서드파티 의존성이 전혀 없는(Zero-Dependency Python 3.9+ stdlib) [pyproject.toml](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/pyproject.toml) / [install.sh](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/install.sh) / [Makefile](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/Makefile) 하이브리드 설치를 지원합니다.
-
-### 설치 및 제거 (macOS / Linux 공통)
-```bash
-# 1) 원격 한 줄 즉시 설치 (권장: 서명 태그 v2.0.2 고정 — musl 완전 정적 Linux 바이너리 + SHA256SUMS 검증)
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.2/install.sh | sh -s -- --version v2.0.2
 # 시스템 전역(/usr/local/bin) 고정 설치 / 원격 제거:
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.2/install.sh | sudo sh -s -- --version v2.0.2 --system
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.2/install.sh | sh -s -- --uninstall --user
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sudo sh -s -- --version v2.0.3 --system
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sh -s -- --uninstall --user
+
 # (선택) v2.0 계열 최신 릴리스 자동 추적 설치:
 curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/release/v2.0/install.sh | sh
 
-# 2) 저장소 클론 후 로컬 빌드 설치 (CLI kray/krayctl + 리눅스 kray-daemon + zsh/bash 자동완성)
+# (선택) SLSA 빌드 증명 검증 (공식 GitHub Actions 빌드 진위 암호학적 확인):
+gh release download v2.0.3 -R coralstay/ebpf-wire-to-code-tracer -p 'kray-v2.0.3-linux-amd64.tar.gz'
+gh attestation verify kray-v2.0.3-linux-amd64.tar.gz --repo coralstay/ebpf-wire-to-code-tracer
+```
+
+<details>
+<summary><strong>로컬 소스 빌드 · 오프라인 Python PEP 517 휠 · Makefile 설치 방법 (클릭해 펼치기)</strong></summary>
+
+```bash
+# 저장소 클론 후 로컬 빌드 설치 (CLI + 리눅스 kray-daemon + 자동완성)
 ./install.sh --user                     # ~/.local/bin (권한 불필요)
 sudo ./install.sh --system              # /usr/local/bin (시스템 전역)
 ./install.sh --prefix /opt/kray         # 커스텀 PREFIX 설치
-./install.sh --uninstall --user         # 깔끔한 제거
+./install.sh --uninstall --user         # 제거
 
-# 3) Python 표준 패키징 (오프라인 환경 포함 Zero-Dependency PEP 517)
+# Python 표준 패키징 (외부 의존성 0개 PEP 517 백엔드)
 pip install --no-build-isolation --no-deps .
-# 또는 GitHub에서 직접 CLI 설치:
-# pip install --no-build-isolation --no-deps "git+https://github.com/coralstay/ebpf-wire-to-code-tracer.git"
 
-# 4) Makefile 설치 및 릴리즈 아카이브 빌드
+# Makefile 설치 및 릴리스 아카이브 빌드
 make install PREFIX=~/.local
-make release-dist                       # dist/kray-v2.0.2-*.tar.gz + SHA256SUMS 생성
+make release-dist                       # dist/kray-v2.0.3-*.tar.gz + SHA256SUMS 생성
 make uninstall PREFIX=~/.local
 
-# 5) 기존 호환 심링크 설치
-./krayctl install                       # ~/.local/bin에 kray 및 krayctl 심링크 설치
-
-# 버전 · 도움말 · 셸 자동완성 설정
-kray --version
-kray --help
-kray completion zsh  > "${fpath[1]}/_kray"    # zsh 자동완성
+# 기존 호환 심링크 설치 및 셸 자동완성
+./krayctl install
+kray completion zsh  > "${fpath[1]}/_kray"
 kray completion bash > /etc/bash_completion.d/kray
 kray completion fish > ~/.config/fish/completions/kray.fish
 ```
-릴리즈 아카이브 패키징과 멀티 아키텍처 자동 배포 파이프라인은 [package_release.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/scripts/package_release.py)와 [release.yml](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/.github/workflows/release.yml)에 정의되어 있습니다.
 
-### 실무 프로덕션 기본 워크플로우 (`kray`, 저장소/데모 불필요)
+</details>
+
+---
+
+## 2. 전체 패킷 ➔ 커널 ➔ 코드 동작 흐름
+
+> 패킷이 네트워크 카드에 도착한 순간 채번된 64비트 요청 식별자(`req_id`)가 커널 `BPF Maps`를 타고 `L2` ➔ `L7` ➔ `Egress` 전 구간을 관통합니다. `Always-On` 모드에서는 정상 패킷을 커널 내부 `log2` 히스토그램으로 집계해 링버퍼 전송량을 97~98% 억제하고, 임계치 초과·드롭·재전송·`RST` 같은 꼬리 이상 징후(`Tail Exemplar`)만 사용자 공간으로 즉시 올립니다.
+
+```mermaid
+flowchart TD
+    classDef kernel fill:#eff6ff,stroke:#2563eb,stroke-width:1.5px,color:#1e3a8a;
+    classDef user fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px,color:#14532d;
+    classDef map fill:#fffbeb,stroke:#d97706,stroke-width:1.5px,stroke-dasharray: 4 3,color:#78350f;
+
+    subgraph INGRESS["1. 커널 수신 경로 (L2 ~ L4 Ingress)"]
+        L2["L2 NIC / 데이터링크<br/>xdp_ingress_filter · netif_receive_skb<br/>VLAN 언래핑 · 64비트 req_id 채번"]:::kernel
+        L3["L3 IP 라우팅 · Netfilter<br/>ip_rcv · ipv6_rcv · icmp_rcv · arp_rcv<br/>IPv4/IPv6 헤더 및 단편화 계측"]:::kernel
+        L4["L4 TCP / UDP / AF_UNIX<br/>tcp_v4_rcv · inet_sock_set_state<br/>kfree_skb 드롭 사유 · tcp_retransmit_skb"]:::kernel
+        L2 --> L3 --> L4
+    end
+
+    subgraph BOUNDARY["2. 커널-사용자 경계 (L4.5 소켓 큐 · L5 시스콜·메모리·디스크)"]
+        L5["L4.5 소켓 체류(sk_rcvbuf dwell_ns) & L5 시스콜<br/>tcp_recvmsg · epoll_pwait · skb_copy_datagram_iter<br/>handle_mm_fault 페이지 폴트 · block_rq_* 디스크 I/O"]:::kernel
+    end
+
+    subgraph PRECOMP["3. 스케줄러 및 스레드 전달 관문 (L6 Pre-Compute Gate)"]
+        L6["L6 락 경합 · 핸드오프 · 런큐 대기<br/>sys_enter/exit_futex · 64-Slot Lock-Free Handoff Ring<br/>sched_waking -> sched_wakeup -> sched_switch (runqlat · 코어 이주)"]:::kernel
+    end
+
+    subgraph APP["4. 사용자 공간 코드 실행 (L7 Application ALU)"]
+        L7["L7 사용자 함수 실행 및 On-CPU / Off-CPU 분리<br/>trace_uprobe_entry · trace_uprobe_ret_insn · uretprobe<br/>16-Slot ALU Shadow Stack · 적응형 속도 제한(10k/s)"]:::user
+    end
+
+    subgraph EGRESS["5. 커널 송신 경로 (L5 ~ L2 Egress)"]
+        EG["L5 tcp_sendmsg (sk_sndbuf 역압)<br/>-> L4 __tcp_transmit_skb -> L3 ip_output<br/>-> L2 net_dev_queue -> net_dev_xmit"]:::kernel
+    end
+
+    subgraph STORAGE["6. 커널 공유 맵 및 Always-On 집계 엔진 (BPF Maps 24종)"]
+        MAPS["상태 상관 맵 (LRU Hash · Per-CPU Array)<br/>ingress_flow_map · active_ctx_map · pending_handoff_map<br/>sock_req_map · skb_egress_map · inflight_bio_map"]:::map
+        HIST["Always-On 커널 내 집계 엔진<br/>32-Bucket log2(us) 히스토그램 (7계층)<br/>정상 이벤트 97~98% 억제 · 임계치/DROP/RETRANS/RST만 Exemplar 방출"]:::map
+        RB["BPF Ring Buffer (기본 4 MiB)<br/>64B kray_event_t 무잠금 단방향 전송"]:::map
+    end
+
+    subgraph DAEMON["7. 사용자 공간 정적 데몬 및 운영 CLI"]
+        DM["kray-daemon (musl 정적 바이너리 · 공유 라이브러리 0개)<br/>ARM64 dmb ishld 펜스 · ELF .symtab/.dynsym 해석 · [VERDICT] 판정"]:::user
+        CLI["kray / krayctl (Python 3.9+ 무의존성 CLI)<br/>로컬 실행 · 원격 SSH 스트리밍 · 22종 프로토콜 해부 · 대시보드"]:::user
+        DM --> CLI
+    end
+
+    L4 --> L5 --> L6 --> L7 --> EG
+    L2 & L3 & L4 & L5 & L6 & L7 & EG -.-> MAPS
+    L2 & L3 & L4 & L5 & L6 & L7 & EG --> HIST
+    HIST -->|"꼬리 스파이크 · 이상 이벤트 · 전체 모드"| RB
+    HIST -.->|"종료 시 히스토그램 맵 읽기"| DM
+    RB --> DM
+```
+
+---
+
+## 3. eBPF 입문 — `kray`를 사용하며 자연스럽게 익히는 핵심 개념 7선
+
+> `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)`를 처음 접해도 아래 7가지 원리만 이해하면 `kray`의 출력과 내부 코드([progs/](progs/))가 한눈에 읽힙니다.
+
+### 개념 1. 커널 공간(Kernel Space) vs 사용자 공간(User Space) — 왜 커널 모듈(`.ko`) 대신 `eBPF`인가?
+- 리눅스는 하드웨어·네트워크·스케줄러를 다루는 **커널 공간**과 일반 애플리케이션(Java, Python, C++ 서버)이 실행되는 **사용자 공간**을 엄격히 분리합니다.
+- 패킷 도착 시각이나 CPU 스케줄러 대기는 커널 공간에서만 볼 수 있습니다. 과거에는 이를 보려고 커널 모듈(`.ko`)을 직접 컴파일해 끼워 넣었지만, 포인터 실수 한 번이면 서버 전체가 커널 패닉(Kernel Panic)으로 죽고 커널 버전마다 다시 빌드해야 했습니다.
+- **`eBPF`는 커널 소스를 수정하거나 재부팅하지 않고, 안전성이 수학적으로 검증된 작은 바이트코드 프로그램을 커널 이벤트 지점(훅)에 실시간 부착·탈착하는 리눅스 커널 내장 가상 머신**입니다.
+
+### 개념 2. `eBPF Verifier (안전 검증기)`와 `JIT (실시간 기계어 컴파일러)`
+- `kray-daemon`이 커널에 BPF 프로그램을 올리면, 커널은 실행 전에 먼저 **`eBPF Verifier`** 로 모든 분기 경로를 정적 분석합니다.
+  - 허용되지 않은 메모리 접근, 초기화되지 않은 스택 읽기, 무한 루프, **스택 512바이트 초과**가 하나라도 있으면 적재를 거부합니다.
+  - 그래서 [progs/kray_common.h](progs/kray_common.h#L347-L349)는 큰 구조체(`struct tid_ctx_t`, `struct handoff_ring_t`)를 스택에 선언하지 않고 **`BPF_PERCPU_ARRAY (CPU별 정적 배열 맵)`** (`zero_ctx_map`, `zero_ring_map`)에 0으로 초기화된 템플릿을 두고 꺼내 쓰는 패턴을 사용합니다.
+- 검증을 통과한 바이트코드는 **`Just-In-Time Compiler (JIT)`** 가 `x86_64` 또는 `aarch64` 네이티브 기계어로 즉시 번역하므로, 커널 네이티브 함수에 가까운 속도로 실행됩니다(`kray doctor`가 `bpf_jit_enable=1`을 확인하는 이유입니다).
+
+### 개념 3. `BPF Type Format (BTF)`와 `Compile Once – Run Everywhere (CO-RE)`
+- 리눅스 커널 `5.14`(Rocky Linux 9)와 `7.0`(Ubuntu 24.04)은 내부 구조체(`struct sk_buff`, `struct sock`, `struct task_struct`)의 필드 오프셋이 다릅니다.
+- 과거 `BCC` 방식은 대상 서버마다 커널 헤더와 `clang`/`llvm` 컴파일러를 깔아 현장에서 다시 컴파일해야 했습니다.
+- **`CO-RE (Compile Once – Run Everywhere)`** 방식은 빌드 시점에 `clang -target bpf -g`가 “구조체 어느 필드를 읽는지” 리로케이션 정보만 심어 두고, 실행 시점에 `libbpf`가 대상 서버의 **`/sys/kernel/btf/vmlinux`**(커널 자신이 노출하는 구조체 설계도)를 읽어 오프셋을 자동 재배치합니다.
+- 덕분에 `kray-daemon` **단일 바이너리가 컴파일러 없이 Rocky 9.8(`5.14`)과 Ubuntu 24.04(`7.0`) 양쪽에서 그대로 동작**합니다.
+
+### 개념 4. `BPF Maps (커널-사용자 공유 자료구조)` — 왜 4종 맵을 구분해 쓰는가?
+eBPF 프로그램은 이벤트가 발생할 때마다 짧게 실행되고 끝나므로, 상태를 유지하거나 사용자 공간에 결과를 전달할 때 커널이 관리하는 **BPF 맵**을 사용합니다. `kray`는 [progs/kray_common.h](progs/kray_common.h#L344-L420)에 총 24개 맵을 목적에 따라 4가지 타입으로 분리했습니다.
+
+| BPF 맵 타입 | `kray`의 대표 맵 | 왜 이 타입을 선택했는가? |
+| :--- | :--- | :--- |
+| **`BPF_MAP_TYPE_LRU_HASH`** | `ingress_flow_map`, `active_ctx_map`, `sock_req_map`, `skb_egress_map` | 일반 해시 맵은 연결 종료 패킷이 유실되면 엔트리가 가득 차 신규 요청 추적이 멈춥니다. `Least Recently Used (LRU)` 해시는 가장 오래된 항목을 자동 퇴거해 고부하 환경에서도 메모리 상한을 보장합니다. |
+| **`BPF_MAP_TYPE_PERCPU_ARRAY`** | `zero_ctx_map`, `zero_ring_map`, `kprobe_recursion_guard`, 계층별 히스토그램 맵 | CPU 코어마다 독립 슬롯을 할당하므로 코어 간 락 경합(Lock Contention)과 캐시 라인 핑퐁 없이 나노초 단위로 카운터를 갱신할 수 있습니다. |
+| **`BPF_MAP_TYPE_ARRAY`** | `runtime_config_map`, `always_on_cfg_map`, `drop_cnt_map` | 정수 인덱스 `0`으로 즉시 조회되는 고정 설정·통계 슬롯입니다. `runtime_config_map`은 `/sys/fs/bpf/kray_runtime_config_map`에 핀(Pin)되어 데몬 준비 완료 신호로도 쓰입니다. |
+| **`BPF_MAP_TYPE_RINGBUF`** | `events` (기본 `4 MiB`, `--ringbuf-mb` 조절) | 구형 `Perf Event Array`는 CPU별 버퍼가 따로 돌아 이벤트 순서가 뒤섞이고 메모리 복사가 두 번 발생합니다. `Ring Buffer`는 전역 순서를 보장하고 메모리 효율이 높습니다. |
+
+### 개념 5. `eBPF 훅(Hook)` 5대 유형과 선택 기준
+
+| 훅 유형 | 부착 지점 | 안정성 · 비용 | `kray`에서의 활용 및 선택 이유 |
+| :--- | :--- | :--- | :--- |
+| **`XDP` (`eXpress Data Path`)** | `NIC` 드라이버 수신 직후 (`sk_buff` 할당 전) | 매우 빠름 (초고속 패스트패스) | `L2` 진입 시점 타임스탬프와 `802.1Q/802.1ad` `VLAN` 파싱, `req_id` 최초 채번에 사용 |
+| **`Tracepoint` (`tp/`)** | 커널 개발자가 공식 선언한 정적 계측 지점 | **가장 안정적** (커널 버전 간 ABI 호환성 높음) | `netif_receive_skb`, `kfree_skb`, `tcp_retransmit_skb`, `sys_enter_futex`, `sched_switch`, `block_rq_*` 등 가능하면 최우선 선택 |
+| **`Kprobe` / `Kretprobe`** | 임의의 커널 함수 진입/복귀 지점 | 유연하지만 커널 내부 함수명 변경 영향 가능 | `Tracepoint`가 없는 커널 내부 지점(`ip_rcv`, `tcp_v4_rcv`, `tcp_recvmsg`, `skb_copy_datagram_iter`, `handle_mm_fault`, `tcp_sendmsg`, `__tcp_transmit_skb`) 계측에 사용 |
+| **`Uprobe` / `Uretprobe`** | 사용자 공간 바이너리·`.so` 함수 진입/복귀 | 사용자 함수 1회당 트랩 비용 존재 (`10k/s` 속도 제한 필수) | 소스 수정 없이 C++/Rust/C `.symtab` 및 스트립된 `.so` `.dynsym` 함수 실행 시간 측정 (`ARM64` 언와인드 안전 리턴 `uprobe` 포함) |
+
+### 개념 6. 단일 `req_id` 상관 추적과 `Always-On` 커널 내 집계
+- 계층별 훅을 따로 붙이기만 하면 “L4 재전송이 3건 있었다”와 “L7 함수가 20ms 걸렸다”가 서로 끊어져 원인 인과를 알 수 없습니다. `kray`는 `L2`/`L4`에서 채번한 64비트 `req_id`를 `flow_key` ➔ `sock *` ➔ `tid` ➔ `64-Slot Handoff Ring` ➔ `skb *`로 전파해 **한 요청의 전 생애를 하나로 묶습니다.**
+- 또한 초당 수만 요청이 들어오는 서버에서 모든 이벤트를 사용자 공간으로 보내면 트레이서 자체가 CPU를 점유하는 **관측자 효과(Observer Effect)** 가 발생합니다. 기본 운영 모드인 **`--always-on`** 은 정상 패킷을 커널 내부 **32구간 `log2(µs)` 히스토그램**에만 누적(링버퍼 전송 `0 B`, 약 97~98% 억제)하고, 임계치(`-m`, 기본 `10ms`)를 넘거나 드롭·재전송·`RST`가 발생한 요청만 대표 샘플(`Tail Exemplar`)로 사용자 공간에 보냅니다.
+
+### 개념 7. 왜 `musl` 정적 C 데몬 + `Python 3.9+` 표준 라이브러리 이중 구조인가?
+- **커널 데이터 플레인 (`kray-daemon`)**: `libbpf`·`libelf`·`zlib`·`zstd`를 Alpine Linux 3.21 `musl` 환경에서 `-static -Wl,-z,noexecstack`으로 완전 정적 링크해 **어느 리눅스 배포판에 복사해도 공유 라이브러리 버전 충돌(`GLIBC_2.38 not found` 등)이 0건**입니다.
+- **운영 제어 플레인 (`kray`/`krayctl`)**: 원격 `SSH` 제어, `doctor` 진단, 22종 프로토콜 비트 해부, `HTML` 대시보드, 100대 검증 랩은 외부 패키지 없이 `Python 3.9+` 표준 라이브러리만으로 작성해 오프라인·폐쇄망과 `macOS`에서도 그대로 동작합니다.
+
+---
+
+## 4. 계층별 구현 심층 해부 (`L2 ~ L7` · `Egress` · `Always-On`)
+
+> **전체 계층 위계 트리(한눈에 보기)**, **접이식 54훅·24맵 색인표**, **계층별 접이식 상세 학습 카드(구현 · 원리 · 선택 이유 · 선수 개념 · 실습)** 3단계로 구성했습니다.
+
+### 계층별 커널-코드 계측 위계 트리
+
+```text
+[Ingress — 네트워크 카드에서 소켓 버퍼까지]
+  L2 NIC / 데이터링크  (progs/tracer_l2_xdp.bpf.c)      ── XDP · netif_receive_skb ➔ 64비트 req_id 최초 채번
+  L3 IP 라우팅·넷필터  (progs/tracer_l3_ip.bpf.c)       ── ip_rcv · ipv6_rcv · icmp_rcv · arp_rcv
+  L4 전송 계층·드롭    (progs/tracer_l4_tcp.bpf.c)      ── tcp_v4/v6_rcv · udp_rcv · inet_sock_set_state · kfree_skb · tcp_retransmit_skb
+
+[Kernel-User Boundary — 커널 버퍼에서 앱 스레드로]
+  L4.5 소켓 수신 큐    (progs/tracer_l5_syscall.bpf.c)  ── tcp_recvmsg 진입·복귀 ➔ sk_rcvbuf 체류 시간(dwell_ns)
+  L5 시스콜·메모리·I/O (progs/tracer_l5_syscall.bpf.c)  ── epoll_pwait · skb_copy_datagram_iter · handle_mm_fault · block_rq_*
+
+[Pre-Compute Gate — 워커 스레드가 CPU를 얻기까지]
+  L6 락·핸드오프·런큐  (progs/tracer_l6_sched.bpf.c)    ── sys_enter/exit_futex · 64-Slot Handoff Ring · sched_waking/wakeup/switch
+
+[Application ALU — 사용자 공간 네이티브 함수]
+  L7 유저 함수·섀도우  (progs/tracer_l7_uprobe.bpf.c)   ── uprobe · unwind-safe ret uprobe · uretprobe · 16-Slot Shadow Stack
+
+[Egress & Always-On — 응답 송신 완료 및 커널 내 집계]
+  Egress 송신 파이프   (progs/tracer_l5/l4/l3/l2)       ── tcp_sendmsg -> __tcp_transmit_skb -> ip_output -> net_dev_queue -> net_dev_xmit
+  Always-On 집계 엔진  (progs/kray_common.h + daemon/)  ── 7계층×32버킷 log2 히스토그램 + Tail Exemplar + RingBuf(4 MiB)
+```
+
+<details>
+<summary><strong>빠른 계층별 훅·소스·명령 색인표 (54 BPF 프로그램 · 24 BPF 맵 — 클릭해 펼치기)</strong></summary>
+
+| 계층 | 커널 소스 모듈 | 주요 훅 (`SEC` / `TRACEPOINT_PROBE`) | 핵심 측정 지표 | 단독 격리 명령 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`L2`** | [progs/tracer_l2_xdp.bpf.c](progs/tracer_l2_xdp.bpf.c) | `xdp`, `tp/net/netif_receive_skb`, `net_dev_queue`, `net_dev_xmit` | 드라이버 수신 시각, `VLAN`, `Qdisc` 송신 지연 | `sudo kray trace -L 2 -i lo` |
+| **`L3`** | [progs/tracer_l3_ip.bpf.c](progs/tracer_l3_ip.bpf.c) | `kprobe/ip_rcv`, `ipv6_rcv`, `ip_output`, `ip6_output`, `icmp_rcv`, `arp_rcv` | IPv4/IPv6 라우팅·Netfilter 지연, 단편화 | `sudo kray trace -L 3` |
+| **`L4`** | [progs/tracer_l4_tcp.bpf.c](progs/tracer_l4_tcp.bpf.c) | `kprobe/tcp_v4_rcv`, `tcp_v6_rcv`, `__tcp_transmit_skb`, `udp_rcv`, `unix_stream_*`, `tp/sock/inet_sock_set_state`, `tp/tcp/tcp_retransmit_skb`, `tp/skb/kfree_skb` | TCP 상태 전이, 요청별 드롭 사유(`reason`), 재전송 | `sudo kray trace -L 4` |
+| **`L4.5`·`L5`** | [progs/tracer_l5_syscall.bpf.c](progs/tracer_l5_syscall.bpf.c) | `kprobe`/`kretprobe` `tcp_recvmsg`·`tcp_sendmsg`·`udp_*`, `kretprobe/skb_copy_datagram_iter`, `kprobe/handle_mm_fault`, `tp/syscalls/sys_*_epoll_*`, `tp/block/block_rq_*` | `sk_rcvbuf` 체류(`dwell_ns`), 복사 바이트, 페이지 폴트, 블록 I/O, `sk_sndbuf` 역압 | `sudo kray trace -L 5` |
+| **`L6`** | [progs/tracer_l6_sched.bpf.c](progs/tracer_l6_sched.bpf.c) | `tp/syscalls/sys_enter/exit_futex`, `tp/sched/sched_process_fork`, `sched_waking`, `sched_wakeup`, `sched_switch` | `futex` 락 대기, 64-슬롯 핸드오프, 런큐 대기(`runqlat`), 코어 이주, `Off-CPU` | `sudo kray trace -L 6` |
+| **`L7`** | [progs/tracer_l7_uprobe.bpf.c](progs/tracer_l7_uprobe.bpf.c) | `uprobe` (`trace_uprobe_entry`), `uprobe` (`trace_uprobe_ret_insn`), `uretprobe` | 네이티브 함수 실행 시간, 16단계 콜스택, On-CPU vs Off-CPU 분리 | `sudo kray trace -L 7 -b <bin> -s <sym>` |
+| **`공통·집계`** | [progs/kray_common.h](progs/kray_common.h), [daemon/daemon_hist.h](daemon/daemon_hist.h) | 24종 BPF 맵, `log2` 히스토그램, `Tail Exemplar` | `p50`/`p95`/`p99`/`p999`/`max`, 억제율(`suppression_pct`), `[VERDICT]` | `sudo kray trace --always-on -p <port>` |
+
+</details>
+
+### 계층별 상세 학습 카드 (`L2` ~ `L7` · `Egress & Always-On` — 삼각형 클릭해 펼치기)
+
+<details>
+<summary><strong>L2 — 데이터링크 · NIC 수신 및 송신 (XDP · Netif · Qdisc)</strong></summary>
+
+- **구현 내용 (`What`)**: [progs/tracer_l2_xdp.bpf.c](progs/tracer_l2_xdp.bpf.c)에 `xdp_ingress_filter`, `netif_receive_skb`, `net_dev_queue`, `net_dev_xmit` 4개 훅을 구현했습니다. 이더넷 II, `IEEE 802.1Q` VLAN(`0x8100`), `IEEE 802.1ad` QinQ 이중 VLAN(`0x88A8`) 헤더를 언래핑하고 4-튜플(`src_ip`, `dst_ip`, `src_port`, `dst_port`) 기준으로 64비트 `req_id`를 최초 채번합니다.
+- **동작 원리 (`How`)**: 패킷이 NIC 드라이버에 닿으면 `xdp_ingress_filter`가 `bpf_ktime_get_ns()`로 도착 시각을 찍고 `ingress_flow_map`에 `req_id`와 `xdp_ts`를 기록한 뒤 `XDP_PASS`로 커널 네트워크 스택에 넘깁니다. `-i` 옵션 없이 실행하거나 `XDP`를 거치지 않는 경로에서는 `tracepoint:net:netif_receive_skb`가 `sk_buff` 수준에서 보완 채번합니다.
+- **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
+  - `tcpdump`(`AF_PACKET`)는 커널이 `sk_buff`를 할당하고 복제한 뒤에야 볼 수 있지만, `XDP`는 드라이버 링버퍼 직후 가장 이른 시각을 포착합니다.
+  - 단, 클라우드 가상 NIC나 `lo`에서는 네이티브 드라이버 `XDP`를 지원하지 않을 수 있으므로 [tracer_daemon.c](tracer_daemon.c#L605-L645)에서 `Native Mode` 시도 후 실패하면 `Generic SKB Mode`로 자동 폴백하도록 설계했습니다.
+- **알아야 할 핵심 개념 (`Concepts to Learn`)**: `DMA (직접 메모리 접근)`, `NAPI / SoftIRQ (NET_RX_SOFTIRQ)`, `struct sk_buff (커널 패킷 표현 구조체)`, `XDP_PASS`, `IEEE 802.1Q VLAN 태그`, `Qdisc (송신 트래픽 제어 큐)`.
+- **직접 실행해 보며 배우기 (`Hands-On`)**:
+  ```bash
+  kray proto inspect 802.1q           # VLAN 4바이트 태그 비트 구조 학습
+  sudo kray trace -L 2 -i lo -p 8080 -d 5   # 루프백 L2 수신/송신 지연 단독 관측
+  ```
+
+</details>
+
+<details>
+<summary><strong>L3 — 네트워크 계층 (IPv4 / IPv6 라우팅 · Netfilter · ICMP · ARP)</strong></summary>
+
+- **구현 내용 (`What`)**: [progs/tracer_l3_ip.bpf.c](progs/tracer_l3_ip.bpf.c)에 `ip_rcv`, `ipv6_rcv`, `ip_output`, `ip6_output`, `icmp_rcv`, `arp_rcv` 6개 `Kprobe`를 구현했습니다. IPv6 확장 헤더(Hop-by-Hop, Routing, Fragment 등)를 제한 횟수로 언롤링(Unrolling)하고 IP 단편화(Fragmentation) 여부를 감지합니다.
+- **동작 원리 (`How`)**: `ip_rcv`/`ipv6_rcv` 진입 시 `ingress_flow_map`에서 `L2`가 기록한 `xdp_ts`를 조회해 `L2 ➔ L3` 구간 지연을 계산하고 `ip_rcv_ts`를 갱신합니다. 송신 시에는 `ip_output`/`ip6_output`에서 `skb_egress_map`을 통해 송신 `sk_buff` 포인터와 `req_id`를 연결합니다.
+- **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
+  - 커널 표준 `Tracepoint`에는 `ip_rcv` 직후와 `ip_output` 직전을 나누는 이벤트가 없어 `Kprobe`를 선택했습니다.
+  - `eBPF Verifier`는 비유계 루프를 거부하므로 IPv6 확장 헤더 탐색을 고정 상한 언롤링 루프로 작성해 검증기를 통과시켰습니다.
+  - 연결 종료 시 빈 `FIN/ACK`가 오래된 `xdp_ts`와 뺄셈되어 가짜 L3 지연으로 잡히는 문제를 막기 위해 `state->ip_rcv_ts != 0` 중복 가드를 두었습니다.
+- **알아야 할 핵심 개념 (`Concepts to Learn`)**: `IPv4/IPv6 헤더 구조`, `Netfilter / iptables / nftables` 훅 체인 비용, `Path MTU (최대 전송 단위)`와 단편화, `ARP Neighbor 캐시`, `ICMP` 제어 메시지.
+- **직접 실행해 보며 배우기 (`Hands-On`)**:
+  ```bash
+  kray proto inspect ipv4             # IPv4 20B 헤더(IHL·DSCP·DF·TTL) 해부
+  kray proto inspect ipv6             # IPv6 40B 고정 헤더 및 Flow Label 해부
+  sudo kray trace -L 3 -p 8080 -d 5   # L3 라우팅·Netfilter 구간 지연 단독 관측
+  ```
+
+</details>
+
+<details>
+<summary><strong>L4 — 전송 계층 (TCP / UDP / AF_UNIX · 드롭 사유 · 재전송)</strong></summary>
+
+- **구현 내용 (`What`)**: [progs/tracer_l4_tcp.bpf.c](progs/tracer_l4_tcp.bpf.c)에 `tcp_v4_rcv`, `tcp_v6_rcv`, `__tcp_transmit_skb`, `udp_rcv`/`udpv6_rcv`, `udp_sendmsg`/`udpv6_sendmsg`, `unix_stream_recvmsg`/`sendmsg`와 3대 `Tracepoint`(`sock:inet_sock_set_state`, `tcp:tcp_retransmit_skb`, `skb:kfree_skb`)를 구현했습니다.
+- **동작 원리 (`How`)**: `tcp_v4_rcv`가 `L3 ➔ L4` 지연을 산출하고 `tcp_rcv_ts`를 기록합니다. 패킷이 커널 내부에서 버려지면 `skb:kfree_skb`가 드롭 사유 코드(`reason`)를 읽어 `req_id`에 `FLAG_SKB_DROP (0x08)`로 귀속시키고, 재전송이 발생하면 `tcp:tcp_retransmit_skb`가 `FLAG_TCP_RETRANSMIT (0x04)`를 부여합니다.
+- **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
+  - 일반 모니터링(`netstat -s`, `ss`)은 “서버 전체에서 TCP 재전송 5건”만 알려 주지만, `kray`는 `skb_egress_map`으로 `sk_buff` 포인터와 `req_id`를 묶어 **어느 API 요청의 패킷이 무슨 사유로 드롭·재전송됐는지 1:1 귀속**합니다.
+  - Linux `6.9+`에서 `tcp_retransmit_skb` 트레이스포인트 구조체 이름이 변경되는 커널 호환성 문제를 해결하기 위해 [kray_bpf_core_compat.h](kray_bpf_core_compat.h)에 Linux `5.8`~`7.0+` 공용 안정 레이아웃(`struct kray_tp_tcp_retransmit_skb`)을 정의했습니다.
+- **알아야 할 핵심 개념 (`Concepts to Learn`)**: `TCP 3-Way Handshake`, `SYN Backlog / Accept Queue`, `TIME_WAIT` 및 임시 포트 고갈, `Nagle 알고리즘 vs Delayed ACK`, `SKB_DROP_REASON_*` 코드, `AF_UNIX` 로컬 소켓 IPC.
+- **직접 실행해 보며 배우기 (`Hands-On`)**:
+  ```bash
+  kray proto inspect tcp              # TCP 20B 헤더 및 8대 제어 플래그 해부
+  sudo kray trace -L 4 -p 8080 -d 5   # L4 TCP 상태·드롭·재전송만 격리(고빈도 L6 훅 우회)
+  ```
+
+</details>
+
+<details>
+<summary><strong>L4.5 & L5 — 소켓 버퍼 체류(`sk_rcvbuf`), 시스템 콜, 메모리 복사, 페이지 폴트, 블록 I/O</strong></summary>
+
+- **구현 내용 (`What`)**: [progs/tracer_l5_syscall.bpf.c](progs/tracer_l5_syscall.bpf.c)에 `tcp_recvmsg`/`tcp_sendmsg`/`udp_recvmsg` 진입·복귀 훅, `epoll_pwait`/`epoll_wait`/`read`/`write` 트레이스포인트, `skb_copy_datagram_iter`, `handle_mm_fault`, `block_rq_insert`/`issue`/`complete` 훅을 구현했습니다.
+- **동작 원리 (`How`)**:
+  1. 애플리케이션 스레드가 `tcp_recvmsg`로 패킷을 꺼낼 때 `now - state->tcp_rcv_ts`를 계산해 **커널 소켓 수신 버퍼 체류 시간(`sk_rcvbuf dwell_ns`)** 을 기록하고, 그 순간 `req_id`를 현재 스레드(`active_ctx_map[tid]`)와 소켓(`sock_req_map[sk]`)에 바인딩합니다.
+  2. 커널 버퍼에서 사용자 버퍼로 복사하는 동안(`skb_copy_datagram_iter`) 발생하는 복사 바이트 수와 **페이지 폴트(`handle_mm_fault`)** 횟수, 그리고 요청 처리 중 발생하는 **디스크 블록 I/O(`block_rq_issue` ➔ `block_rq_complete`)** 시간을 모두 같은 `req_id`에 귀속시킵니다.
+  3. 송신 시 `tcp_sendmsg` 진입~복귀 시간으로 느린 클라이언트(Slow Consumer)에 의한 `sk_sndbuf` 역압 블로킹(`sk_stream_wait_memory`)을 포착합니다.
+- **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
+  - “앱 로직이 느린가, 아니면 앱이 `read()` 자체를 늦게 불렀는가?”를 가르는 결정적 분기점이 `tcp_v4_rcv` ➔ `tcp_recvmsg` 사이의 `dwell_ns`입니다.
+  - `ARM64` 커널은 `epoll_wait` 시스템 콜이 없고 `epoll_pwait`만 존재하므로 양쪽 트레이스포인트를 조건부 자동 부착해 아키텍처 호환성을 보장합니다.
+- **알아야 할 핵심 개념 (`Concepts to Learn`)**: `sk_rcvbuf` / `sk_sndbuf` 소켓 버퍼와 백프레셔, `epoll` 이벤트 멀티플렉싱, 커널➔유저 `copy_to_user` 비용, `Demand Paging (요구 페이징)`과 `Minor/Major Page Fault`, 리눅스 블록 계층(`blk-mq`)과 `fsync`/`O_SYNC`.
+- **직접 실행해 보며 배우기 (`Hands-On`)**:
+  ```bash
+  sudo kray trace -L 5 -p 8080 -j -d 5   # 소켓 체류(dwell_ns)·복사 바이트·페이지 폴트 JSON 확인
+  krayctl verify 1                        # 검증 1(sk_rcvbuf 체류 시간) 상세 가이드 보기
+  ```
+
+</details>
+
+<details>
+<summary><strong>L6 — Pre-Compute Gate (`futex` 락 대기 · 64-슬롯 스레드 핸드오프 · 스케줄러 런큐 대기 · 코어 이주)</strong></summary>
+
+- **구현 내용 (`What`)**: [progs/tracer_l6_sched.bpf.c](progs/tracer_l6_sched.bpf.c)에 `syscalls:sys_enter/exit_futex`, `sched:sched_process_fork`, `sched:sched_waking`, `sched:sched_wakeup`, `sched:sched_switch` 6개 `Tracepoint`와 **64-슬롯 락프리 FIFO 핸드오프 링(`pending_handoff_map`, `HANDOFF_RING_SIZE = 64`)** 을 구현했습니다.
+- **동작 원리 (`How`)**:
+  1. 이벤트 루프 스레드(`waker_tid`)가 `read()`로 받은 요청을 워커 스레드 풀에 넘기면(`futex wake` 또는 `sched_waking`), `publish_handoff_slot_ex()`가 프로세스(`tgid`)별 64-슬롯 링에 `req_id`를 적재합니다.
+  2. 워커 스레드가 깨어나 실행될 때 `claim_handoff_slot()`이 FIFO 순서로 `req_id`를 승계받고, **`futex` 락 대기 시간**, **런큐 대기 시간(`runqlat = t_switch - t_wakeup`)**, **CPU 코어 이주(`prev_cpu_id` ➔ `target_cpu_id`)** 를 `L6:PRE_COMPUTE` 이벤트로 방출합니다.
+  3. 스레드가 실행 도중 선점되거나 잠들면 `sched_switch`가 `acc_off_cpu_ns`에 누적해 `L7`이 순수 `On-CPU`와 `Off-CPU`를 분리할 수 있게 돕습니다.
+- **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
+  - 단일 `active_ctx_map[waker_tid]`만 쓰면 이벤트 루프가 여러 소켓을 연달아 읽을 때 마지막 `req_id`가 이전 요청을 덮어쓰는 **컨텍스트 오염(`Context Bleed`)** 이 생깁니다. 64-슬롯 링은 배치 크기 `<= 64`까지 FIFO 순서를 보존합니다.
+  - `sched_switch`는 초당 수만~수십만 회 호출되는 고빈도 훅이므로, `-L 4`나 `-L 5`처럼 다른 계층만 볼 때는 [tracer_daemon.c](tracer_daemon.c#L508-L514)가 `bpf_program__set_autoload(prog, false)`로 커널 부착 자체를 생략해 오버헤드를 차단합니다.
+- **알아야 할 핵심 개념 (`Concepts to Learn`)**: `Fast Userspace Mutex (futex)`의 `WAIT`/`WAKE`, 리눅스 `Completely Fair Scheduler (CFS)` / `EEVDF` 실행 대기열(`Runqueue`), `Kubernetes cpu.max` 스로틀링, `L1/L2` 캐시 친화성과 코어 마이그레이션, `Context Bleed`.
+- **직접 실행해 보며 배우기 (`Hands-On`)**:
+  ```bash
+  sudo kray trace -L 6 -p 8080 -d 5   # futex 대기·런큐 지연·코어 이주 단독 관측
+  krayctl verify 2                    # 검증 2(Reactor -> Worker 핸드오프 비용) 가이드 보기
+  ```
+
+</details>
+
+<details>
+<summary><strong>L7 — 사용자 공간 함수 실행 (`Uprobe` · 16단계 Shadow Stack · `On-CPU` vs `Off-CPU` 분리)</strong></summary>
+
+- **구현 내용 (`What`)**: [progs/tracer_l7_uprobe.bpf.c](progs/tracer_l7_uprobe.bpf.c)에 `trace_uprobe_entry`, `trace_uprobe_ret_insn`(언와인드 안전 리턴 명령어 `uprobe`), `trace_uprobe_return`(`uretprobe`) 3개 훅과 **16단계 Per-Thread ALU Shadow Stack**, 그리고 **초당 10,000호출 적응형 속도 제한 가드(`uprobe_rate_limit_map`)** 를 구현했습니다. [daemon/daemon_preflight.h](daemon/daemon_preflight.h)는 바이너리의 `ELF .symtab`과 스트립된 `.so`의 `.dynsym`에서 함수명(`-s`)을 자동 오프셋 해석합니다.
+- **동작 원리 (`How`)**:
+  1. 대상 함수 진입 시 `trace_uprobe_entry`가 현재 시각(`fn_entry_ts`), 스택 포인터(`fn_sp`), 그리고 그 시점의 누적 `Off-CPU` 스냅샷(`fn_off_cpu_snap`)을 `active_ctx_map[tid]`의 16단계 그림자 스택에 push합니다.
+  2. 함수 복귀 시 전체 벽시계 시간(`wall = now - fn_entry_ts`)에서 실행 중 발생한 `Off-CPU` 델타(`off_cpu_delta = acc_off_cpu_ns - fn_off_cpu_snap`)를 빼서 **순수 CPU 연산 시간과 스케줄러 선점 시간을 정확히 분리**합니다.
+  3. 활성 네트워크 요청(`tctx->req_id != 0`)과 상관된 호출만 `osi: 7` 이벤트로 방출해 무관한 백그라운드 노이즈를 억제합니다.
+- **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
+  - 일반 `uretprobe`는 함수 반환 주소(Return Address / `ARM64` Link Register)를 커널 트램펄린으로 덮어쓰기 때문에 C++ 예외 언와인딩이나 `longjmp`·Go 스택 분할과 충돌할 수 있습니다. 이를 보완하기 위해 `.eh_frame` FDE 기반 `RET` 명령어 오프셋에 직접 거는 언와인드 안전 `trace_uprobe_ret_insn`을 함께 구현했습니다.
+  - `Uprobe`는 호출마다 사용자↔커널 트랩(`x86 INT3` / `ARM64 BRK`)이 발생하므로, 초당 1만 회를 넘는 핫 루프 함수에 잘못 걸었을 때 지연 붕괴를 막는 1초 슬라이딩 속도 제한 가드를 커널 안에 내장했습니다.
+- **알아야 할 핵심 개념 (`Concepts to Learn`)**: `ELF` 심볼 테이블(`.symtab` vs `.dynsym` vs `strip`), `PIE (Position Independent Executable)` 파일 오프셋, `Uprobe` 트랩(`INT3`/`BRK`)과 `Uretprobe` 트램펄린, `On-CPU` vs `Off-CPU` 프로파일링, `Shadow Stack`.
+- **직접 실행해 보며 배우기 (`Hands-On`)**:
+  ```bash
+  # 함수 이름만으로 자동 오프셋 해석하여 L7 Uprobe 추적 (활성 포트 요청과 상관 추적)
+  sudo kray trace -L 7 -p 8080 -b /path/to/app -s handle_request -d 5
+  # 스트립된 공유 라이브러리(.so)의 .dynsym 심볼 추적
+  sudo kray trace -L 7 -p 8080 -b /path/to/libcrypto.so -s verify_token -m 500 -d 5
+  ```
+
+</details>
+
+<details>
+<summary><strong>Egress & Always-On 엔진 — 송신 파이프라인 완결 · 커널 내 log2 히스토그램 · Tail Exemplar</strong></summary>
+
+- **구현 내용 (`What`)**: [progs/kray_common.h](progs/kray_common.h#L375-L450)과 [daemon/daemon_hist.h](daemon/daemon_hist.h)에 `Always-On` 커널 내 집계 엔진을 구현했습니다. 송신 경로는 `L5 tcp_sendmsg` ➔ `L4 __tcp_transmit_skb` ➔ `L3 ip_output` ➔ `L2 net_dev_queue` ➔ `net_dev_xmit`까지 이어집니다.
+- **동작 원리 (`How`)**:
+  1. `--always-on` 활성화 시 모든 계층의 `emit_kray_event()`는 먼저 **7계층 × 32버킷 `log2(µs)` Per-CPU 히스토그램**(`b[0]=<1µs`, `b[k]=[2^(k-1), 2^k)µs`)에 지연 시간을 O(1)로 누적하고 요청별 계층 누적 맵(`req_exemplar_map`)을 갱신합니다.
+  2. 정상 고속 패킷은 여기서 즉시 종료해 **링버퍼 전송 `0 B`** 로 억제합니다(실측 억제율 `97.09% ~ 98.07%`).
+  3. 임계치(`-m`, 기본 `10,000 µs = 10 ms`) 초과 또는 `DROP`/`RETRANS`/`RST` 이상 플래그 발생 시에만 해당 요청의 대표 샘플(`Tail Exemplar`)을 링버퍼로 방출하고, 종료 시 사용자 공간 데몬이 32버킷 히스토그램에서 `p50`/`p95`/`p99`/`p999`/`max`와 병목 판정(`[VERDICT]`)을 계산합니다.
+- **왜 이 방식을 선택했는가 (`Why & Trade-offs`)**:
+  - 프로덕션 트래픽 전체를 JSON으로 스트리밍하면 디스크·CPU·링버퍼 드롭이 폭증합니다. 커널 내 `log2` 히스토그램은 요청 수에 무관하게 고정 메모리만 사용하면서도 백분위수 분포와 이상 요청 원인을 동시에 보존합니다.
+  - `log2` 버킷 보간 특성상 백분위수는 버킷 폭 이내의 근사값이지만, 정확한 나노초 실측이 필요하면 임계치 초과 `Tail Exemplar` 또는 `-m`/`-c` 전체 스트리밍 모드로 즉시 전환할 수 있습니다.
+- **알아야 할 핵심 개념 (`Concepts to Learn`)**: `Observer Effect (관측자 효과)`, `log2 히스토그램 버킷`과 `p99` 백분위수, `Tail-Based Sampling (꼬리 기반 샘플링)`과 `Exemplar`, `ARM64` 메모리 배리어(`dmb ishld`).
+- **직접 실행해 보며 배우기 (`Hands-On`)**:
+  ```bash
+  # 상시 운영 모드: 정상 패킷은 커널 히스토그램으로 억제하고 10ms 이상 꼬리 지연 + 이상 패킷만 추출
+  sudo kray trace --always-on -p 8080 -d 10
+  # 기계 판독용 JSON 출력 (jq·파이프라인·AIOps 연동)
+  sudo kray trace --always-on -m 50000 -p 8080 -d 10 -j
+  ```
+
+</details>
+
+---
+
+## 5. 실무 운영 퀵스타트 · 5대 핵심 검증 · 프레임워크 해석 가이드
+
+### 1) 가장 먼저 실행하는 5가지 명령 (`kray`)
+
 ```bash
-# 환경·커널 BTF·권한·kray-daemon 사전 진단 (로컬 리눅스 또는 원격 SSH)
+# ① 현재 리눅스 호스트 또는 원격 리눅스 서버 사전 진단 (BTF · JIT · 권한 · kray-daemon)
 kray doctor
-kray --host ebpf-vm doctor --json
+kray --host prod-api-01 doctor --json
 
-# 리눅스 서버 로컬에서 실서비스 포트/PID 직접 트레이싱 (Always-On 히스토그램 + Tail Exemplar)
+# ② 프로덕션 상시 관측 (Always-On 히스토그램 + 10ms 초과 꼬리 지연/드롭/재전송만 추출)
 sudo kray trace --always-on -p 8080 -d 10
-sudo kray trace --always-on -m 50000 -p 8080 -j   # 50ms 이상 꼬리 지연 + L2~L7 커널 히스토그램 JSON
 
-# macOS/운영 단말에서 rsync 없이 원격 리눅스 서버의 설치된 kray-daemon 직접 스트리밍
+# ③ macOS 운영 단말에서 rsync 없이 원격 리눅스 서버의 설치된 kray-daemon 직접 스트리밍
 kray --host prod-api-01 trace --always-on -p 443 -d 15
 kray --host prod-api-01 trace -L 4 -p 8080 -c 20 -j
 
-# 기존 데모/랩 워크플로우 (mock_server 자동 기동)
+# ④ 22종 통신 프로토콜 및 IEEE 802 프레임 비트 해부 (오프라인 · macOS/Linux 공통)
+kray proto list
+kray proto inspect http2
+kray proto inspect grpc
+kray proto test
+
+# ⑤ 기존 데모/랩 워크플로우 (저장소 내 mock_server 자동 기동)
 kray trace --demo -L 4
 ```
 
-### 주요 서브커맨드 (`kray` / `krayctl` 100% 호환)
-* **환경 상태 점검**:
-  ```bash
-  kray doctor                        # 로컬/원격 BTF·JIT·권한·kray-daemon 종합 진단 (--json 지원)
-  krayctl status                     # 타겟 VM 동기화 + 커널 환경 상태 점검
-  ```
-  타겟 VM 연결, 리눅스 커널 버전, BPF JIT 활성화(`bpf_jit_enable`), BTF(`vmlinux`), `/sys/fs/bpf` 마운트 상태를 즉시 진단합니다.
+### 2) 5대 핵심 가설 검증 시나리오 (`krayctl verify 1..5`)
 
-* **실환경 라이브 트레이싱 및 실무 프로덕션 진단 실행**:
-  ```bash
-  krayctl trace                                                     # 7계층 전체 종단간 트레이스 + 종료 시 자동 병목 판정([VERDICT])
-  krayctl trace -L 4                                                # L4 TCP만 격리 (고빈도 L6 스케줄러 훅 6개는 커널에 미부착하여 오버헤드 차단)
-  krayctl trace -L 7 -b ./mock_server -s execute_storage_query      # C++ 맹글링 함수(.symtab) 오프셋을 이름만으로 자동 해석하여 Uprobe 부착
-  krayctl trace -L 7 -b ./libcrypto_mock.so -s verify_request_token # strip된 상용 공유 라이브러리(.so)의 .dynsym에서 심볼을 자동 해석하여 Uprobe 부착
-  krayctl trace -m 100 -c 5 -d 3                                    # 100µs 미만 정상 패킷은 무시(-m 100)하고 스파이크 5건(-c 5)만 캡처 후 자동 탈착(-d 3)
-  krayctl trace -j                                                  # 기계 판독용 순수 JSON 라인 스트림 출력 (jq 파이프라인 연동)
-  ```
-  `kray trace`는 리눅스 로컬 `kray-daemon` 또는 원격 SSH(`--host`)의 설치된 데몬을 **저장소 동기화나 `mock_server` 없이** 직접 실행합니다. 데모/랩 환경이 필요할 때는 `kray trace --demo` 또는 `krayctl trace`를 사용하면 타겟 VM에서 다중 스레드 `mock_server`를 실행하고 실시간 HTTP 요청(`curl`)을 보내 L2~L7 지연 시간과 종료 시 <strong>계층별 지연 요약표 및 1순위 병목 판정(`[VERDICT]`)</strong>을 제공합니다.
-
-* **22종 통신 프로토콜 및 IEEE 802 규격 인스펙터**:
-  ```bash
-  krayctl proto ports                # 포트 그룹별(Non-IP, 0..1023, 1024..49151, 동적) 체계적 분류
-  krayctl proto ieee                 # IEEE 802.1/3/11/15 표준 심층 가이드
-  krayctl proto inspect wifi         # Wi-Fi IEEE 802.11 MAC 프레임 비트 분석
-  krayctl proto inspect bt           # Bluetooth IEEE 802.15.1 HCI/L2CAP 프레임 분석
-  krayctl proto inspect nfs          # NFSv3/v4 RPC 스토리지 호출 프레임 분석
-  krayctl proto inspect smb          # SMB2/SMB3 파일 공유 헤더 분석
-  krayctl proto test                 # 22종 프로토콜 전수 비트 일치 자동 검증
-  ```
-
-* **업스트림 스타일 네이티브 셀프테스트 (7/7)**:
-  ```bash
-  krayctl selftest                   # 7개 계층 BPF 스켈레톤 전체 테스트
-  krayctl selftest l4                # L4 TCP 스켈레톤만 단독 테스트
-  ```
-
-* **리눅스 네이티브 명령어 힌트 보기**:
-  ```bash
-  krayctl inspect
-  ```
-  `bpftool`, `ss`, `ip`, `curl` 등 표준 리눅스 도구로 eBPF 상태를 직접 들여다보는 명령어 모음을 출력합니다.
-
-* **HTML 트레이스 대시보드 생성**:
-  ```bash
-  krayctl dashboard
-  ```
-  최신 트레이스 결과를 시각화한 [trace_dashboard.html](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/trace_dashboard.html)을 생성하고 브라우저로 엽니다.
-
-* **CLI 아규먼트 벡터 규격 및 관례 레퍼런스**:
-  - [references/cli-argument-standards-and-conventions.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md) 참조. POSIX Utility Guidelines 1~13, GNU Long Options, Subcommand Hierarchy 패턴, Exit Code 표준(sysexits.h) 총정리.
-
----
-
-## 4. 7계층 관측 아키텍처
-
-eBPF Wire-to-Code Tracer는 시스템의 지연 시간을 다음 7개 레이어로 나누어 계측합니다:
-
-* **Layer 1/2: L2 NIC Ingress (DMA / XDP / Netif)**
-  * 훅: `xdp_ingress_filter`, `tracepoint:net:netif_receive_skb`
-  * 역할: 하드웨어 수신 직후 802.1Q/802.1ad VLAN 언래핑, 페이로드 유무 확인 및 64비트 고유 `req_id` 발급
-* **Layer 3: L3 Kernel IP Routing & Netfilter**
-  * 훅: `kprobe:ip_rcv`, `kprobe:ipv6_rcv`, `kprobe:icmp_rcv`, `kprobe:arp_rcv`
-  * 역할: IP 라우팅 지연, IPv6 확장 헤더 파싱, Netfilter 인그레스 레이턴시 산출
-* **Layer 4: L4 Transport & Sockets (TCP/UDP/AF_UNIX)**
-  * 훅: `kprobe:tcp_v4_rcv`, `kprobe:tcp_v6_rcv`, `kprobe:udp_rcv`, `tracepoint:tcp:tcp_retransmit_skb`, `tracepoint:skb:kfree_skb`
-  * 역할: TCP 핸드셰이크(SYN/ACK), 패킷 드롭 원인 코드(`reason`), 재전송 감지
-* **Layer 5: L5 Syscall & Socket Queue & Memory Copy**
-  * 훅: `kprobe:tcp_recvmsg`, `kretprobe:tcp_recvmsg`, `tracepoint:skb:skb_copy_datagram_iovec`, `kprobe:handle_mm_fault`, `tracepoint:block:block_rq_*`
-  * 역할: 소켓 수신 버퍼 체류 시간(`sk_rcvbuf`), 유저 버퍼 복사 지연, 메이저/마이너 페이지 폴트, 블록 I/O 지연 측정
-* **Layer 6: L6 Pre-Compute Gate (Futex & Scheduler Runqueue)**
-  * 훅: `tracepoint:syscalls:sys_enter_futex`, `sys_exit_futex`, `tracepoint:sched:sched_waking`, `sched_wakeup`, `sched_switch`
-  * 역할: 락 획득 대기 지연(Futex Lock Wait), 64-슬롯 락프리 링(`HANDOFF_RING_SIZE = 64`) 기반 워커 스레드 핸드오프 추적, CPU 런큐 대기 지연(`runqlat`), 코어 간 마이그레이션 포착
-* **Layer 7: L7 Application User Function Execution (ALU)**
-  * 훅: `trace_uprobe_entry`, `trace_uprobe_return`
-  * 역할: 스트립된 공유 라이브러리 오프셋 해석, 16단계 재귀 호출 보호 Shadow Stack, 트램펄린 주소 왜곡 방지 및 순수 연산 실행 시간 계측
-* **Egress: L5/L4/L3/L2 Socket & Net Egress**
-  * 훅: `kprobe:tcp_sendmsg`, `kprobe:__tcp_transmit_skb`, `kprobe:ip_output`, `tracepoint:net:net_dev_queue`, `net_dev_xmit`
-  * 역할: 송신 버퍼 큐잉부터 네트워크 카드 직전 Qdisc 전송 완료까지의 역방향 파이프라인 지연 시간 완결
-
----
-
-## 5. 리눅스 표준 명령어를 활용한 직접 점검 (Operator Cheatsheet)
-
-타겟 머신(Rocky Linux 9.8)에 직접 SSH로 접속하거나 호스트 터미널에서 다음 명령어를 실행하여 커널 상태를 직접 확인할 수 있습니다.
-
-### 1) bpftool로 커널 내부 BPF 프로그램 조회
-```bash
-# 로드된 모든 BPF 프로그램 목록 및 JIT 메모리 크기 조회
-ssh ebpf-vm "sudo bpftool prog show"
-
-# XDP 필터의 역어셈블리(JIT 어셈블리) 바이트코드 덤프
-ssh ebpf-vm "sudo bpftool prog dump jited name xdp_ingress_filter"
-```
-
-### 2) BPF 맵 및 실시간 연결 상태 조회
-```bash
-# 로드된 맵(LRU Hash, RingBuf 등) 목록 확인
-ssh ebpf-vm "sudo bpftool map show"
-
-# 인그레스 플로우 추적 맵 내용 덤프 (활성 소켓 플로우 확인)
-ssh ebpf-vm "sudo bpftool map dump name ingress_flow_map"
-
-# 현재 스레드 컨텍스트 맵 내용 덤프
-ssh ebpf-vm "sudo bpftool map dump name active_ctx_map"
-```
-
-### 3) 소켓 및 네트워크 인터페이스 점검
-```bash
-# 타겟 서버 포트(8080) 리스닝 상태 확인
-ssh ebpf-vm "ss -tulpn | grep 8080"
-
-# 루프백 인터페이스의 XDP 부착 상태 확인
-ssh ebpf-vm "sudo bpftool net show"
-ssh ebpf-vm "ip link show lo"
-```
-
-### 4) 수동 패킷 전송 및 커널 파이프 로그 확인
-```bash
-# 수동 HTTP 테스트 요청
-ssh ebpf-vm "curl -i http://127.0.0.1:8080/compute?input=hello"
-
-# 커널 printk 디버그 파이프 실시간 모니터링
-ssh ebpf-vm "sudo cat /sys/kernel/debug/tracing/trace_pipe"
-```
-
----
-
-## 6. 모듈형 소스 코드 디렉터리 구조 (Modular Source Architecture)
-
-사람과 개발자가 한눈에 읽고 유지보수할 수 있도록 모든 계층이 독립된 모듈로 분리되어 있으며, 불안정한 셸 스크립트(`.sh` 및 `/bin/sh`) 의존성을 완전히 제거하고 직접 프로세스 벡터(`execve` / `shell=False`) 기반으로 동작합니다.
-
-| 영역 | 모듈 경로 | 핵심 책임 및 포함 기능 |
-| :--- | :--- | :--- |
-| **Kernel eBPF Micro-Modules** | [progs/kray_common.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/kray_common.h) | 공통 이벤트 구조체(`struct kray_event_t`), BPF 맵 정의, Kprobe 재진입 가드 및 링버퍼 헬퍼 |
-| | [progs/tracer_l2_xdp.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l2_xdp.bpf.c) | L2 XDP Ingress 필터, 802.1Q/802.1ad VLAN 파싱, `req_id` 채번 및 TCP RST 즉시 퇴거 |
-| | [progs/tracer_l3_ip.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l3_ip.bpf.c) | L3 IPv4/IPv6 라우팅, 확장 헤더 언롤링, ICMP/ARP 및 단편화(Fragment) 감지 |
-| | [progs/tracer_l4_tcp.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c) | L4 TCP/UDP/AF_UNIX 상태 추적, `kfree_skb` 드롭 사유 및 `tcp_retransmit_skb` 매핑 |
-| | [progs/tracer_l5_syscall.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c) | L5 `sk_rcvbuf` 체류 시간(`dwell_ns`), 유저 버퍼 복사(`skb_copy_datagram_iter`), 페이지 폴트 및 블록 I/O |
-| | [progs/tracer_l6_sched.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c) | L6 64-슬롯 락프리 스레드 핸드오프 링(`HANDOFF_RING_SIZE = 64`), Futex 대기 시간, OS 런큐 지연(`runqlat`) 및 코어 마이그레이션 |
-| | [progs/tracer_l7_uprobe.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l7_uprobe.bpf.c) | L7 16단계 ALU Shadow Stack, ARM64 `.eh_frame` FDE + RET 명령어 언와인드 안전 uprobe(`trace_uprobe_ret_insn`) 및 `uretprobe` 트램펄린 IP 복원, 적응형 속도 제한(10k/s) |
-| | [tracer_kernel.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_kernel.c) | 34줄 통합 래퍼 (`#include progs/*.bpf.c` 6개 모듈, 총 54 BPF 프로그램 / 48 정적 실부착 + 6 동적·스킵; 통합 스켈레톤 및 정적 검증용) |
-| **Userspace C Daemon Modules** | [tracer_daemon.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c) | 경량 C 데몬 엔트리포인트 (`getopt_long` 옵션 파서, BPF Skeleton 로드 및 이벤트 루프) |
-| | [daemon/daemon_types.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_types.h) | 데몬 런타임 설정 구조체(`struct daemon_cfg`), 원자적 시퀀스/드롭 카운터, 시그널 핸들러 |
-| | [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h) | 커널 BTF/BPFFS/권한 사전 점검, Cgroups v2 메모리 헤드룸(`<64MB`) 가드, ELF 심볼 검사 |
-| | [daemon/daemon_sweeper.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_sweeper.h) | `SIGKILL` 고아 XDP 자동 청소(`flush_orphan_xdp`) 및 30초 TTL 유휴 플로우 스위퍼(`sweep_stale_flows`) |
-| | [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h) | ARM64 `dmb ishld` 메모리 펜스, 링버퍼 이벤트 포매터(ANSI 컬러 터미널 `stdout` / 배너 `stderr` / 순수 JSON Lines `stdout`) |
-| **Python Control Plane (`Zero-.sh`)** | [krayctl](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/krayctl) | POSIX/TLPI 규격 준수 CLI 엔트리포인트 (`shell=False` 기반 프로세스 제어기) |
-| | [kray/help_docs.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/help_docs.py) | 모든 서브커맨드(`status`, `verify`, `test`, `trace`, `proto`, `selftest`, `install`) 도움말 및 치트시트 |
-| | [kray/verify_scenarios.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/verify_scenarios.py) | 100대 실전 아키텍처·장애·딥다이브 검증 랩(`krayctl verify [list\|1..100\|all-100\|incidents]`) 블루프린트 및 라이브 실행기 |
-| | [kray/host_ops.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/host_ops.py) | 호스트-타겟 VM 간 `rsync` 동기화(`sync`), 원격 빌드/트레이스/전체 테스트(`run-all`, `claims`) 오케스트레이터 |
-| | [kray/remote_target.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/remote_target.py) | 타겟 리눅스 VM 내부에서 `/bin/sh` 없이 직접 실행되는 네이티브 빌드·셀프테스트·실증 검증 엔진 |
-| **Dissector & Test Harnesses** | [test_progs.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_progs.c) | 리눅스 업스트림 스타일 네이티브 C 테스트 러너 (7개 스켈레톤 자동 검증) |
-| | [kray_proto_dissector.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray_proto_dissector.py) | 22종 프로토콜 비트 단위 파서 및 242종 퍼징 방어 엔진 |
-| | [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py) | 파이썬 사용자 공간 에이전트, AI 진단, REST API, 웹 대시보드 |
-| | [test_all_command_scenarios.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_all_command_scenarios.py) | 59개 unittest 메서드 / 111개 CLI 명령어 시나리오(멱등성·실패 복구·격리·문서 정합성·프로덕션 실무 가드 포함) 전수 검증 스위트 |
-| | [test_verification_suite.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_verification_suite.py) | 24개 아키텍처 통합 검증 스위트 (12개 기본 + 12개 심화) |
-
----
-
-## 7. 글로벌 산업계 eBPF 사례 및 본 프로젝트의 11대 실전 활용 방안 (Industry Use Cases & 11 Real-World Applications)
-
-### 1) 글로벌 빅테크 및 산업계 eBPF 프로덕션 활용 사례 vs 상용 도구 비교
-
-| 기업 / 분류 | 대표 사례 및 도구 | 핵심 기술 및 주력 영역 | 기존 도구의 한계와 본 프로젝트(`kray`)의 차별점 |
-| :--- | :--- | :--- | :--- |
-| **Meta / Cloudflare** | **Katran**, **Strobelight**, **XDP DDoS 방어** | NIC 드라이버 직후(`XDP`) 초고속 패킷 처리 및 `sched_switch` 기반 전사 CPU 스케줄링 분석 | 네트워크 계층(XDP)과 프로세스 프로파일러가 별도 시스템으로 분리되어 있음 → **`kray`는 L2 XDP에서 채번한 단일 `req_id`를 L7 유저 함수까지 끝까지 관통** |
-| **Netflix / MSA** | 스트리밍 게이트웨이 테일 레이턴시 분리 | 무중단 eBPF 부착으로 소켓 버퍼(`sk_rcvbuf`), 블록 I/O, 페이지 폴트 원인 실시간 분리 | 일회성 `bcc`/`bpftrace` 스크립트를 수동 조합해야 함 → **`kray`는 7계층 상관분석과 `[VERDICT]` 병목 자동 판정을 단일 C 데몬([`tracer_daemon.c`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_daemon.c))으로 통합** |
-| **제로코드 eBPF APM** | **Grafana Beyla**, **Datadog USM**, **New Relic Pixie**, **Coroot** | 코드 수정 없이 HTTP/gRPC/DB 요청의 전체 응답 시간(RED 메트릭) 및 서비스 맵 시각화 | `read()`~`write()` 총 시간만 보여주며, **패킷 도착 후 `read()` 전까지 `sk_rcvbuf`에서 대기한 시간이나 스레드 풀 핸드오프(`futex`+`runqlat`) 지연을 쪼개지 못함** |
-| **클라우드 네트워크 / 프로파일러** | **Cilium Hubble**, **DeepFlow**, **Parca**, **Pyroscope** | L3/L4 파드 간 통신 흐름 관측 또는 `99Hz`(`10ms` 주기) CPU 샘플링 FlameGraph 생성 | 통계적 샘플링(`10ms`)이라 **마이크로초(`µs`) 단위의 단발성 스파이크 패킷과 특정 스레드의 C++/Rust 함수 실행을 1:1로 매칭하지 못함** |
-
----
-
-### 2) 본 프로젝트(`eBPF-WireToCode-Tracer`)의 11대 실전 활용 시나리오
-
-단순한 네트워크 스니퍼나 CPU 프로파일러를 넘어, **SRE 장애 포렌식 · 클라우드 비용 최적화(FinOps) · 보안 침해 분석 · AI 자율 운영(AIOps) · 아키텍처 벤치마킹**의 3대 영역 11가지 실무 시나리오에 직접 투입할 수 있습니다.
-
-#### [영역 A] SRE 실전 장애 포렌식 및 미스터리 지연 종결 (5대 시나리오)
-1. **쿠버네티스(K8s) 컨테이너 CFS CPU 스로틀링(`cpu.max`)으로 인한 ‘가짜 네트워크 지연’ 규명**:
-   * 패킷은 이미 커널에 도착해 `epoll`이 워커 스레드를 깨웠으나([`sched_wakeup`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L260-L267)), 컨테이너 CPU 쿼터 제한에 걸려 스레드가 런큐에서 수백 ms 동안 잠든 현상을 `L5:SOCKET_RECV` + `L6:PRE_COMPUTE` 결합으로 즉시 입증합니다.
-2. **AI 추론 서버(Python ↔ C++/CUDA/ONNX) 및 JNI/FFI 암호화 경계 병목 진단**:
-   * 파이썬/자바 앱이 호출하는 스트립된 네이티브 공유 라이브러리(`.so`)의 함수를 [daemon/daemon_preflight.h (`resolve_elf_symbol_offset`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h#L267-L366)의 `-b <.so> -s <함수명>`으로 자동 추적하여, 특정 HTTP 요청(`req_id`)의 네이티브 연산 시간(On-CPU)과 스케줄러 선점 시간(Off-CPU)을 분리합니다.
-3. **데이터베이스 & 인메모리 캐시(Redis / PostgreSQL / MySQL / Kafka) 스파이크 해부**:
-   * [kray_proto_dissector.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray_proto_dissector.py)의 DB 와이어 프로토콜 파서와 [progs/tracer_l5_syscall.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c)의 블록 I/O(`block_rq_issue`→`complete`) 및 페이지 폴트(`handle_mm_fault`) 훅을 결합하여, DB 응답 지연이 네트워크 드롭 때문인지 디스크 플러시/스왑 스톨 때문인지 DB 재시작 없이 밝혀냅니다.
-4. **외주 솔루션·레거시 블랙박스 바이너리 무수정 감사 (Zero-Code Blackbox Audit)**:
-   * 소스 코드가 없거나 재빌드가 불가능한 상용/레거시 데몬 옆에서 `-m <µs> -c <개수> -d <초>` 옵션으로 임계치를 넘긴 이상 스파이크 패킷만 정확히 캡처하고 자동 탈착합니다.
-5. **멀티테넌트/고집적 클라우드 VM의 ‘이웃 소음(Noisy Neighbor)’ 물리적 입증**:
-   * 내 코드 변경이 없는데도 레이턴시가 튈 때, 호스트의 다른 프로세스에 밀려 발생한 CPU 코어 강제 이동(`Core A -> Core B`)과 디스크 I/O 대기를 캡처하여 인프라팀/클라우드 벤더에 객관적 증거로 제시합니다.
-
-#### [영역 B] 보안 포렌식 · 클라우드 비용 절감(FinOps) · 아키텍처 최적화 (3대 시나리오)
-6. **[클라우드 FinOps] “서버 증설(Scale-Out)이 필요한가, 커널/락 튜닝이 필요한가?” 투자 대비 효과 판별**:
-   * `[VERDICT]` 리포트에서 실제 L7 유저 함수 연산은 `100µs` 미만인데 `L5(sk_rcvbuf)`나 `L6(futex 락 대기)`가 지배적이라면, 값비싼 클라우드 인스턴스를 증설해도 빨라지지 않음을 증명하고 소켓 버퍼(`net.core.rmem_max`)나 락 구조 튜닝으로 불필요한 서버 증설 비용을 절감합니다.
-7. **[보안 침해 사고 & 백도어 포렌식] 외부 패킷(`4-tuple`) ↔ 내부 실행 함수(`fn:0x...`) 1:1 인과 추적**:
-   * TLS 등으로 페이로드가 암호화된 환경에서도, “**어느 외부 IP:Port에서 들어온 패킷(`req_id`)이 프로세스 내부의 어떤 비정상 함수 오프셋(`L7:USER_ENTRY`)과 16단계 콜스택을 트리거했는가**”를 연결하여 원격 코드 실행(RCE) 시도나 비정상 실행 경로를 네트워크 발신지와 함께 특정합니다.
-8. **[고성능 서버 아키텍처 벤치마킹] Thread-per-Request vs Async EventLoop(Reactor) 정량 비교**:
-   * 아키텍처 전환(예: 블로킹 스레드 모델 → 비동기 이벤트 루프 + 워커 풀) 시 단순 RPS만 비교하는 대신, 스레드 핸드오프 비용(`waker_tid -> tid`), `futex` 경합, CPU 캐시 마이그레이션 비용이 실제로 얼마나 줄어들었는지 나노초 단위로 비교 검증합니다.
-
-#### [영역 C] AI 자율 운영(AIOps) · CI/CD 자동 회귀 게이트 · 커널 엔지니어링 실습 (3대 시나리오)
-9. **[AIOps / LLM 에이전트 연동] AI 장애 분석기를 위한 ‘결정론적 커널 근거 데이터(Ground-Truth)’ 제공**:
-   * LLM에게 추상적인 애플리케이션 로그만 주면 환각(Hallucination) 기반의 추측을 내놓지만, `tracer_daemon -j`의 순수 JSON 스트림과 [tracer_agent.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tracer_agent.py)의 AI 진단 파이프라인을 연결하면 **L2~L7 실측 나노초 데이터와 드롭 사유 코드(`kfree_skb`)를 근거로 정확한 `sysctl` 및 코드 패치를 도출**합니다.
-10. **[CI/CD 성능 회귀 자동 게이트] 배포 전 커널 레벨 이상 징후 자동 차단**:
-    * 스테이징 부하 테스트 단계에서 `sudo ./tracer_daemon -p 8080 -j -d 10 | jq` 파이프라인을 실행하여, 응답 시간 평균에 가려진 **신규 페이지 폴트 급증, TCP 재전송, 과도한 스레드 핸드오프**가 발견되면 프로덕션 배포를 자동 중단시킵니다.
-11. **[시스템/네트워크 엔지니어링 교육] 살아있는 리눅스 커널 네트워크 스택 X-Ray 실습장**:
-    * `krayctl proto inspect`(22종 프로토콜 및 IEEE 802 프레임 비트 해부)와 `krayctl verify 1..11 --live`를 통해, 패킷 하나가 NIC 드라이버 → `sk_buff` → TCP 상태 머신 → 소켓 수신 큐 → OS 스케줄러 → 유저 공간 함수로 흐르는 리눅스 커널의 실제 동작을 눈으로 확인하는 실습 플랫폼으로 활용합니다.
-
----
-
-### 3) 단일 VM 제약 환경(`ebpf-vm`)에서의 11대 활용 시나리오 실습 가이드 (11 Single-VM Hands-On Labs)
-
-외부 클러스터나 다중 서버 없이 **현재 보유한 단일 VM(`ebpf-vm`, Rocky Linux 9.8 aarch64, 4 vCPU)** 한 대만으로 위 11가지 활용 시나리오를 모두 실험할 수 있도록 [kray/verify_scenarios.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/verify_scenarios.py#L1-L178) 및 [kray/catalog_100.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/catalog_100.py#L1-L550)에 **`krayctl verify 1..11 [--live]`** 실습 랩이 내장되어 있습니다. 단일 VM 내부에서 `lo`(루프백), 리눅스 네트워크 네임스페이스(`netns_lab`), `tc netem` 커널 에뮬레이터, `taskset`/`stress-ng` 코어 경합, `O_SYNC` 디스크 플러시를 조합하여 멀티노드/컨테이너 장애 상황을 동일하게 재현합니다.
-
-```bash
-# 전체 11개 실습 시나리오 및 실무 장애 20선 목록 확인
-./krayctl verify list
-
-# 11개 핵심 활용 시나리오 일괄 검증 또는 개별 라이브 실습 실행
-./krayctl verify all-11 --live
-./krayctl verify <1..11> --live
-```
-
-| 실습 ID | 대응 활용 방안 (단일 VM 모사 기법) | 원클릭 실습 명령어 (`krayctl verify`) | 직접 실행 명령어 (`krayctl trace` / `proto` / `agent`) |
+| 시나리오 | 검증 질문 | 커널 계측 원리 | 실행 명령어 |
 | :---: | :--- | :--- | :--- |
-| **Lab 1** | **[SRE #1 / 교육 #11]** 전 계층 인과 사슬 & `futex` 락 경합 (`lo` + 4-Worker Pool) | `./krayctl verify 1 --live` | `./krayctl trace -i lo -p 8080 -b ./mock_server -s execute_storage_query -c 15 -d 3` |
-| **Lab 2** | **[SRE #1]** `sk_rcvbuf` 소켓 대기 및 CFS 런큐 스케줄링 지연 (`runqlat_ns`) | `./krayctl verify 2 --live` | `./krayctl trace -i lo -p 8080 -L 5 -c 10 -d 3` |
-| **Lab 3** | **[SRE #5]** 이웃 소음(Noisy Neighbor) & CPU 코어 강제 이주 (`Core A -> Core B`) | `./krayctl verify 3 --live` | `./krayctl trace -i lo -p 8080 -b ./mock_server -s execute_storage_query -c 15 -d 3` |
-| **Lab 4** | **[아키텍처 #8]** `tc netem` 네트워크 유실/재전송 vs 앱 병목 분리 | `./krayctl verify 4 --live` | `./krayctl trace -i lo -p 8080 -L 4 -c 10 -d 3` |
-| **Lab 5** | **[SRE #4]** C++ 심볼 자동 해석(`-s`) + 스파이크 필터(`-m`) + 자동 탈착(`-c`/`-d`) | `./krayctl verify 5 --live` | `./krayctl trace -i lo -p 8080 -b ./mock_server -s execute_storage_query -m 50 -c 6 -d 3` |
-| **Lab 6** | **[SRE #2 & #4]** AI 추론/암호화 스트립 공유 라이브러리(`libcrypto_mock.so`) `.dynsym` 감사 | `./krayctl verify 6 --live` | `./krayctl trace -i lo -p 8080 -b ./libcrypto_mock.so -s verify_request_token -c 6 -d 3` |
-| **Lab 7** | **[FinOps #6]** 서버 증설(Scale-Out) vs 커널/락 튜닝 ROI 자동 판정 (`[VERDICT]`) | `./krayctl verify 7 --live` | `./krayctl trace -i lo -p 8080 -b ./mock_server -s execute_storage_query -c 12 -d 3` |
-| **Lab 8** | **[보안 #7]** 침해 포렌식 — 외부 패킷(`4-tuple` + `req_id`) ↔ 내부 실행 함수 오프셋(`fn:0x...`) 추적 | `./krayctl verify 8 --live` | `./krayctl trace -i lo -p 8080 -b ./mock_server -s execute_storage_query -c 8 -d 3` |
-| **Lab 9** | **[SRE #3]** DB/캐시(Redis · PostgreSQL) 와이어 해부 & 커널 블록 I/O(`O_SYNC`) 지연 상관분석 | `./krayctl verify 9 --live` | `./krayctl proto inspect redis && ./krayctl trace -i lo -p 8080 -L 5 -c 8 -d 3` |
-| **Lab 10** | **[CI/CD #10]** 배포 전 무 오염 JSON(`-j`) 파이프라인 기반 성능 회귀 자동 게이트 (`PASS`/`FAIL`) | `./krayctl verify 10 --live` | `./krayctl trace -i lo -p 8080 -b ./mock_server -s execute_storage_query -j -c 5 -d 3` |
-| **Lab 11** | **[AIOps #9]** 결정론적 커널 근거 데이터(Ground-Truth) 기반 AI 자동 병목 진단 | `./krayctl verify 11 --live` | `python3 tracer_agent.py --mode simulate --ui none --fast-mode` |
+| **검증 1** | 내 코드가 느린가, 아니면 `GC`/이벤트 루프 포화로 **`sk_rcvbuf`** 에 패킷이 방치됐는가? | `tcp_recvmsg` 시각 − `tcp_v4_rcv` 시각 = `dwell_ns` (`L5:SOCKET_RECV`) | `krayctl verify 1` / `--live` |
+| **검증 2** | `Reactor (epoll)` ➔ 워커 스레드 풀 핸드오프 시 `futex`와 런큐 대기 비용은 얼마인가? | `pending_handoff_map`(64-슬롯) + `futex` + `runqlat` + 코어 이주 (`L6:PRE_COMPUTE`) | `krayctl verify 2` / `--live` |
+| **검증 3** | 함수가 30ms 걸렸을 때 순수 `On-CPU` 연산인가, 스케줄러 선점(`Off-CPU`)인가? | 16-Slot Shadow Stack `fn_dur` − `acc_off_cpu_ns` 델타 (`L7`) | `krayctl verify 3` / `--live` |
+| **검증 4** | 대용량 I/O 지연이 메모리 복사, 페이지 폴트, 디스크 I/O 중 무엇 때문인가? | `skb_copy_datagram_iter` + `handle_mm_fault` + `block_rq_complete` (`L5:SYSCALL_MEM`) | `krayctl verify 4` / `--live` |
+| **검증 5** | 앱 `send()`는 0.1ms에 끝났는데 타임아웃이 날 때, 어느 요청이 어디서 드롭·재전송됐는가? | `skb_egress_map` + `kfree_skb(reason)` + `tcp_retransmit_skb` (`L4`) | `krayctl verify 5` / `--live` |
 
----
+### 3) Java Spring · Python FastAPI 개발자를 위한 1:1 해석표
 
-### 4) 실무 장애 20선(Top 20 Real-World Production Incidents) 단일 VM 시나리오 검증 (`inc1..inc20`)
-
-11대 활용 방안에 더해, 실제 프로덕션 현장에서 가장 빈번하게 발생하는 <strong>L2~L7 계층별 대표 실무 장애 20선(`inc1`~`inc20`, 별칭 `p1`~`p20` 또는 `12`~`31`)</strong>을 [kray/catalog_100.py (`SCENARIOS_100`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/catalog_100.py#L10-L302)에 내장하여 단일 VM에서 즉시 재현·검증할 수 있습니다.
-
-```bash
-# 실무 장애 20선 전체 카탈로그 출력
-./krayctl verify incidents
-
-# 개별 장애 시나리오(inc1 ~ inc20) 라이브 커널 검증 또는 20선 전체 일괄 라이브 검증
-./krayctl verify inc1 --live
-./krayctl verify all-20 --live
-```
-
-| 장애 ID | 계층 | 실무 장애 시나리오 명칭 및 현상 (Production Outage Symptom) | 커널 eBPF 포착 지점 (Kernel Probe) | 단일 VM 검증 명령어 |
-| :---: | :---: | :--- | :--- | :--- |
-| **`inc1`** | `L4 TCP` | **SYN Backlog / Accept Queue Burst** — 서버 CPU는 한가한데 버스트 트래픽 시 간헐적 `Connect Timeout` 발생 | `inet_sock_set_state` + `kfree_skb` | `./krayctl verify inc1 --live` |
-| **`inc2`** | `L4 TCP` | **Ephemeral Port 고갈 & `TIME_WAIT` 누적** — 짧은 HTTP 호출 반복 시 `EADDRNOTAVAIL` 발생 | `inet_sock_set_state` (`TIME_WAIT` 전이) | `./krayctl verify inc2 --live` |
-| **`inc3`** | `L4 TCP` | **Nagle 알고리즘(`TCP_NODELAY` 미설정) vs Delayed ACK 충돌** — 소형 패킷 `40ms` 고정 지연 | `tcp_sendmsg` → `__tcp_transmit_skb` 델타 | `./krayctl verify inc3 --live` |
-| **`inc4`** | `L3/L4` | **대용량 페이로드 MTU 불일치 & IP 단편화 드롭** — 헬스체크는 성공하나 대용량 응답만 멈춤 | `ip_rcv`/`ip_output` 패킷 길이 + `kfree_skb` | `./krayctl verify inc4 --live` |
-| **`inc5`** | `L2/L4` | **SoftIRQ (`NET_RX_SOFTIRQ`) 코어 포화 & TCP 재전송 폭풍** — `si%` 급증 및 연쇄 재전송 | `netif_receive_skb` + `tcp_retransmit_skb` | `./krayctl verify inc5 --live` |
-| **`inc6`** | `L4.5 Sock` | **Stop-the-World GC / 이벤트 루프 동결로 인한 `sk_rcvbuf` 체류** — 앱 로그는 `0.8ms`인데 클라이언트는 `200ms` 지연 | `kprobe:tcp_recvmsg - kprobe:tcp_v4_rcv` | `./krayctl verify inc6 --live` |
-| **`inc7`** | `L4.5 Sock` | **Slow Consumer 송신 버퍼(`sk_sndbuf`) 역압 블로킹** — 느린 클라이언트로 인해 서버 워커 `write()` 멈춤 | `kprobe:tcp_sendmsg` ↔ `kretprobe` 시간 | `./krayctl verify inc7 --live` |
-| **`inc8`** | `L5 Mem` | **메모리 과할당 & 요청 처리 중 페이지 폴트(`handle_mm_fault`) 스파이크** — 버퍼 할당 시 커널 폴트 개입 | `kprobe:handle_mm_fault` (`L5:SYSCALL_MEM`) | `./krayctl verify inc8 --live` |
-| **`inc9`** | `L5 Block` | **동기식 디스크 로깅(`fsync`/`O_SYNC`) & 저널 플러시 스톨** — WAL/감사 로그 기록 시 워커 스레드 I/O 정지 | `block_rq_issue` → `block_rq_complete` | `./krayctl verify inc9 --live` |
-| **`inc10`** | `L5 Copy` | **대용량 소켓 버퍼 커널↔유저 메모리 복사 오버헤드** — Zero-Copy 미사용 시 `%sys` 커널 CPU 급증 | `kprobe:skb_copy_datagram_iter` | `./krayctl verify inc10 --live` |
-| **`inc11`** | `L6 Futex` | **글로벌 뮤텍스 / DB 커넥션 풀 `futex` 락 호송(Lock Convoy)** — 동시성 증가 시 CPU는 놀고 처리량 급락 | `sys_enter_futex` → `sys_exit_futex` | `./krayctl verify inc11 --live` |
-| **`inc12`** | `L6 Sched` | **K8s 컨테이너 CPU CFS Quota 스로틀링 & 런큐 대기(`runqlat`)** — 깨어난 스레드가 CPU를 못 받음 | `sched_switch - sched_wakeup` (`runqlat_ns`) | `./krayctl verify inc12 --live` |
-| **`inc13`** | `L6 Core` | **멀티코어 스레드 강제 이주(`Core A -> Core B`) & L1/L2 캐시 바운싱** — 코어 고정 미설정 시 캐시 스래싱 | `sched_switch` (`prev_cpu != target_cpu`) | `./krayctl verify inc13 --live` |
-| **`inc14`** | `L6 Pool` | **Reactor(`epoll`) → Worker 스레드 풀 핸드오프 큐 포화** — 비동기 I/O 스레드와 워커 간 전달 병목 | 64-Slot `pending_handoff_map` (`HANDOFF_RING_SIZE=64`, `waker -> tid`) | `./krayctl verify inc14 --live` |
-| **`inc15`** | `L6/L7` | **함수 실행 중 OS 비자발적 선점(Preemption)으로 인한 ‘가짜 느린 함수’ 오진** — 벽시계 프로파일러의 착시 | 16-Slot Shadow Stack (`wall - off_cpu_ns`) | `./krayctl verify inc15 --live` |
-| **`inc16`** | `L7 C++` | **정규표현식 백트래킹(ReDoS) / 직렬화 루프 순수 ALU 폭주** — 특정 요청이 유저 함수를 `100%` 점유 | ELF `.symtab` 자동 해석 (`-s execute_storage_query`) | `./krayctl verify inc16 --live` |
-| **`inc17`** | `L7 .so` | **스트립된 외주 암호화/JNI 공유 라이브러리(`.dynsym`) 블랙박스 병목** — 심볼 없는 `.so` 내부 지연 | ELF `.dynsym` 자동 해석 (`-s verify_request_token`) | `./krayctl verify inc17 --live` |
-| **`inc18`** | `L7 Spike` | **99.9% 정상 트래픽 속에 숨은 단발성 `>500µs` 테일 스파이크 포착 실패** — `99Hz` 샘플러의 사각지대 | `-m 500` 스파이크 필터 + `-c 2` 캡처 | `./krayctl verify inc18 --live` |
-| **`inc19`** | `L7 Guard` | **고부하 장애 현장에서 트레이서 오버헤드(Observer Effect)로 인한 2차 장애** — `sched_switch` 폭주 방지 | `-L 7` 선택적 훅 격리(실부착 `48` 커널 훅 중 고빈도 L6 훅 `6`개 우회, 총 `54` BPF 프로그램) + `-d 2` | `./krayctl verify inc19 --live` |
-| **`inc20`** | `L2-L7` | **장애 워룸(War-Room) 네트워크팀·인프라팀·개발팀 책임 공방 장기화** — 계층 간 통합 증적 부재 | 종료 시 `[VERDICT]` 병목 계층 자동 판정표 | `./krayctl verify inc20 --live` |
-
----
-
-### 5) 실무 프로덕션 100대 핸즈온 랩 마스터 카탈로그 및 단계별 실행 매뉴얼 (`1..100`)
-
-위 <strong>11대 핵심 활용 시나리오(`Lab 1`~`Lab 11`)</strong>와 <strong>실무 장애 20선(`Lab 12`~`Lab 31` / `inc1`~`inc20`)</strong>에 더해, <strong>69개의 심화 프로덕션 시나리오(`Lab 32`~`Lab 100`)</strong>를 추가하여 총 <strong>10개 도메인 · 100가지 실무 핸즈온 랩(`1..100`)</strong>을 [kray/catalog_100.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/catalog_100.py#L1-L953) 및 [kray/remote_target.py (`remote_verify_batch`)](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/cli/remote_verify_ops.py#L42-L380)에 구축했습니다.
-
-#### A. 사용자가 그대로 따라 할 수 있는 시나리오별 3단계 표준 실행 순서 (Step-by-Step Execution Procedure)
-
-모든 100개 시나리오(`N = 1..100`)는 동일한 3단계 절차로 탐색·실행·응용할 수 있습니다:
-
-```bash
-# [Step 1] 시나리오 상세 브리핑 조회 (장애 현상, 커널 프로브 지점, Step 1~3 명령어 출력)
-./krayctl verify <1..100>
-
-# [Step 2] 원클릭 타겟 VM(ebpf-vm) 라이브 커널 실행 (워크스페이스 자동 동기화 + 커널 훅 부착 + 워크로드 트래픽 발생 + 엄격한 내용 어설션 + [VERDICT] 출력)
-./krayctl verify <1..100> --live
-
-# [Step 3] 출력된 'Step 3 (Raw)' 명령어를 직접 실행하거나 옵션을 변형하여 심화 실습
-# 예시 (Lab 58: 스트립된 .so 암호화 함수에서 400us 이상 걸린 스파이크만 포착 후 자동 탈착):
-./krayctl trace -L 7 -b ./libcrypto_mock.so -s verify_request_token -m 400 -c 1 -d 2
-
-# [일괄 검증] 11대 활용 랩 / 실무 장애 20선 / 전체 100대 마스터 랩 타겟 VM 일괄 라이브 실행
-./krayctl verify all-11 --live
-./krayctl verify all-20 --live
-./krayctl verify all-100 --live
-```
-
-#### B. 10개 도메인별 100대 실무 시나리오 전체 실행 매트릭스 (`Lab 1` ~ `Lab 100`)
-*(※ `Lab 1`~`Lab 11`은 위 `3)`절 표, `Lab 12`~`Lab 31`(`inc1`~`inc20`)은 위 `4)`절 표에 상세 수록되어 있으며, 아래는 `Lab 32`~`Lab 100` 심화 69선 및 전체 도메인 매핑입니다.)*
-
-| Lab ID | 도메인 분류 | 계층 | 시나리오 명칭 및 검증 목적 | Step 2 원클릭 라이브 실행 | Step 3 직접 실행 명령어 (Raw Command) |
-| :---: | :--- | :---: | :--- | :--- | :--- |
-| **`1..10`** | **Domain 1: Core Architecture & SRE** | `L2-L7` | **핵심 아키텍처 검증 5선 & SRE/FinOps/보안/DB/CI 랩** (상단 `3)`절 참조) | `./krayctl verify <1..10> --live` | `./krayctl verify all-11 --live` |
-| **`11..20`** | **Domain 2: AIOps & L2-L4 Outages** | `L2-L5` | **AIOps 진단(`11`) + 실무 장애 `inc1`~`inc9`** (상단 `3)`·`4)`절 참조) | `./krayctl verify <11..20> --live` | `./krayctl verify inc1..inc9 --live` |
-| **`21..31`** | **Domain 3: Top Incidents (L5-L7)** | `L5-L7` | **실무 장애 `inc10`~`inc20` (Copy/Futex/CFS/Core/Pool/C++/.so/Spike/Guard/Verdict)** | `./krayctl verify <21..31> --live` | `./krayctl verify all-20 --live` |
-| **`32`** | **Domain 4: Deep L2-L4 Networking** | `L2 XDP` | XDP Generic 인그레스 패스트패스 패킷 마커 커널 셀프테스트 | `./krayctl verify 32 --live` | `./krayctl selftest l2` |
-| **`33`** | **Domain 4: Deep L2-L4 Networking** | `L2 Qdisc` | Linux Traffic Control (`tc qdisc`) 이그레스 큐잉 지연 감사 (`net_dev_queue`→`xmit`) | `./krayctl verify 33 --live` | `./krayctl trace -L 2 -c 4 -d 2` |
-| **`34`** | **Domain 4: Deep L2-L4 Networking** | `L3 IPv4` | IPv4 라우팅 및 Netfilter(`iptables`) 훅 오버헤드 커널 셀프테스트 | `./krayctl verify 34 --live` | `./krayctl selftest l3` |
-| **`35`** | **Domain 4: Deep L2-L4 Networking** | `L3 Egress` | L3 `ip_output` → L2 `net_dev_xmit` 간 `sk_buff` 포인터 `req_id` 승계 추적 | `./krayctl verify 35 --live` | `./krayctl trace -L 3 -c 4 -d 2` |
-| **`36`** | **Domain 4: Deep L2-L4 Networking** | `L4 TCP` | L4 TCP 상태 머신 및 `kfree_skb` 드롭 사유 커널 스켈레톤 셀프테스트 | `./krayctl verify 36 --live` | `./krayctl selftest l4` |
-| **`37`** | **Domain 4: Deep L2-L4 Networking** | `L3 ARP` | ARP Neighbor 캐시 미스 및 브로드캐스트(Who-Has / Is-At) 28바이트 프레임 해부 | `./krayctl verify 37 --live` | `./krayctl proto inspect arp` |
-| **`38`** | **Domain 4: Deep L2-L4 Networking** | `L3 ICMP` | Path MTU 블랙홀 / 방화벽 차단 진단용 ICMP 제어 프레임 및 체크섬 해부 | `./krayctl verify 38 --live` | `./krayctl proto inspect icmp` |
-| **`39`** | **Domain 4: Deep L2-L4 Networking** | `L4 FIN` | HTTP 비연결성 요청 시 매번 발생하는 TCP `FIN-ACK` 종료 오버헤드 추적 | `./krayctl verify 39 --live` | `./krayctl trace -L 4 -u /compute?input=conn_close_audit -c 6 -d 2` |
-| **`40`** | **Domain 4: Deep L2-L4 Networking** | `L4 Verbose` | 커널 훅 부착 진단 메시지 및 링버퍼 상세 스트림(`-v`) 동시 출력 | `./krayctl verify 40 --live` | `./krayctl trace -L 4 -v -c 4 -d 2` |
-| **`41`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 Test` | L5 소켓 큐·VFS 시스콜·페이지 폴트·블록 I/O 21개 BPF 프로그램 커널 셀프테스트 | `./krayctl verify 41 --live` | `./krayctl selftest l5` |
-| **`42`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 Read` | 유저 공간 `sys_enter_read` → `sys_exit_read` HTTP 요청 수신 시스콜 소요 시간 | `./krayctl verify 42 --live` | `./krayctl trace -L 5 -u /compute?input=syscall_read_audit -c 4 -d 2` |
-| **`43`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 Write` | 유저 공간 `sys_enter_write` → `sys_exit_write` HTTP 응답 플러시 시스콜 감사 | `./krayctl verify 43 --live` | `./krayctl trace -L 5 -u /compute?input=syscall_write_audit -c 4 -d 2` |
-| **`44`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 Epoll` | Reactor `epoll_wait` 멀티플렉서 깨움 지연 (`tcp_v4_rcv` → `tcp_recvmsg`) | `./krayctl verify 44 --live` | `./krayctl trace -L 5 -c 4 -d 2` |
-| **`45`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 Iovec` | Scatter-Gather I/O (`skb_copy_datagram_iter`) 복사 바이트 및 폴트 비트패킹 검증 | `./krayctl verify 45 --live` | `./krayctl trace -L 5 -u /compute?input=iovec_byte_accounting_test_payload -c 4 -d 2` |
-| **`46`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 JSON` | L5 소켓 체류 및 메모리 텔레메트리 순수 JSON Lines(`-L 5 -j`) 스트리밍 | `./krayctl verify 46 --live` | `./krayctl trace -L 5 -j -c 3 -d 2` |
-| **`47`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 Spike` | L5 계층에서 `5µs` 미만 고속 시스콜 노이즈 제거 (`-L 5 -m 5`) | `./krayctl verify 47 --live` | `./krayctl trace -L 5 -m 5 -c 2 -d 2` |
-| **`48`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 IPC` | 로컬 사이드카/Envoy/Docker 데몬 간 `AF_UNIX` 도메인 소켓 IPC 프레임 해부 | `./krayctl verify 48 --live` | `./krayctl proto inspect unix` |
-| **`49`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 Storage` | 스토리지 동기화 쿼리(`/compute?input=storage_io_sync`) L5→L7 종단 추적 | `./krayctl verify 49 --live` | `./krayctl trace -b ./mock_server -s execute_storage_query -m 500 -u /compute?input=storage_io_sync -c 2 -d 3` |
-| **`50`** | **Domain 5: L5 Syscall, VFS & Mem** | `L5 Verdict` | L5 소켓 버퍼 단독 격리 진단 및 `[VERDICT]` 통계 산출 | `./krayctl verify 50 --live` | `./krayctl trace -L 5 -c 4 -d 2` |
-| **`51`** | **Domain 6: L6 Sched & L7 Uprobes** | `L6 Test` | L6 스케줄러 런큐·`futex`·64-Slot 핸드오프 링(`HANDOFF_RING_SIZE=64`) 커널 셀프테스트 | `./krayctl verify 51 --live` | `./krayctl selftest l6` |
-| **`52`** | **Domain 6: L6 Sched & L7 Uprobes** | `L7 Test` | L7 Uprobe/Uretprobe 및 16-Slot 섀도우 스택 커널 셀프테스트 | `./krayctl verify 52 --live` | `./krayctl selftest l7` |
-| **`53`** | **Domain 6: L6 Sched & L7 Uprobes** | `All Test` | 전 계층 48개 실부착 커널 훅(+ 동적 XDP/Uprobe, 총 54 BPF 프로그램) 동시 로드·부착·탈착 통합 셀프테스트 | `./krayctl verify 53 --live` | `./krayctl selftest all` |
-| **`54`** | **Domain 6: L6 Sched & L7 Uprobes** | `L7 Offset` | `readelf`로 확보한 16진수 파일 오프셋(`-o 0x3200`) 직접 지정 Uprobe 추적 | `./krayctl verify 54 --live` | `./krayctl trace -L 7 -b ./mock_server -o 0x3200 -c 2 -d 2` |
-| **`55`** | **Domain 6: L6 Sched & L7 Uprobes** | `L7 .so Off` | 스트립된 `libcrypto_mock.so`에 16진수 오프셋(`-o 0x6e4`) 직접 지정 추적 | `./krayctl verify 55 --live` | `./krayctl trace -L 7 -b ./libcrypto_mock.so -o 0x6e4 -c 2 -d 2` |
-| **`56`** | **Domain 6: L6 Sched & L7 Uprobes** | `L7 JSON` | 스트립된 `.so` 함수 실행 시간 순수 JSON Lines(`-L 7 -j`) 추출 | `./krayctl verify 56 --live` | `./krayctl trace -L 7 -b ./libcrypto_mock.so -s verify_request_token -j -c 2 -d 2` |
-| **`57`** | **Domain 6: L6 Sched & L7 Uprobes** | `L6 JSON` | OS 스케줄러 깨움·컨텍스트 스위치·`futex` 이벤트 JSON 스트리밍 (`-L 6 -j`) | `./krayctl verify 57 --live` | `./krayctl trace -L 6 -j -c 2 -d 2` |
-| **`58`** | **Domain 6: L6 Sched & L7 Uprobes** | `L7 Crypto` | 암호화 토큰 검증 함수에서 `400µs` 초과 스파이크만 필터링 (`-m 400`) | `./krayctl verify 58 --live` | `./krayctl trace -L 7 -b ./libcrypto_mock.so -s verify_request_token -m 400 -c 1 -d 2` |
-| **`59`** | **Domain 6: L6 Sched & L7 Uprobes** | `L2->L7 C++` | L2 패킷 수신부터 L7 C++ `execute_storage_query` 복귀까지 7계층 완전 관통 | `./krayctl verify 59 --live` | `./krayctl trace -b ./mock_server -s execute_storage_query -c 18 -d 3` |
-| **`60`** | **Domain 6: L6 Sched & L7 Uprobes** | `L2->L7 .so` | L2 패킷 수신부터 스트립된 `libcrypto_mock.so` 내부 함수까지 7계층 관통 | `./krayctl verify 60 --live` | `./krayctl trace -b ./libcrypto_mock.so -s verify_request_token -c 12 -d 3` |
-| **`61`** | **Domain 7: DB, Cache & App Proto** | `HTTP/1.1` | HTTP/1.1 요청 메서드·URI·헤더·CRLF 헥스 프레임 해부 | `./krayctl verify 61 --live` | `./krayctl proto inspect http` |
-| **`62`** | **Domain 7: DB, Cache & App Proto** | `HTTP/2` | HTTP/2 9바이트 바이너리 프레임 헤더 및 31비트 멀티플렉싱 Stream ID 해부 | `./krayctl verify 62 --live` | `./krayctl proto inspect http2` |
-| **`63`** | **Domain 7: DB, Cache & App Proto** | `gRPC` | gRPC over HTTP/2 압축 플래그(1B)·메시지 길이(4B)·Protobuf 와이어 태그 해부 | `./krayctl verify 63 --live` | `./krayctl proto inspect grpc` |
-| **`64`** | **Domain 7: DB, Cache & App Proto** | `Redis` | Redis `RESP2/RESP3` 인메모리 캐시 명령(`*3\r\n$3\r\nSET...`) 바이트 해부 | `./krayctl verify 64 --live` | `./krayctl proto inspect redis` |
-| **`65`** | **Domain 7: DB, Cache & App Proto** | `Postgres` | PostgreSQL v3.0 Simple Query (`'Q'`) 태그·길이·SQL 페이로드 와이어 해부 | `./krayctl verify 65 --live` | `./krayctl proto inspect postgres` |
-| **`66`** | **Domain 7: DB, Cache & App Proto** | `MySQL` | MySQL 클라이언트/서버 프로토콜 `COM_QUERY (0x03)` 패킷 구조 해부 | `./krayctl verify 66 --live` | `./krayctl proto inspect mysql` |
-| **`67`** | **Domain 7: DB, Cache & App Proto** | `Kafka` | Apache Kafka Produce/Fetch RPC 헤더(`ApiKey`, `CorrelationId`) 와이어 해부 | `./krayctl verify 67 --live` | `./krayctl proto inspect kafka` |
-| **`68`** | **Domain 7: DB, Cache & App Proto** | `DNS` | K8s CoreDNS 지연 진단을 위한 12바이트 DNS 헤더 및 Question 섹션 해부 | `./krayctl verify 68 --live` | `./krayctl proto inspect dns` |
-| **`69`** | **Domain 7: DB, Cache & App Proto** | `Memcached` | Memcached 바이너리 프로토콜 매직 바이트(`0x80`)·Opcode·Key·CAS 해부 | `./krayctl verify 69 --live` | `./krayctl proto inspect memcached` |
-| **`70`** | **Domain 7: DB, Cache & App Proto** | `TLS 1.3` | TLS 1.3 레코드 레이어(`0x16`) 및 `ClientHello` SNI 확장 필드 와이어 해부 | `./krayctl verify 70 --live` | `./krayctl proto inspect tls` |
-| **`71`** | **Domain 8: IEEE 802 & Bit Frames** | `802.3` | IEEE 802.3 표준 이더넷 II 프레임(Dst/Src MAC 48b, EtherType 16b) 비트 해부 | `./krayctl verify 71 --live` | `./krayctl frame 802.3` |
-| **`72`** | **Domain 8: IEEE 802 & Bit Frames** | `802.1Q` | IEEE 802.1Q VLAN 태그 프레임(`0x8100`, 3b PCP, 1b DEI, 12b VID) 비트 해부 | `./krayctl verify 72 --live` | `./krayctl frame 802.1q` |
-| **`73`** | **Domain 8: IEEE 802 & Bit Frames** | `802.1ad` | IEEE 802.1ad QinQ 이중 VLAN(`S-TAG 0x88A8` + `C-TAG 0x8100`) 비트 해부 | `./krayctl verify 73 --live` | `./krayctl frame 802.1ad` |
-| **`74`** | **Domain 8: IEEE 802 & Bit Frames** | `802.11` | IEEE 802.11 Wi-Fi 무선 MAC 헤더(Frame Control 16b, Addr1~4, QoS) 비트 해부 | `./krayctl verify 74 --live` | `./krayctl frame 802.11` |
-| **`75`** | **Domain 8: IEEE 802 & Bit Frames** | `Encap` | L2 이더넷 → L3 IPv4 → L4 TCP → L7 HTTP 전 계층 캡슐화 오프셋 통합 해부 | `./krayctl verify 75 --live` | `./krayctl frame stack` |
-| **`76`** | **Domain 8: IEEE 802 & Bit Frames** | `IPv4 Bit` | IPv4 20바이트 헤더(`IHL`, `DSCP/ECN`, `DF/MF` 플래그, `TTL`) 비트 감사 | `./krayctl verify 76 --live` | `./krayctl proto inspect ipv4` |
-| **`77`** | **Domain 8: IEEE 802 & Bit Frames** | `IPv6 Bit` | IPv6 40바이트 고정 헤더(`Traffic Class`, `20b Flow Label`, `128b Addr`) 비트 감사 | `./krayctl verify 77 --live` | `./krayctl proto inspect ipv6` |
-| **`78`** | **Domain 8: IEEE 802 & Bit Frames** | `TCP Bit` | TCP 20바이트 헤더 및 8대 제어 플래그(`CWR`~`FIN`)·윈도우 크기 비트 감사 | `./krayctl verify 78 --live` | `./krayctl proto inspect tcp` |
-| **`79`** | **Domain 8: IEEE 802 & Bit Frames** | `UDP Bit` | UDP 8바이트 저지연 데이터그램 헤더(포트·길이·체크섬) 비트 감사 | `./krayctl verify 79 --live` | `./krayctl proto inspect udp` |
-| **`80`** | **Domain 8: IEEE 802 & Bit Frames** | `22 Protos` | `krayctl`에 등록된 L2~L7 22종 전체 프로토콜 스키마 매트릭스 일괄 검증 | `./krayctl verify 80 --live` | `./krayctl proto list` |
-| **`81`** | **Domain 9: Security, FinOps & Guard** | `Sec SQLi` | SQL 인젝션 의심 파라미터(`?input=select_sleep_probe`) → 내부 스토리지 함수 추적 | `./krayctl verify 81 --live` | `./krayctl trace -L 7 -b ./mock_server -s execute_storage_query -u /compute?input=select_sleep_probe -c 2 -d 2` |
-| **`82`** | **Domain 9: Security, FinOps & Guard** | `Sec JWT` | 위조 인증 토큰(`?input=forged_jwt_token`) → 스트립된 `.so` 암호화 함수 도달 증명 | `./krayctl verify 82 --live` | `./krayctl trace -L 7 -b ./libcrypto_mock.so -s verify_request_token -u /compute?input=forged_jwt_token -c 2 -d 2` |
-| **`83`** | **Domain 9: Security, FinOps & Guard** | `Guard -c 1` | 단 1건의 이벤트 포착 즉시 `1ms` 내 커널에서 자동 탈착하는 원샷 캡처 (`-c 1`) | `./krayctl verify 83 --live` | `./krayctl trace -L 7 -b ./mock_server -s execute_storage_query -c 1 -d 2` |
-| **`84`** | **Domain 9: Security, FinOps & Guard** | `Guard -d 1` | 1초 타임박스 긴급 프로덕션 샘플링 윈도우 및 자동 탈착 (`-d 1`) | `./krayctl verify 84 --live` | `./krayctl trace -L 4 -d 1` |
-| **`85`** | **Domain 9: Security, FinOps & Guard** | `Guard -m` | 전 계층에서 `100µs` 미만 고속 이벤트를 걸러내는 스파이크 필터 (`-m 100`) | `./krayctl verify 85 --live` | `./krayctl trace -m 100 -c 2 -d 2` |
-| **`86`** | **Domain 9: Security, FinOps & Guard** | `Guard -m` | `800µs` 이상 극단적 네이티브 코드 아웃라이어만 추출 (`-m 800 -c 1`) | `./krayctl verify 86 --live` | `./krayctl trace -L 7 -b ./mock_server -s execute_storage_query -m 800 -c 1 -d 2` |
-| **`87`** | **Domain 9: Security, FinOps & Guard** | `FinOps L2` | NIC 대역폭 증설 불필요 입증을 위한 L2 드라이버 처리 비용 평가 (`-L 2`) | `./krayctl verify 87 --live` | `./krayctl trace -L 2 -c 4 -d 2` |
-| **`88`** | **Domain 9: Security, FinOps & Guard** | `FinOps L3` | L3 IP 라우팅 및 방화벽 처리 비용 정량 평가 (`-L 3`) | `./krayctl verify 88 --live` | `./krayctl trace -L 3 -c 4 -d 2` |
-| **`89`** | **Domain 9: Security, FinOps & Guard** | `FinOps L6` | 멀티코어 VM 증설 전 OS 스케줄링 및 `futex` 대기 비용 정량 평가 (`-L 6`) | `./krayctl verify 89 --live` | `./krayctl trace -L 6 -c 2 -d 2` |
-| **`90`** | **Domain 9: Security, FinOps & Guard** | `PreFlight` | 장애 투입 전 타겟 VM 커널 BTF(`/sys/kernel/btf/vmlinux`)·Clang·bpftool 상태 점검 | `./krayctl verify 90 --live` | `./krayctl status` |
-| **`91`** | **Domain 10: CI/CD, Chaos & Proofs** | `Chaos Drop` | 카오스 엔지니어링: 커널 `kfree_skb` 패킷 드롭 주입 시뮬레이션 및 AI 자동 진단 | `./krayctl verify 91 --live` | `python3 tracer_agent.py --mode simulate --simulate-drops 5 --ui none --fast-mode` |
-| **`92`** | **Domain 10: CI/CD, Chaos & Proofs** | `AIOps Diff` | `sysctl` 커널 튜닝 전 vs 패치 후 정량 비교 (`--compare`) | `./krayctl verify 92 --live` | `python3 tracer_agent.py --compare ai_diagnosis.json ai_diagnosis_patched.json --fast-mode` |
-| **`93`** | **Domain 10: CI/CD, Chaos & Proofs** | `Port Scan` | eBPF 부착 전 커널 내 활성 TCP 리스닝 소켓 포트 자동 탐색 (`--discover-ports`) | `./krayctl verify 93 --live` | `python3 tracer_agent.py --discover-ports` |
-| **`94`** | **Domain 10: CI/CD, Chaos & Proofs** | `L4 Scope` | 에이전트 L4 TCP 전송 계층 한정 정밀 분석 (`--net-layer l4 --proto tcp`) | `./krayctl verify 94 --live` | `python3 tracer_agent.py --mode simulate --net-layer l4 --proto tcp --ui none --fast-mode` |
-| **`95`** | **Domain 10: CI/CD, Chaos & Proofs** | `L7 Scope` | 에이전트 L7 유저 연산 및 Off-CPU 선점 한정 정밀 분석 (`--net-layer l7`) | `./krayctl verify 95 --live` | `python3 tracer_agent.py --mode simulate --net-layer l7 --ui none --fast-mode` |
-| **`96`** | **Domain 10: CI/CD, Chaos & Proofs** | `ARM64 Proof` | 타겟 VM ARM64 메모리 배리어(`dmb ishld`), BTF 방어 맵, TLPI 규격 5대 실증 검증 | `./krayctl verify 96 --live` | `./krayctl claims` |
-| **`97`** | **Domain 10: CI/CD, Chaos & Proofs** | `ELF Proof` | 타겟 VM ELF `.symtab` & `.dynsym` 자동 해석 및 미존재 심볼 `EX_DATAERR(65)` 실증 | `./krayctl verify 97 --live` | `ssh ebpf-vm 'python3 ~/ebpf-wire-to-code-tracer/kray/remote_target.py test-symbol-resolve'` |
-| **`98`** | **Domain 10: CI/CD, Chaos & Proofs** | `Hook Proof` | 타겟 VM 선택적 계층 격리(`-L 4`) 시 48개 실부착 커널 훅 중 고빈도 L6 훅 6개 우회 실증 | `./krayctl verify 98 --live` | `ssh ebpf-vm 'python3 ~/ebpf-wire-to-code-tracer/kray/remote_target.py test-selective-layer'` |
-| **`99`** | **Domain 10: CI/CD, Chaos & Proofs** | `Cap Proof` | 타겟 VM 이벤트 캡(`-c 3` 정확히 3줄 출력) 및 종료 시 `[VERDICT]` 출력 실증 | `./krayctl verify 99 --live` | `ssh ebpf-vm 'python3 ~/ebpf-wire-to-code-tracer/kray/remote_target.py test-verdict-and-max-events'` |
-| **`100`** | **Domain 10: CI/CD, Chaos & Proofs** | `Master 100` | **마스터 100번 종합 인증 — L2~L7 48개 실부착 커널 훅(+ 동적 XDP/Uprobe, 총 54 BPF 프로그램) 전 계층 추적 + `[VERDICT]` 최종 판정** | `./krayctl verify 100 --live` | `./krayctl trace -b ./mock_server -s execute_storage_query -c 18 -d 3` |
-
-#### C. 20인 제로-컨텍스트 서브에이전트 감사(Zero-Context Audit) 및 Non-Vacuous 실증 검증 요약
-
-독립된 <strong>20대의 서브에이전트(`Auditor #01` ~ `Auditor #20`)</strong>를 투입해 100대 시나리오(`5개 × 20팀`)의 커널 eBPF 코드·유저 공간 데몬·워크로드 서버·검증 하네스를 전수 감사하여, 단순 종료 코드(`rc == 0`)만 확인하던 해피패스(Happy-Path) 통과를 전면 차단하고 실제 커널 현상과 1:1 일치하도록 보강했습니다:
-
-* **커널/유저 공간 핵심 보강 사항**:
-  1. **워크로드 경로 분리 ([mock_server.cpp](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp), [libcrypto_mock.cpp](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/libcrypto_mock.cpp))**:
-     * Acceptor(`CPU 0`) ↔ Worker(`CPU 1`) `pthread_setaffinity_np` 코어 분리로 진정한 `cpu:0->1 MIGRATED` 유도 (`#24` `inc13`).
-     * `poll(POLLIN)` 수신 대기 지연(`gc_pause` / `rcvbuf_stall`)으로 `sk_rcvbuf` 체류 시간 유도 (`#1`, `#17` `inc6`).
-     * 미접근 익명 `mmap()` 버퍼를 `::read(cli_fd, ...)`에 직접 전달하여 커널 `skb_copy_datagram_iter -> raw_copy_to_user` 내부에서 실제 페이지 폴트(`handle_mm_fault`, `pf >= 1`) 발생 (`#4`, `#19` `inc8`, `#42`).
-     * `g_handoff_futex_mtx` 락 경합으로 워커 스레드의 `sys_enter_futex(FUTEX_WAIT)` 진입 및 `L6:PRE_COMPUTE [futex:...]` 기록 (`#2`, `#22` `inc11`).
-     * `O_DIRECT | O_SYNC` + `pwrite` + `fsync`로 커널 블록 계층(`block_rq_issue` → `block_rq_complete`) 실제 호출 (`#4`, `#20` `inc9`, `#49`).
-     * `TCP_CORK` 12ms 홀드(`#14` `inc3`), 32KB 대용량 MTU 페이로드(`#15` `inc4`, `#21` `inc10`), 순수 ALU 루프(`#3`, `#27` `inc16`), 실행 중 Off-CPU 선점(`#26` `inc15`), 그리고 `verify_request_token` 8192 라운드 HMAC 연산(`>400µs`, `#58`) 구현.
-  2. **커널 BPF 및 포매터 정합성 ([progs/tracer_l3_ip.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l3_ip.bpf.c), [progs/tracer_l4_tcp.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l4_tcp.bpf.c), [progs/tracer_l5_syscall.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c), [progs/tracer_l6_sched.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c), [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h), [test_progs.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/test_progs.c))**:
-     * `kprobe__ip_rcv` 및 `kprobe__tcp_v4_rcv`에서 연결 종료 시점의 빈 `FIN/ACK` 세그먼트가 `58ms` 전의 `xdp_ts`를 빼서 가짜 L3/L4 병목으로 오판정하지 않도록 `state->ip_rcv_ts != 0` / `tcp_payload_len == 0` 가드 추가(`#7`, `#31`).
-     * `tracepoint:sched:sched_waking`에서 SoftIRQ가 `kworker`/`curl`을 깨울 때 `pending_handoff_map` 슬롯이 탈취되지 않도록 동일 프로세스(`existing_tctx->pid == wctx->pid`) 워커 스레드에만 `req_id`를 승계하도록 수정(`#3`, `#8`).
-     * `kprobe__tcp_recvmsg`에서 `copy_enter_ts`를 기록하여 `kretprobe__skb_copy_datagram_iter`가 복사 바이트 및 페이지 폴트(`L5:SYSCALL_MEM [copied:..B pf:..]`)를 누락 없이 방출하도록 수정.
-     * JSON 모드(`-j`)에서 `"osi"` 필드가 내부 서브스테이지 열거값(`ev->call_depth`)이 아닌 정규 OSI 계층(`2..7`, `osi = event_osi_layer(...)`)으로 정확히 출력되도록 수정(`#46`, `#56`, `#57`).
-     * ARM64 커널(`sys_enter_epoll_wait` 미존재, `sys_enter_epoll_pwait` 사용)에서 7개 커널 셀프테스트(`l2`~`l7`, `all`)가 프로그램별 유효 훅을 전수 부착·검증하도록 `attach_and_verify_obj()` 구현(`#32`, `#34`, `#36`, `#41`, `#51`, `#52`, `#53`).
-     * `-v` 상세 모드 시 48개 실부착 커널 훅(총 54 BPF 프로그램)별 부착 로그(`[verbose] Attached BPF program...`) 출력(`#40`) 및 `clock_gettime(CLOCK_MONOTONIC)` 밀리초 단위 `-d` 타임아웃 적용(`#84`).
-  3. **22종 프로토콜/IEEE 802 와이어 파서 및 엄격한 하네스 어설션 ([kray_proto_dissector.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray_proto_dissector.py), [kray/remote_target.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/remote_target.py), [kray/catalog_100.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/catalog_100.py))**:
-     * `grpc`, `tls` 1.3, `arp`, `memcached`, `802.3`, `802.1q`, `802.1ad` QinQ, `802.11` Wi-Fi, `stack`, `ipv4`, `ipv6`, `tcp`, `udp` 전용 비트 해부기 구현.
-     * `remote_verify_batch()`가 `events == 0`을 즉시 `FAIL` 처리하고, 모든 100개 시나리오마다 `expect_stdout`, `expect_stderr`, `expect_json`, `expect_json_osi`, `expect_min_events`를 전수 검증.
-
-#### D. 단일 VM 커널 재현 메커니즘 및 고동시성 멀티플렉서(`Context Bleed`) 아키텍처 한계 명세
-1. **Slow Consumer(`sk_sndbuf`) 백프레셔의 실제 커널 `sk_stream_wait_memory()` 측정 ([progs/tracer_l5_syscall.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l5_syscall.bpf.c#L331-L377), [mock_server.cpp](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp#L204-L214))**:
-   * 인위적인 `write(-1)`/`usleep` 트리거를 배제하고, 서버 소켓에 `SO_SNDBUF = 4096`(`SOCK_MIN_SNDBUF`)을 설정한 뒤 `512KB` 응답을 블로킹 `send()`로 밀어 넣고, 클라이언트 소켓(`SO_RCVBUF = 4096`)이 수신을 지연시켜 리눅스 커널 `tcp_sendmsg_locked` 내부의 `sk_stream_wait_memory()` 대기를 실제로 유발합니다.
-   * 커널 BPF에서는 `kprobe__tcp_sendmsg` 진입 시각과 `kretprobe__tcp_sendmsg` 복귀 시각의 차(`send_wait_ns`)를 계산하여, 송신 버퍼 역압으로 인해 `tcp_sendmsg`가 커널 내부에서 블로킹된 실제 시간을 방출합니다.
-2. **Dry-Run 카탈로그 출력과 `--live` 실제 커널 실행의 엄격한 분리 ([kray/verify_scenarios.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/kray/verify_scenarios.py#L80-L92))**:
-   * `--live` 플래그 없이 `krayctl verify`를 호출할 경우 절대 `PASSED`를 출력하지 않으며, `[*] CATALOG SPECIFICATION ONLY (NOT EXECUTED)`로 명시합니다. 오직 타겟 VM(`ebpf-vm`) 커널에서 `verify-batch`가 통과했을 때만 `PASSED`가 출력됩니다.
-3. **단일 `epoll` 멀티플렉서 배치 읽기 시의 `Context Bleed` 방어(64-Slot FIFO Ring, `HANDOFF_RING_SIZE=64`)와 구조적 한계 ([progs/tracer_l6_sched.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/progs/tracer_l6_sched.bpf.c#L168-L210))**:
-   * **문제 정의**: Netty, Nginx, Go 등 단일 `epoll` 이벤트 루프 스레드(`waker_tid`)가 한 번의 `epoll_wait` 깨움에서 여러 소켓(`fd_1`, `fd_2`, `fd_3`)을 연속으로 `read()`한 뒤 워커 스레드들을 깨우면, 스레드 ID(`tid`)만을 키로 삼는 단일 `active_ctx_map[waker_tid]`는 마지막에 읽은 `fd_3`의 `req_id`로 덮어써지는 <strong>컨텍스트 오염(`Context Bleed`)</strong>이 발생할 수 있습니다.
-   * **본 프로젝트의 커널 방어 구현 (`64-Slot Lock-Free FIFO Handoff Ring`, `HANDOFF_RING_SIZE = 64`)**: `kprobe__tcp_recvmsg`가 호출될 때마다 `publish_handoff_slot()`이 프로세스(`tgid`)별 64-슬롯 링버퍼(`pending_handoff_map`)에 `req_id_1`, `req_id_2`, `req_id_3`을 순서대로 적재하고, `tracepoint:sched:sched_waking` 및 `trace_uprobe_entry`에서 덮어써진 `wctx->req_id` 대신 <strong>`claim_handoff_slot()`이 `ring->slots[cur & HANDOFF_RING_MASK]`에서 미할당(`claimed == 0`) 슬롯을 FIFO 순서로 디큐(Dequeue)</strong>하여 워커 스레드에 매핑합니다.
-   * **남아있는 구조적 한계 (Architectural Boundary)**:
-     * **① 8개 초과 배치 또는 비-FIFO 스케줄링**: 한 번의 `epoll` 루프에서 워커를 깨우지 않고 8개를 초과하는 소켓을 연속 `read()`하거나, 유저 공간 우선순위 큐(Priority Queue)에서 읽기 순서와 다른 순서로 작업을 꺼낼 경우 커널의 FIFO 링만으로는 인과관계가 어긋납니다.
-     * **② 단일 스레드 비동기 서버 (Nginx / Node.js) 및 유저 공간 M:N 코루틴 (Go `goroutine` / Java 21 `VirtualThread`)**: OS 커널 스레드(`tid`) 전환이나 `futex` 시스콜 없이 단일 `tid` 내부에서 유저 공간 스택/상태 머신만 교체하며 수천 개의 소켓을 인터리빙 처리하는 환경에서는, 커널 `tid` 기반 맵(`active_ctx_map[tid]`)만으로는 현재 어느 소켓의 코루틴이 실행 중인지 식별할 수 없습니다. 이 경우 `(tgid, fd)` 또는 `sock_ptr` 기반 컨텍스트 맵과 언어 런타임 스케줄러 함수(예: Go `runtime.execute`, JVM Continuation) Uprobe 결합이 필수적입니다.
-
----
-
-### 6) 애플리케이션 레벨(Java Spring vs Python FastAPI)에서의 eBPF L2~L7 계층별 1:1 해석 가이드
-
-<strong>Spring (`Filter` / `HandlerInterceptor`)</strong>이나 <strong>FastAPI (`@app.middleware("http")`)</strong>가 기록하는 응답 시간 로그는 패킷이 서버에 도착한 시점이 아니라, **커널 소켓 수신 버퍼(`sk_rcvbuf`)에서 애플리케이션 스레드가 `read()` 시스콜로 바이트를 꺼내간 직후**에야 측정이 시작됩니다. 따라서 `kray`의 L2~L7 텔레메트리는 각 언어/프레임워크에서 다음과 같이 1:1로 번역됩니다.
-
-| eBPF 관측 계층 (`kray` 이벤트) | 커널 내부의 물리적 사건 | ☕ **Java Spring (Tomcat / WebFlux Netty)** 레벨의 해석 | 🐍 **Python FastAPI (Uvicorn / asyncio)** 레벨의 해석 |
+| `kray` 관측 계층 | 커널 물리 사건 | Java Spring (`Tomcat` / `WebFlux Netty`) 해석 | Python FastAPI (`Uvicorn` / `asyncio`) 해석 |
 | :--- | :--- | :--- | :--- |
-| **`L2 ~ L4`** (`PACKET_RX` → `TCP_RCV` / `KFREE_SKB`) | NIC 수신 ~ TCP 상태 머신·드롭·재전송 | JVM 도달 이전 인프라 병목: Tomcat `accept-count` 백로그 포화, K8s `iptables` 규칙 과다, MTU 단편화 | Python 도달 이전 병목: Uvicorn `--backlog` 큐 포화, 패킷 유실 및 TCP 재전송(`TCP_RETRANS`) |
-| **`L4.5 소켓 큐`** (`L5:SOCKET_RECV` — `sk_rcvbuf` Dwell) | 패킷이 `tcp_v4_rcv`에 도착한 후 앱이 `read()`를 호출할 때까지 **커널 버퍼에 방치된 시간** | **1순위: JVM Stop-the-World GC Pause**로 모든 스레드가 멈춰 소켓을 못 읽음<br>**2순위: Tomcat 워커 스레드 풀(`max-threads`) 고갈** | **1순위: `async def` 안에서 동기 블로킹 함수(`time.sleep`, 동기 `requests`, 무거운 루프)를 호출해 Uvicorn 단일 이벤트 루프가 멈춤**<br>**2순위: Python 2세대 GC 멈춤** |
-| **`L5 시스콜·메모리·블록`** (`SYSCALL_MEM` / `PAGE_FAULT` / `BLOCK_IO`) | 커널↔유저 복사(`skb_copy`), 페이지 폴트(`handle_mm_fault`), 디스크 I/O | Jackson 대용량 JSON 역직렬화 시 Heap/Direct ByteBuffer 페이지 폴트, 또는 Logback 동기 파일 로깅(`fsync`) 스톨 | Pydantic 대용량 모델 검증 / `orjson` 버퍼 할당 폴트, 또는 일반 `def` 엔드포인트 내 동기 파일/디스크 I/O 블로킹 |
-| **`L6 스케줄러·락 Gate`** (`L6:PRE_COMPUTE` — `futex` & `runqlat` & 코어 이주) | `epoll`이 워커를 깨운 뒤(`sched_wakeup`) CPU를 얻을 때까지의 **락 대기(`futex`) + 런큐 대기(`runqlat`)** | **1순위: HikariCP DB 커넥션 풀 대기 및 `synchronized`/`ReentrantLock` 경합** (커널 `futex`로 직결)<br>**2순위: Netty EventLoop → `boundedElastic`/`@Async` 스레드 풀 핸드오프 지연**<br>**3순위: K8s `limits.cpu` CFS 스로틀링** | **1순위: Python GIL (Global Interpreter Lock) 경합!** (GIL 대기는 커널 `sys_enter_futex`로 포착됨 → 멀티스레드 대신 `gunicorn -w N` 멀티프로세스로 전환 필요)<br>**2순위: 일반 `def` 실행용 `anyio` 워커 스레드 풀 핸드오프 지연** |
-| **`L7 유저 함수`** (`USER_ENTRY`~`EXIT` & `On-CPU` vs `Off-CPU`) | 네이티브 함수 내부의 **순수 CPU 연산(`On-CPU ALU`)** vs **스케줄러 선점(`Off-CPU`)** | JNI / 네이티브 호출(`libssl.so`, `libz.so`, Netty `tcnative`, RocksDB JNI)의 순수 연산 병목 규명 | Python이 C-API/CFFI로 호출하는 네이티브 `.so` 확장(`pydantic-core`, `orjson`, `cryptography`, `numpy`, `PyTorch`/`ONNX` C++ 엔진)의 순수 연산 시간 분리 |
+| **`L2 ~ L4`** | `NIC` 수신 ~ `TCP` 드롭·재전송 | JVM 도달 이전 병목: `accept-count` 백로그 포화, `iptables` 비용, `MTU` 단편화 | Python 도달 이전 병목: Uvicorn `--backlog` 포화, 패킷 유실 및 `TCP` 재전송 |
+| **`L4.5 소켓 큐`** | `sk_rcvbuf` 체류 (`dwell_ns`) | **1순위**: JVM Stop-the-World `GC` 멈춤 / **2순위**: Tomcat 워커 풀 고갈 | **1순위**: `async def` 내부 동기 블로킹 호출로 이벤트 루프 정지 / **2순위**: Python `GC` |
+| **`L5 시스콜·메모리·디스크`** | 메모리 복사 · 페이지 폴트 · 블록 I/O | Jackson 대용량 직렬화 페이지 폴트, Logback 동기 `fsync` 파일 로깅 스톨 | Pydantic/`orjson` 대용량 버퍼 폴트, 일반 `def` 내 동기 디스크 I/O |
+| **`L6 스케줄러·락`** | `futex` 대기 · `runqlat` · 코어 이주 | HikariCP 풀 대기 · `synchronized`/`ReentrantLock` 경합 · `K8s cpu.max` 스로틀링 | **Python `GIL` 경합(`futex` 직결 ➔ 멀티프로세스 전환 신호)** · `anyio` 워커 풀 핸드오프 |
+| **`L7 유저 함수`** | `On-CPU` vs `Off-CPU` 분리 | JNI/네이티브(`.so`: `libssl`, `tcnative`, `RocksDB`) 순수 연산 병목 규명 | C 확장(`.so`: `pydantic-core`, `orjson`, `numpy`, `PyTorch`/`ONNX`) 순수 연산 분리 |
+
+<details>
+<summary><strong>리눅스 네이티브 <code>bpftool</code> 직접 점검 치트시트 & 100대 핸즈온 실습 카탈로그 안내 (클릭해 펼치기)</strong></summary>
+
+```bash
+# 커널에 로드된 BPF 프로그램 · JIT 크기 · 맵 직접 관찰 (eBPF 학습 시 추천)
+sudo bpftool prog show
+sudo bpftool prog dump jited name xdp_ingress_filter
+sudo bpftool map show
+sudo bpftool map dump name ingress_flow_map
+sudo bpftool map dump name active_ctx_map
+sudo bpftool net show
+ss -tulpn | grep 8080
+
+# 100대 실무 핸즈온 랩 (11대 핵심 활용 + 실무 장애 20선 inc1..inc20 + 심화 69선)
+./krayctl verify list
+./krayctl verify incidents
+./krayctl verify <1..100>            # 시나리오 브리핑(카탈로그 조회)
+./krayctl verify <1..100> --live     # 타겟 VM 실커널 라이브 검증 실행
+./krayctl selftest all               # 7개 계층 BPF 스켈레톤 C 네이티브 셀프테스트
+./krayctl dashboard                  # trace_dashboard.html 시각화 생성
+```
+
+100대 실습 카탈로그 전체 구현은 [kray/catalog_100.py](kray/catalog_100.py)와 [kray/verify_scenarios.py](kray/verify_scenarios.py)에, 원격 실행 엔진은 [kray/cli/remote_verify_ops.py](kray/cli/remote_verify_ops.py)에 정의되어 있습니다.
+
+</details>
 
 ---
 
-## 8. 라이선스
+## 6. 모듈형 디렉터리 구조 · 10권 아카이브 목차 · 라이선스
 
-이 프로젝트의 eBPF 커널 프로그램 및 호환 레이어는 GNU General Public License v2.0 (GPL-2.0)에 따라 라이선스가 부여됩니다. 사용자 공간 에이전트 및 CLI 도구는 MIT 라이선스를 따릅니다. 자세한 내용은 [LICENSING.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)를 참조하십시오.
+```text
+ebpf-wire-to-code-tracer/
+├── progs/                      # 6개 계층별 커널 eBPF 모듈 (54 BPF 프로그램 · 24 BPF 맵) + kray_common.h
+├── daemon/                     # C 사용자 공간 데몬 모듈 (사전점검 · ELF 심볼 · 스위퍼 · 히스토그램 · 포매터)
+├── tracer_daemon.c             # 경량 C 데몬 진입점 (musl 완전 정적 바이너리 kray-daemon 빌드 대상)
+├── tracer_kernel.c             # 6개 progs/*.bpf.c 통합 스켈레톤 래퍼
+├── bin/kray · krayctl          # 독립 설치형 CLI 진입점 (sys.dont_write_bytecode=True · 100% 하위 호환)
+├── kray/                       # 무의존성 Python 3.9+ 제어 평면 (cli · abi · runtime · proto · sla · transport · gateway)
+├── scripts/                    # 릴리스 패키징(package_release.py) · B안 배포 전 검증 게이트(verify_release_gate.py)
+├── .github/workflows/          # 멀티 아키텍처 musl 정적 빌드 · 실커널/3종 배포판/macOS 게이트 · SLSA 릴리스(release.yml)
+├── install.sh · Makefile       # 원격/로컬 설치 부트스트랩 및 빌드·패키징 규칙
+└── test_*.py · test_progs.c    # Python 단위·품질·CLI 회귀 스위트 및 업스트림 스타일 C 커널 셀프테스트
+```
+
+<details>
+<summary><strong>통합 마스터 문서 10권 목차 ([Book I] ~ [Book X] — 클릭해 펼치기)</strong></summary>
+
+| 권(Book) | 수록 범위 | 핵심 내용 |
+| :--- | :--- | :--- |
+| **Book I** | 상단 대문 및 본 절 | 지원 환경·배포 검증 매트릭스, eBPF 입문 7선, L2~L7 계층별 구현·설계 이유·실습 카드, 운영 퀵스타트 |
+| **Book II** | `UTM` · Rocky Linux 9.8 환경 명세 | `Apple Virtualization.framework` VM 구성, `Rocky-9.8-aarch64-minimal.iso` 설치 및 커널 소스(`kernel-5.14.0-687.10.1.el9_8.0.1.src.rpm`) 가이드 |
+| **Book III** | 상세 아키텍처 명세 | 7계층 세부 훅 명세, Verifier 512B 스택 가드, 모듈화 설계 |
+| **Book IV** | 듀얼 라이선스 명세 | 커널 BPF(`GPL-2.0`) · 사용자 공간 도구(`AGPL-3.0-only`) 라이선스 경계 |
+| **Book V** | 통합 마스터 기술 명세서 | 22종 프로토콜 명세, 6대 하드웨어/커널 실증, 59개 unittest / 111개 CLI 시나리오 카탈로그 |
+| **Book VI** | CLI 규격 표준 | POSIX IEEE 1003.1 · Michael Kerrisk *TLPI* · BSD `<sysexits.h>` 종료 코드 표준 |
+| **Book VII** | 프로덕션 eBPF 장애 부검 | 산업계 포스트모템, ARM64 약한 메모리 순서(`dmb ishld`), 커널 CVE, Cgroups v2 OOM 가드 |
+| **Book VIII** | 실패 조건 및 하드닝 보고서 | 8대 실패 모드(`FAIL-01..08`), 20회 연속 무결성 벤치마크 |
+| **Book IX** | 원천 설계 블루프린트 | 초기 시스템 아키텍처 및 상세 구현 요구사항 원문 |
+| **Book X** | 감사·검증 보고서 아카이브 | 사전 설계 감사, 10인·20인 서브에이전트 검증 보고서 전문 |
+
+</details>
+
+### 라이선스
+- **커널 `eBPF` 프로그램 및 호환 헤더** ([progs/](progs/), [kray_bpf_core_compat.h](kray_bpf_core_compat.h), [tracer_kernel.c](tracer_kernel.c), [tracer_daemon.c](tracer_daemon.c), [daemon/](daemon/)): `GNU General Public License v2.0 (GPL-2.0)`
+- **사용자 공간 제어 평면 및 CLI** ([kray/](kray/), [bin/kray](bin/kray), [krayctl](krayctl), [pyproject.toml](pyproject.toml)): `GNU Affero General Public License v3.0 (AGPL-3.0-only)` (자세한 경계는 하단 `[Book IV]` 참조)
 
 ---
 

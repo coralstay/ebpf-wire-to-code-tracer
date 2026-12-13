@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="22" role="img" aria-label="실행 환경: Linux 5.14~7.0 (amd64·arm64) · macOS">
+  <title>실행 환경: Linux 5.14~7.0 (amd64·arm64) · macOS</title>
+  <clipPath id="r">
+    <rect width="320" height="22" rx="4" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="74" height="22" fill="#24292f"/>
+    <rect x="74" width="246" height="22" fill="#334155"/>
+  </g>
+  <g fill="#ffffff" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Apple SD Gothic Neo','Noto Sans KR',sans-serif" font-size="11" font-weight="600">
+    <text x="37.0" y="15">실행 환경</text>
+    <text x="197.0" y="15">Linux 5.14~7.0 (amd64·arm64) · macOS</text>
+  </g>
+</svg>

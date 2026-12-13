@@ -25,7 +25,7 @@ from __future__ import annotations
 from enum import IntFlag
 from pathlib import Path
 
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 TARGET_KERNEL_RELEASE = "5.14.0-687.10.1.el9_8.0.1.aarch64 (Rocky Linux 9.8 Blue Onyx)"
 PINNED_RUNTIME_CONFIG_MAP = "/sys/fs/bpf/kray_runtime_config_map"

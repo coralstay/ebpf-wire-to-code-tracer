@@ -45,7 +45,7 @@ Options:
   --system                Install under /usr/local (default for root)
   --prefix <DIR>          Install under custom prefix (<DIR>/bin, <DIR>/lib/kray)
   --source <MODE>         Install source: auto (default), release, or local
-  --version <TAG>         Release tag for remote install (default: latest, e.g. v2.0.2)
+  --version <TAG>         Release tag for remote install (default: latest, e.g. v2.0.3)
   --repo <OWNER/REPO>     GitHub repository (default: coralstay/ebpf-wire-to-code-tracer)
   --method <MODE>         Local install mode: auto (default), prefix, or pip
   --no-daemon             Skip installing Linux C binary kray-daemon
@@ -54,8 +54,8 @@ Options:
   -h, --help              Show this help message and exit
 
 Examples:
-  curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.2/install.sh | sh -s -- --version v2.0.2
-  curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.2/install.sh | sudo sh -s -- --version v2.0.2 --system
+  curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sh -s -- --version v2.0.3
+  curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sudo sh -s -- --version v2.0.3 --system
   curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/release/v2.0/install.sh | sh
   ./install.sh --user
   ./install.sh --uninstall --user
@@ -98,7 +98,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         --version)
             if [ "$#" -lt 2 ]; then
-                echo "Error: --version requires a release tag (e.g. v2.0.2 or latest)" >&2
+                echo "Error: --version requires a release tag (e.g. v2.0.3 or latest)" >&2
                 exit 2
             fi
             VERSION="$2"
