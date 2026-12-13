@@ -154,7 +154,7 @@ jobs:
           retention-days: 7
 
   verify-linux-kernel:
-    name: Gate — Live Linux 6.x Kernel eBPF & Uprobe (${{ matrix.arch }})
+    name: Gate — Live Linux Kernel eBPF & Uprobe (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     needs: [build-linux]
     strategy:
@@ -394,7 +394,7 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh -s -- --uninstall --user
           \`\`\`
 
-          Linux \`kray-daemon\` binaries (\`amd64\` / \`arm64\`) are built on Alpine Linux 3.21 with \`musl -static -Wl,-z,noexecstack\` (\`strip --strip-debug\`, 0 shared libraries) and verified pre-publish on real \`amd64\`/\`arm64\` Linux 6.x kernels + Alpine/Debian/Rocky Linux containers + macOS.
+          Linux \`kray-daemon\` binaries (\`amd64\` / \`arm64\`) are built on Alpine Linux 3.21 with \`musl -static -Wl,-z,noexecstack\` (\`strip --strip-debug\`, 0 shared libraries) and verified pre-publish on real \`amd64\`/\`arm64\` Linux kernels + Alpine/Debian/Rocky Linux containers + macOS.
 
           Verify build provenance with GitHub CLI:
           \`\`\`bash

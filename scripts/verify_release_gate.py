@@ -604,10 +604,24 @@ def _test_live_uprobe_l7(cli_path: Path, uprobe_port: int, minimal_env: dict[str
         if trace_proc.returncode != 0:
             raise RuntimeError(f"L7 Uprobe trace failed (rc={trace_proc.returncode}):\n{stderr}")
         events = _parse_json_lines(stdout)
-        l7_events = [ev for ev in events if str(ev.get("layer", "")).startswith("L7:")]
-        if not l7_events:
-            raise RuntimeError(f"No L7 Uprobe events captured:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}")
-        print(f"[PASS] 4/5 Real Wire-to-Code L7 Uprobe capture (attach={attach_sec:.2f}s, l7_events={len(l7_events)})")
+        l7_entries = [
+            ev for ev in events
+            if ev.get("osi") == 7 and ev.get("is_ret") == 0 and ev.get("req_id") not in (None, "", "0x0")
+        ]
+        l7_exits = [
+            ev for ev in events
+            if ev.get("osi") == 7 and ev.get("is_ret") == 1 and int(ev.get("duration_ns", 0)) >= 1_000_000
+        ]
+        matched_req_ids = {str(ev["req_id"]) for ev in l7_entries} & {str(ev["req_id"]) for ev in l7_exits}
+        if not matched_req_ids:
+            raise RuntimeError(
+                f"Expected correlated L7 Uprobe entry+exit (osi=7, duration>=1ms), "
+                f"got entries={len(l7_entries)} exits={len(l7_exits)}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+            )
+        print(
+            f"[PASS] 4/5 Real Wire-to-Code L7 Uprobe capture "
+            f"(attach={attach_sec:.2f}s, entries={len(l7_entries)}, exits={len(l7_exits)}, correlated_reqs={len(matched_req_ids)})"
+        )
 
 
 def _test_sigint_clean_shutdown(cli_path: Path, port: int, minimal_env: dict[str, str]) -> None:
