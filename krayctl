@@ -6,7 +6,7 @@
 # license: AGPL-3.0-only
 # status: draft
 # created_date: '2026-11-04'
-# updated_date: '2026-12-12'
+# updated_date: '2026-12-13'
 # ---
 # [왜] krayctl 최상위 진입점에 횡단 CLI 계약(SIGPIPE 무출력 종료 EC-04, stderr 독립 ANSI
 #   NO_COLOR/TERM=dumb EC-12, POSIX '--' 옵션 종료 구분자 EC-15)을 적용하면서, 실제 디스패치
@@ -24,6 +24,9 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+# Prevent `sudo <PREFIX>/bin/krayctl` from creating root-owned __pycache__ in user prefixes.
+sys.dont_write_bytecode = True
 
 # Resolve symlink so krayctl works from PREFIX/bin, ~/githubs/bin, ~/.local/bin, or /usr/local/bin
 REAL_ROOT = Path(__file__).resolve().parent

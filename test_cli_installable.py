@@ -300,6 +300,8 @@ class TestInstallableKrayPackaging(unittest.TestCase):
             )
             self.assertEqual(ver.returncode, EX_OK, ver.stderr)
             self.assertIn(f"kray {VERSION}", ver.stdout)
+            # Installed shims set sys.dont_write_bytecode=True so `sudo kray` never leaves root-owned .pyc files
+            self.assertEqual(list((prefix / "lib" / "kray").rglob("__pycache__")), [])
 
             proto = subprocess.run(
                 [str(kray_exe), "proto", "test"],

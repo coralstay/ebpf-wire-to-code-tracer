@@ -6,7 +6,7 @@
 # license: AGPL-3.0-only
 # status: draft
 # created_date: '2026-12-12'
-# updated_date: '2026-12-12'
+# updated_date: '2026-12-13'
 # ---
 # [왜] 저장소 루트 디렉터리 `kray/`와 이름 충돌을 피하면서도 체크아웃(`./bin/kray`) 및
 #   심볼릭 링크(`~/.local/bin/kray`, `/usr/local/bin/kray`, `~/githubs/bin/kray`)에서
@@ -22,6 +22,9 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+# Prevent `sudo <PREFIX>/bin/kray` from creating root-owned __pycache__ in user prefixes.
+sys.dont_write_bytecode = True
 
 _SCRIPT_PATH = Path(__file__).resolve()
 _REPO_ROOT = _SCRIPT_PATH.parent.parent

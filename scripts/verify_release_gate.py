@@ -48,21 +48,46 @@ EX_NOPERM = 77
 PINNED_CONFIG_MAP = "/sys/fs/bpf/kray_runtime_config_map"
 
 _UPROBE_TARGET_C = r"""
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
-__attribute__((noinline)) int kray_probe_target(int x) {
-    usleep(1000);
-    return x * 2 + 1;
+__attribute__((noinline)) int kray_probe_target(int req_num) {
+    usleep(2000);
+    return req_num * 2 + 1;
 }
 
-int main(void) {
-    int acc = 0;
-    for (int i = 0; i < 80; i++) {
-        acc += kray_probe_target(i);
-        usleep(20000);
+int main(int argc, char **argv) {
+    int port = (argc > 1) ? atoi(argv[1]) : 18096;
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) return 1;
+    int opt = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) return 2;
+    if (listen(srv, 16) != 0) return 3;
+    const char *resp = "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\nkray-release-gate-ok";
+    char buf[1024];
+    for (int i = 0; i < 8; i++) {
+        int cfd = accept(srv, NULL, NULL);
+        if (cfd < 0) break;
+        ssize_t n = recv(cfd, buf, sizeof(buf) - 1, 0);
+        if (n > 0) {
+            volatile int v = kray_probe_target(i + 1);
+            (void)v;
+            (void)send(cfd, resp, strlen(resp), 0);
+        }
+        close(cfd);
     }
-    printf("%d\n", acc);
+    close(srv);
     return 0;
 }
 """
@@ -412,20 +437,23 @@ def _parse_json_lines(stdout: str) -> list[dict[str, Any]]:
     return records
 
 
+def _count_matching_lines(path: str, needle: str) -> int:
+    res = _run(_sudo_cmd("cat", path), check=False)
+    if res.returncode != 0:
+        return 0
+    return sum(1 for line in res.stdout.splitlines() if needle in line)
+
+
 def _assert_zero_kernel_leaks() -> None:
-    procs = _run(["sh", "-c", "pgrep -x 'kray-daemon|tracer_daemon' | wc -l"], check=False).stdout.strip()
-    pinned = _run(_sudo_cmd("sh", "-c", "ls /sys/fs/bpf/kray_* 2>/dev/null | wc -l"), check=False).stdout.strip()
-    kprobes = _run(
-        _sudo_cmd("sh", "-c", "grep -c 'kray' /sys/kernel/tracing/kprobe_events 2>/dev/null || echo 0"),
-        check=False,
-    ).stdout.strip()
-    uprobes = _run(
-        _sudo_cmd("sh", "-c", "grep -c 'kray' /sys/kernel/tracing/uprobe_events 2>/dev/null || echo 0"),
-        check=False,
-    ).stdout.strip()
+    procs_res = _run(["pgrep", "-x", "kray-daemon|tracer_daemon"], check=False)
+    procs = len([ln for ln in procs_res.stdout.splitlines() if ln.strip()])
+    pinned_res = _run(_sudo_cmd("sh", "-c", "ls -1 /sys/fs/bpf/kray_* 2>/dev/null || true"), check=False)
+    pinned = len([ln for ln in pinned_res.stdout.splitlines() if ln.strip()])
+    kprobes = _count_matching_lines("/sys/kernel/tracing/kprobe_events", "kray")
+    uprobes = _count_matching_lines("/sys/kernel/tracing/uprobe_events", "kray")
     bpf_stats = _run(_sudo_cmd("cat", "/proc/sys/kernel/bpf_stats_enabled"), check=False).stdout.strip()
     summary = f"PROCS={procs} PINNED_MAPS={pinned} KPROBES={kprobes} UPROBES={uprobes} BPF_STATS={bpf_stats}"
-    if procs != "0" or pinned != "0" or kprobes != "0" or uprobes != "0" or bpf_stats != "0":
+    if procs != 0 or pinned != 0 or kprobes != 0 or uprobes != 0 or bpf_stats != "0":
         raise RuntimeError(f"Kernel resource leak detected: {summary}")
     print(f"[PASS] Zero kernel leaks verified: {summary}")
 
@@ -517,7 +545,7 @@ def _test_live_standard_ringbuf(cli_path: Path, port: int, minimal_env: dict[str
     print(f"[PASS] 3/5 Standard ringbuf L2-L6 stream (attach={attach_sec:.2f}s, events={len(events)}, layers={len(layers)})")
 
 
-def _test_live_uprobe_l7(cli_path: Path, minimal_env: dict[str, str]) -> None:
+def _test_live_uprobe_l7(cli_path: Path, uprobe_port: int, minimal_env: dict[str, str]) -> None:
     compiler = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
     if not compiler:
         raise RuntimeError("No C compiler (gcc/cc/clang) available to compile L7 Uprobe verification target")
@@ -528,10 +556,22 @@ def _test_live_uprobe_l7(cli_path: Path, minimal_env: dict[str, str]) -> None:
         src_path.write_text(_UPROBE_TARGET_C, encoding="utf-8")
         _run([compiler, "-O0", "-g", str(src_path), "-o", str(bin_path)])
 
+        target_proc = subprocess.Popen(
+            [str(bin_path), str(uprobe_port)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.2)
+        if target_proc.poll() is not None:
+            raise RuntimeError(f"Uprobe C target server exited early (rc={target_proc.returncode})")
+
         trace_proc = subprocess.Popen(
             _sudo_cmd(
                 str(cli_path),
                 "trace",
+                "-p",
+                str(uprobe_port),
                 "-b",
                 str(bin_path),
                 "-s",
@@ -548,16 +588,13 @@ def _test_live_uprobe_l7(cli_path: Path, minimal_env: dict[str, str]) -> None:
             stderr=subprocess.PIPE,
             text=True,
         )
-        target_proc: subprocess.Popen[str] | None = None
         try:
             attach_sec = _wait_bpf_ready(trace_proc)
             time.sleep(0.3)
-            target_proc = subprocess.Popen(
-                [str(bin_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-            )
+            _send_http_burst(uprobe_port, count=5)
             stdout, stderr = trace_proc.communicate(timeout=25)
         finally:
-            if target_proc is not None and target_proc.poll() is None:
+            if target_proc.poll() is None:
                 target_proc.terminate()
                 target_proc.wait(timeout=5)
             if trace_proc.poll() is None:
@@ -570,7 +607,7 @@ def _test_live_uprobe_l7(cli_path: Path, minimal_env: dict[str, str]) -> None:
         l7_events = [ev for ev in events if str(ev.get("layer", "")).startswith("L7:")]
         if not l7_events:
             raise RuntimeError(f"No L7 Uprobe events captured:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}")
-        print(f"[PASS] 4/5 Real L7 Uprobe capture (attach={attach_sec:.2f}s, l7_events={len(l7_events)})")
+        print(f"[PASS] 4/5 Real Wire-to-Code L7 Uprobe capture (attach={attach_sec:.2f}s, l7_events={len(l7_events)})")
 
 
 def _test_sigint_clean_shutdown(cli_path: Path, port: int, minimal_env: dict[str, str]) -> None:
@@ -617,15 +654,23 @@ def _cmd_kernel_live(args: argparse.Namespace) -> int:
     httpd = _ReusableThreadingHTTPServer(("127.0.0.1", args.port), _OkHTTPHandler)
     srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     srv_thread.start()
+    primary_ok = False
     try:
         _test_live_always_on_sudo(cli_path, args.port, minimal_env)
         _test_live_standard_ringbuf(cli_path, args.port, minimal_env)
-        _test_live_uprobe_l7(cli_path, minimal_env)
+        _test_live_uprobe_l7(cli_path, args.port + 1, minimal_env)
         _test_sigint_clean_shutdown(cli_path, args.port, minimal_env)
+        primary_ok = True
     finally:
         httpd.shutdown()
         httpd.server_close()
-        _assert_zero_kernel_leaks()
+        if primary_ok:
+            _assert_zero_kernel_leaks()
+        else:
+            try:
+                _assert_zero_kernel_leaks()
+            except RuntimeError as leak_exc:
+                sys.stderr.write(f"[WARN] Post-failure leak check: {leak_exc}\n")
     return EX_OK
 
 
