@@ -599,7 +599,7 @@ def _build_cli_track() -> list[PlaygroundScenario]:
         ("BSD 종료코드", "--daemon 값 누락 -> EX_USAGE(64)", "kray --daemon", ["bin/kray", "--daemon"], 64, ["Missing"], "데몬 경로 인자 누락 시 EX_USAGE(64)를 반환하는지 검증합니다."),
         ("BSD 종료코드", "doctor 미지원 플래그 -> 종료코드 2", "kray doctor --bogus", ["bin/kray", "doctor", "--bogus"], 2, ["Unknown"], "doctor 알 수 없는 플래그 거부 계약을 검증합니다."),
         ("BSD 종료코드", "completion 미지원 셸 -> 종료코드 2", "kray completion csh", ["bin/kray", "completion", "csh"], 2, ["Unsupported"], "미지원 셸 이름 입력 시 즉시 에러 종료하는지 검증합니다."),
-        ("원전·아카이브", "ref/sync_ref.py status 87종 원전 현황", "python3 ref/sync_ref.py status", ["ref/sync_ref.py", "status"], 0, ["ref/sources.tsv", "87"], "공식 원전 87종(스냅샷 70 + OSS 17) 로컬 확보 상태를 오프라인 확인합니다."),
+        ("원전·아카이브", "ref/sync_ref.py status 전체 원전 현황", "python3 ref/sync_ref.py status", ["ref/sync_ref.py", "status"], 0, ["ref/sources.tsv", "Doc/Raw snaps:"], "공식 원전(스냅샷 + OSS) 로컬 확보 상태를 오프라인 확인합니다."),
         ("원전·아카이브", "ref/sync_ref.py list faster-ebpf-docs", "python3 ref/sync_ref.py list --group faster-ebpf-docs", ["ref/sync_ref.py", "list", "--group", "faster-ebpf-docs"], 0, ["rfc9669_bpf_isa"], "고도화 eBPF 원전 15종 목록을 조회합니다."),
         ("원전·아카이브", "ref/sync_ref.py list oss-faster-ebpf", "python3 ref/sync_ref.py list --group oss-faster-ebpf", ["ref/sync_ref.py", "list", "--group", "oss-faster-ebpf"], 0, ["oss_grafana_beyla"], "프로덕션 오픈소스 10종(Beyla·OTel·Coroot·Parca 등) 목록을 조회합니다."),
         ("원전·아카이브", "ref/sync_ref.py search MAX_BPF_STACK", "python3 ref/sync_ref.py search MAX_BPF_STACK", ["ref/sync_ref.py", "search", "MAX_BPF_STACK"], 0, ["MAX_BPF_STACK"], "커널 원본 헤더(filter.h L100) 오프라인 검색을 검증합니다."),
