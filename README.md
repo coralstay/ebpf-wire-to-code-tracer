@@ -116,12 +116,13 @@ krayctl verify list
 
 ### 설치 및 제거 (macOS / Linux 공통)
 ```bash
-# 1) 원격 한 줄 즉시 설치 (권장: GitHub Releases musl 완전 정적 Linux 바이너리(공유 라이브러리 0개) + SHA256SUMS 검증)
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sh
-# 시스템 전역(/usr/local/bin) 또는 특정 버전 고정 설치 / 원격 제거:
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sudo sh -s -- --system
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sh -s -- --version v2.0.0 --user
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/main/install.sh | sh -s -- --uninstall --user
+# 1) 원격 한 줄 즉시 설치 (권장: 서명 태그 v2.0.2 고정 — musl 완전 정적 Linux 바이너리 + SHA256SUMS 검증)
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.2/install.sh | sh -s -- --version v2.0.2
+# 시스템 전역(/usr/local/bin) 고정 설치 / 원격 제거:
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.2/install.sh | sudo sh -s -- --version v2.0.2 --system
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.2/install.sh | sh -s -- --uninstall --user
+# (선택) v2.0 계열 최신 릴리스 자동 추적 설치:
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/release/v2.0/install.sh | sh
 
 # 2) 저장소 클론 후 로컬 빌드 설치 (CLI kray/krayctl + 리눅스 kray-daemon + zsh/bash 자동완성)
 ./install.sh --user                     # ~/.local/bin (권한 불필요)
@@ -136,7 +137,7 @@ pip install --no-build-isolation --no-deps .
 
 # 4) Makefile 설치 및 릴리즈 아카이브 빌드
 make install PREFIX=~/.local
-make release-dist                       # dist/kray-v2.0.0-*.tar.gz + SHA256SUMS 생성
+make release-dist                       # dist/kray-v2.0.2-*.tar.gz + SHA256SUMS 생성
 make uninstall PREFIX=~/.local
 
 # 5) 기존 호환 심링크 설치

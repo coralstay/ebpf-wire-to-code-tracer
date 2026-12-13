@@ -204,11 +204,30 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
+          INSTALL_NOTES="$(cat <<EOF
+          ### Install \`kray\` ${TAG} (Version-Pinned, SHA-256 Verified)
+
+          \`\`\`bash
+          # User install (~/.local/bin)
+          curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh -s -- --version ${TAG}
+
+          # System-wide install (/usr/local/bin)
+          curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sudo sh -s -- --version ${TAG} --system
+
+          # Uninstall
+          curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh -s -- --uninstall --user
+          \`\`\`
+
+          Linux \`kray-daemon\` binaries (\`amd64\` / \`arm64\`) are built on Alpine Linux 3.21 with \`musl -static\` (0 shared library dependencies).
+          EOF
+          )"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/kray-*.tar.gz release-assets/SHA256SUMS --clobber
           else
             gh release create "$TAG" release-assets/kray-*.tar.gz release-assets/SHA256SUMS \
               --title "kray $TAG" \
+              --notes "$INSTALL_NOTES" \
               --generate-notes
           fi
