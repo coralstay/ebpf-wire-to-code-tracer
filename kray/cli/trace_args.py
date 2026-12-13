@@ -2,7 +2,7 @@
 # title: kray.cli.trace_args
 # description: krayctl trace 및 remote_target.py 공통 CLI 인자 파서(Value Object·EC-29/30 검증)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

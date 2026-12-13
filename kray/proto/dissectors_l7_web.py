@@ -2,7 +2,7 @@
 # title: kray.proto.dissectors_l7_web
 # description: 웹·보안 L6/L7 프로토콜 디섹터(HTTP/1.1, HTTP/2+gRPC, TLS 1.2/1.3, WebSocket)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

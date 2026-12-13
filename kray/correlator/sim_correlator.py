@@ -2,7 +2,7 @@
 # title: kray.correlator.sim_correlator
 # description: 64B KrayEvent 스트림의 단일 스레드 토폴로지 해석·요청 선택·메타데이터 디코딩 및 L7 심볼 상관기
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

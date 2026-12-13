@@ -2,7 +2,7 @@
 # title: kray.cli.remote_trace_ops
 # description: 원격 Rocky Linux 9.8 게스트 라이브 eBPF 트레이스 실행기(SSOT 위임·FF-03 준수)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -80,7 +80,7 @@ def _ensure_remote_binaries(json_mode: bool) -> None:
     clamp_future_mtimes()
     daemon_bin = Path("./tracer_daemon")
     src_deps = [
-        Path("tracer_daemon.c"),
+        Path("daemon/tracer_daemon.c"),
         Path("progs/kray_common.h"),
         Path("kray_bpf_core_compat.h"),
         *Path("daemon").glob("*.h"),
@@ -100,7 +100,7 @@ def _ensure_remote_binaries(json_mode: bool) -> None:
         subprocess.run(
             [
                 "g++", "-std=c++17", "-O0", "-g", "-fno-inline", "-fno-omit-frame-pointer",
-                "-fPIC", "-shared", "libcrypto_mock.cpp", "-o", "libcrypto_mock.so",
+                "-fPIC", "-shared", "tests/native/libcrypto_mock.cpp", "-o", "libcrypto_mock.so",
             ],
             check=True,
         )
@@ -108,7 +108,7 @@ def _ensure_remote_binaries(json_mode: bool) -> None:
         subprocess.run(
             [
                 "g++", "-std=c++17", "-O0", "-g", "-fno-inline", "-fno-omit-frame-pointer",
-                "-pthread", "mock_server.cpp", "-ldl", "-o", "mock_server",
+                "-pthread", "tests/native/mock_server.cpp", "-ldl", "-o", "mock_server",
             ],
             check=True,
         )
@@ -194,7 +194,7 @@ def _send_remote_http_traffic(
         for line in curl_res.stdout.splitlines():
             print(f"    {line}")
         print()
-        subprocess.run([sys.executable, "kray_proto_dissector.py", "inspect", "http1"], check=False)
+        subprocess.run([sys.executable, "-m", "kray", "proto", "inspect", "http1"], check=False)
         print()
 
 

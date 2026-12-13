@@ -2,7 +2,7 @@
 # title: kray.help_docs
 # description: krayctl 도움말·매뉴얼·치트시트 렌더러(stdout 전용 --help·NO_COLOR 동적 팔레트)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-11-04'
 # updated_date: '2026-12-12'

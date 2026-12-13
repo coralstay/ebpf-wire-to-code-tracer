@@ -2,7 +2,7 @@
 # title: kray.proto.detector
 # description: 위치 결합도 제거·SSOT 포트/강한 매직 우선 프로토콜 감지기 및 정규 ID 마스터 디섹터(EC-02)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

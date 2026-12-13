@@ -2,7 +2,7 @@
 # title: kray.verify_scenarios
 # description: 100개 실전 I/O·커널 장애 검증 랩 카탈로그 조회 및 실행기(EC-31 fail-fast·FF-03)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-11-04'
 # updated_date: '2026-12-12'
@@ -24,7 +24,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from kray import EX_CLI_USAGE_ERROR, EX_OK, LOCAL_DIR, TARGET_HOST
+from kray import EX_CLI_USAGE_ERROR, EX_OK, TARGET_HOST
 from kray.catalog_100 import SCENARIOS_100
 from kray.cli.trace_args import has_help_flag
 from kray.help_docs import help_verify, print_banner
@@ -76,8 +76,8 @@ def _print_scenario_detail(item: dict[str, Any]) -> None:
     print(f"  * Domain       : {item['domain']}")
     print(f"  * Prod Symptom : {item['symptom']}")
     print(f"  * Kernel/Probe : {item['probe']}")
-    print(f"  * Step 1 (Info): ./krayctl verify {scenario_id}")
-    print(f"  * Step 2 (Live): ./krayctl verify {scenario_id} --live")
+    print(f"  * Step 1 (Info): kray verify {scenario_id}")
+    print(f"  * Step 2 (Live): kray verify {scenario_id} --live")
     print(f"  * Step 3 (Raw) : {item['manual_cmd']}")
 
 
@@ -87,7 +87,7 @@ def _execute_agent_scenario(item: dict[str, Any]) -> int:
         mode_flag_index = agent_args.index("--mode")
         if mode_flag_index + 1 < len(agent_args):
             agent_args[mode_flag_index + 1] = "live"
-    return subprocess.run([sys.executable, str(LOCAL_DIR / "tracer_agent.py"), *agent_args], check=False).returncode
+    return subprocess.run([sys.executable, "-m", "kray", "agent", *agent_args], check=False).returncode
 
 
 def _execute_proto_trace_scenario(
@@ -95,7 +95,7 @@ def _execute_proto_trace_scenario(
     trace_callback: Callable[[list[str]], int],
 ) -> int:
     dissect_res = subprocess.run(
-        [sys.executable, str(LOCAL_DIR / "kray_proto_dissector.py"), "inspect", item["proto"]],
+        [sys.executable, "-m", "kray", "proto", "inspect", item["proto"]],
         check=False,
     )
     if dissect_res.returncode != 0:  # ---- 1

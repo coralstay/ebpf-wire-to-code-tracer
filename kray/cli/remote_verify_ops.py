@@ -2,7 +2,7 @@
 # title: kray.cli.remote_verify_ops
 # description: 원격 게스트 5대 실증 클레임 검증 및 100개 시나리오 배치 실행기(FF-03·SSOT)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -265,7 +265,7 @@ def _run_batch_trace_item(item: dict[str, Any]) -> int:
     scenario_id = item["id"]
     if item["kind"] == "proto_trace":
         proto_result = subprocess.run(
-            [sys.executable, "kray_proto_dissector.py", "inspect", item["proto"]],
+            [sys.executable, "-m", "kray", "proto", "inspect", item["proto"]],
             capture_output=True,
             text=True,
             check=False,
@@ -291,7 +291,7 @@ def _run_batch_trace_item(item: dict[str, Any]) -> int:
 
 def _handle_batch_proto(item: dict[str, Any], _srv_holder: _ServerHolder) -> tuple[subprocess.CompletedProcess[str], bool, str]:
     run_result = subprocess.run(
-        [sys.executable, "kray_proto_dissector.py", *item["proto_args"]],
+        [sys.executable, "-m", "kray", "proto", *item["proto_args"]],
         capture_output=True,
         text=True,
         check=False,
@@ -322,7 +322,7 @@ def _handle_batch_agent(item: dict[str, Any], _srv_holder: _ServerHolder) -> tup
         if mode_index + 1 < len(agent_args):
             agent_args[mode_index + 1] = "live"
     run_result = subprocess.run(
-        ["sudo", sys.executable, "tracer_agent.py", *agent_args],
+        ["sudo", sys.executable, "-m", "kray", "agent", *agent_args],
         capture_output=True,
         text=True,
         check=False,

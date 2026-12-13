@@ -2,7 +2,7 @@
 # title: kray.runtime.remote_vm_capture
 # description: macOS 호스트에서 원격 Linux VM으로 라이브 eBPF 트레이스를 위임하는 SSH 브리지 어댑터
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -67,12 +67,12 @@ def _append_remote_uprobe_args(
 
 
 def _resolve_krayctl_trace_prefix() -> list[str]:
-    repo_krayctl = ROOT_DIR / "krayctl"
-    if repo_krayctl.is_file():
-        return [sys.executable, str(repo_krayctl), "trace"]
-    installed_krayctl = shutil.which("krayctl")
-    if installed_krayctl:
-        return [installed_krayctl, "trace"]
+    repo_kray = ROOT_DIR / "bin" / "kray"
+    if repo_kray.is_file():
+        return [sys.executable, str(repo_kray), "trace"]
+    installed_kray = shutil.which("kray")
+    if installed_kray:
+        return [installed_kray, "trace"]
     return [sys.executable, "-m", "kray", "trace", "--demo"]
 
 

@@ -2,7 +2,7 @@
 # title: kray.sla.scorecard_renderer
 # description: SLA 벤치마크 JSON 리포트를 순수 메모리 연산으로 결정론적 Markdown 성적표로 렌더링하는 모듈
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -38,23 +38,23 @@ __all__ = [
 ]
 
 CANONICAL_REPO_ROOT = str(ROOT_DIR)
-DEFAULT_JSON_REL = "references/audit_and_verification/bpf_sla_benchmark_report.json"
+DEFAULT_JSON_REL = "docs/audit_and_verification/bpf_sla_benchmark_report.json"
 DEFAULT_MD_REL = (
-    "references/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md"
+    "docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md"
 )
 _MEMLOCK_TARGET_MIB = 256.0
 
 _DEFAULT_ANCHOR_PATHS: dict[str, str] = {
-    "daemon_rb": "tracer_daemon.c",
-    "daemon_attach": "tracer_daemon.c",
+    "daemon_rb": "daemon/tracer_daemon.c",
+    "daemon_attach": "daemon/tracer_daemon.c",
     "sweeper_kret": "daemon/daemon_sweeper.h",
     "common_rb": "progs/kray_common.h",
     "common_drop": "progs/kray_common.h",
     "bench_p1": "kray/sla/pillars.py",
     "bench_p2": "kray/sla/pillars.py",
     "bench_p3": "kray/sla/pillars.py",
-    "harness": "kray_sla_benchmark.py",
-    "adr": "references/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md",
+    "harness": "kray/sla/runner.py",
+    "adr": "docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md",
     "json": DEFAULT_JSON_REL,
 }
 
@@ -340,7 +340,7 @@ def _render_executive_section(
             f"`{_md_safe(env['clang_version'])}`, `Python {_md_safe(env['python_version'])}`  "
         ),
         (
-            f"> **Reproducible Harness**: [kray_sla_benchmark.py]({anchors['harness']}) | "
+            f"> **Reproducible Harness**: [runner.py]({anchors['harness']}) (`kray bench`) | "
             f"**Raw JSON**: [bpf_sla_benchmark_report.json]({anchors['json']}) | "
             f"**ADR**: [04_adr_track_c_always_on_roadmap_and_boundaries.md]({anchors['adr']})"
         ),
@@ -668,7 +668,7 @@ def _render_footer_section(report: SlaReport, render_context: dict[str, Any]) ->
         "",
         (
             f"1. **Reproduce on `{render_context['host_label']}` from macOS host**: "
-            f"`python3 kray_sla_benchmark.py --remote`"
+            f"`kray bench --remote`"
         ),
         (
             f"2. **Kernel Hygiene Proof**: Pre-run "

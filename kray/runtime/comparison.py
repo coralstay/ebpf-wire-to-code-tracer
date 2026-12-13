@@ -2,7 +2,7 @@
 # title: kray.runtime.comparison
 # description: 패치 전/후 ai_diagnosis.json 비교기(EC-13 허용 루트 경로 탈출 차단)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

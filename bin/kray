@@ -3,7 +3,7 @@
 # title: kray
 # description: eBPF-WireToCode-Tracer 통합 메인 CLI 실행 래퍼(체크아웃·심링크·PREFIX 호환)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-13'

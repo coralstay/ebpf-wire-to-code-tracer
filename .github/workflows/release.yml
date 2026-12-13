@@ -135,7 +135,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Verify installable CLI test suite
-        run: python3 -u test_cli_installable.py -v
+        run: python3 -u tests/test_cli_installable.py -v
 
       - name: Package macOS release archive
         run: |

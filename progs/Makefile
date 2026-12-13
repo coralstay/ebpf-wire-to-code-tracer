@@ -17,7 +17,7 @@ ARCH ?= $(DETECTED_ARCH)
 TARGET_ARCH ?= -D__TARGET_ARCH_$(ARCH)
 
 ROOT_DIR := ..
-REF_BTF_DIR := $(ROOT_DIR)/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers
+REF_BTF_DIR := $(ROOT_DIR)/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers
 VMLINUX_DIR := $(if $(wildcard $(REF_BTF_DIR)/vmlinux.h),$(REF_BTF_DIR),$(ROOT_DIR))
 VMLINUX_H := $(VMLINUX_DIR)/vmlinux.h
 
@@ -52,7 +52,9 @@ tracer_modular_combined.bpf.o: $(OBJS)
 		$(BPFTOOL) gen object $@ $(OBJS) && echo "Linked combined modular BPF object: $@"; \
 	fi
 
-%.bpf.o: %.bpf.c kray_common.h $(ROOT_DIR)/kray_bpf_core_compat.h $(VMLINUX_H)
+HEADERS := kray_common.h kray_abi.h kray_maps.h kray_always_on.h kray_bpf_core_compat.h
+
+%.bpf.o: %.bpf.c $(HEADERS) $(VMLINUX_H)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 %.skel.h: %.bpf.o

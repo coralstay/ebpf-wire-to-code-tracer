@@ -2,8 +2,8 @@
 # title: playground
 # description: eBPF Wire-to-Code 1,000시나리오 인터랙티브 장난감놀이 패키지 초기화
 # authors: [antigravity]
-# license: AGPL-3.0-only
-# status: active
+# license: GPL-2.0-only
+# status: draft
 # created_date: '2026-12-13'
 # updated_date: '2026-12-13'
 # ---

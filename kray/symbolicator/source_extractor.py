@@ -2,7 +2,7 @@
 # title: kray.symbolicator.source_extractor
 # description: C/C++ DWARF(nm+addr2line) 및 소스 파일 스캔 기반 코드 증거 추출기
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -162,6 +162,7 @@ def _direct_source_candidates(binary_path: Path) -> list[Path]:
         ROOT_DIR / f"{binary_path.name}.cpp",
     ]
     if binary_path.name == "mock_server":
+        candidates.append(ROOT_DIR / "tests" / "native" / "mock_server.cpp")
         candidates.append(ROOT_DIR / "mock_server.cpp")
     return candidates
 
@@ -179,7 +180,8 @@ def _resolve_source_path_and_line(
     if cpp_path is None:
         cpp_path = next((path for path in direct_candidates if path.exists()), None)
     if cpp_path is None and (not explicit_binary or binary_path.name == "mock_server"):
-        cpp_path = ROOT_DIR / "mock_server.cpp"
+        native_mock = ROOT_DIR / "tests" / "native" / "mock_server.cpp"
+        cpp_path = native_mock if native_mock.exists() else (ROOT_DIR / "mock_server.cpp")
     return cpp_path, dwarf_line
 
 

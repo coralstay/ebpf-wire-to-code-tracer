@@ -3,8 +3,8 @@
 # title: playground.play
 # description: 1,000시나리오 eBPF 장난감놀이 통합 진입점 CLI (ui | list | show | run | search | stats | verify-all)
 # authors: [antigravity]
-# license: AGPL-3.0-only
-# status: active
+# license: GPL-2.0-only
+# status: draft
 # created_date: '2026-12-13'
 # updated_date: '2026-12-13'
 # ---
@@ -205,4 +205,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 if __name__ == "__main__":
     sys.exit(main())
 
-# ---- 1: sudo/비권한 혼용 실행 시 root 소유 __pycache__ 생성을 방지하기 위해 바이트코드 기록을 비활성화한다.
+# ======== 노트 ========
+# 1 바이트코드 기록 비활성화
+#   설명: sudo/비권한 혼용 실행 시 root 소유 __pycache__ 생성을 방지하기 위해 바이트코드 기록을 비활성화한다.

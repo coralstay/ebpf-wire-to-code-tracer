@@ -2,7 +2,7 @@
 # title: kray.abi.metadata_decoder
 # description: 64B KrayEvent의 (layer_type, call_depth) 및 비트 패킹 메타데이터 순수 디코더
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

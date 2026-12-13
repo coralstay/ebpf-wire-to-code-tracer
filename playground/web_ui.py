@@ -2,8 +2,8 @@
 # title: playground.web_ui
 # description: Zero-Dependency 인터랙티브 1,000시나리오 로컬 웹 플레이그라운드 HTTP 서버 및 UI 렌더러
 # authors: [antigravity]
-# license: AGPL-3.0-only
-# status: active
+# license: GPL-2.0-only
+# status: draft
 # created_date: '2026-12-13'
 # updated_date: '2026-12-13'
 # ---
@@ -672,5 +672,8 @@ def serve_playground_ui(
     return 0
 
 
-# ---- 1: 프로세스 기동마다 192비트 난수 CSRF 토큰을 생성해 외부 사이트의 크로스-오리진 POST 실행을 차단한다.
-# ---- 2: 상수 시간 비교(hmac.compare_digest)로 토큰 검증을 수행한다.
+# ======== 노트 ========
+# 1 세션별 192비트 CSRF 토큰
+#   설명: 프로세스 기동마다 192비트 난수 CSRF 토큰을 생성해 외부 사이트의 크로스-오리진 POST 실행을 차단한다.
+# 2 상수 시간 토큰 검증
+#   설명: 상수 시간 비교(hmac.compare_digest)로 토큰 검증을 수행한다.

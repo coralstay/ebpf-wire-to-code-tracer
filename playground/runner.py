@@ -2,8 +2,8 @@
 # title: playground.runner
 # description: 1,000시나리오 안전 실행기(프로토콜 해부·CLI·시뮬레이션 파이프라인·Always-On 검증·원격 실커널)
 # authors: [antigravity]
-# license: AGPL-3.0-only
-# status: active
+# license: GPL-2.0-only
+# status: draft
 # created_date: '2026-12-13'
 # updated_date: '2026-12-13'
 # ---
@@ -393,6 +393,8 @@ def run_scenario(
     return _run_sim_pipeline(sc, t0)
 
 
-# ---- 1: 원격 SSH 호스트 별칭은 영숫자·점·하이픈·언더스코어만 허용해 명령/옵션 주입을 원천 차단한다.
-# ---- 2: progs/kray_common.h의 log2(µs) 32-버킷(b[0]=<1µs, b[k]=[2^(k-1), 2^k)µs)과 비트 단위로 일치한다.
-# ---- 3: 인터랙티브 웹 UI에서 원격 실커널 실행 시 장시간 대기를 막기 위해 캡처 시간을 2초로 안전 상한한다.
+# ======== 노트 ========
+# 1 SSH 호스트 별칭 검증
+#   설명: 원격 SSH 호스트 별칭은 영숫자·점·하이픈·언더스코어만 허용해 명령/옵션 주입을 원천 차단한다.
+# 2 커널 log2 버킷 비트 일치
+#   설명: progs/kray_always_on.h의 log2(µs) 32-버킷(b[0]=<1µs, b[k]=[2^(k-1), 2^k)µs)과 비트 단위로 일치한다.

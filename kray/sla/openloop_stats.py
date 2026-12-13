@@ -2,7 +2,7 @@
 # title: kray.sla.openloop_stats
 # description: Open-Loop 지연 퍼센타일·RFC 5481 PDV·RFC 8239 IPDV·BPF 델타·ABABAB SLA 순수 통계 엔진 및 TypedDict 스키마
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

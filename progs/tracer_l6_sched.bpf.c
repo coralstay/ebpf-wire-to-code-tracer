@@ -4,9 +4,9 @@
  * progs/tracer_l6_sched.bpf.c — Layer 6 Scheduler & Futex PreCompute Gate
  * ==============================================================================
  * Upstream References & Performance Standards:
- *   - BCC Libbpf Tools: [runqlat.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/bcc-libbpf-tools/libbpf-tools/runqlat.bpf.c), [wakeuptime.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/bcc-libbpf-tools/libbpf-tools/wakeuptime.bpf.c)
+ *   - BCC Libbpf Tools: [runqlat.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_bcc/libbpf-tools/runqlat.bpf.c), [wakeuptime.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_bcc/libbpf-tools/wakeuptime.bpf.c)
  *   - Brendan Gregg, "BPF Performance Tools", Chapter 6 (CPUs / Scheduler Latency & Wakeups)
- *   - Kernel Scheduler Subsystem: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/kernel/sched/core.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
+ *   - Kernel Scheduler Subsystem: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/kernel/sched/core.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
  *   - 64-Slot Lock-Free FIFO Ring Handoff (HANDOFF_RING_SIZE = 64): [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
  * ==============================================================================
  */

@@ -2,7 +2,7 @@
 # title: kray.catalog_100
 # description: 100종 실전 단일-VM eBPF Wire-to-Code 랩 시나리오 카탈로그 데이터 테이블
 # authors: [coralstay]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-10'
 # updated_date: '2026-12-12'

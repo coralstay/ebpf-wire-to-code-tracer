@@ -4,8 +4,8 @@
  * progs/tracer_l4_tcp.bpf.c — Layer 4 TCP/UDP/AF_UNIX Transport & Forensics
  * ==============================================================================
  * Upstream References & RFC Standards:
- *   - BCC Libbpf Tools: [tcpconnect.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/bcc-libbpf-tools/libbpf-tools/tcpconnect.bpf.c), [tcpstates.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/bcc-libbpf-tools/libbpf-tools/tcpstates.bpf.c)
- *   - Kernel TCP State Machine: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/net/ipv4/tcp.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
+ *   - BCC Libbpf Tools: [tcpconnect.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_bcc/libbpf-tools/tcpconnect.bpf.c), [tcpstates.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_bcc/libbpf-tools/tcpstates.bpf.c)
+ *   - Kernel TCP State Machine: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/net/ipv4/tcp.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
  *   - RFC 793 (Transmission Control Protocol), RFC 768 (User Datagram Protocol)
  *   - Defensive Hardening: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
  *     * SYN Epoch Rollover (Dynamic Ephemeral Port Reuse)
@@ -459,186 +459,204 @@ TRACEPOINT_PROBE(tcp, tcp_retransmit_skb)
     return 0;
 }
 
+static __always_inline bool kfree_skb_try_egress_map(u64 skb_ptr, u64 reason, u64 now)
+{
+    struct flow_key_t *ekey = skb_egress_map.lookup(&skb_ptr);
+    if (!ekey)
+        return false;
+    struct flow_state_t *estate = egress_flow_map.lookup(ekey);
+    if (!estate)
+        return false;
+    record_meta_maps(estate->req_id, ekey->saddr, ekey->daddr, ekey->sport, ekey->dport, ekey->family, ekey->proto);
+    emit_kray_event(
+        estate->req_id, reason, now, 0,
+        estate->pid, estate->tid, 0,
+        ekey->saddr, ekey->daddr, ekey->sport, ekey->dport,
+        LAYER_KERNEL_NET, 0, OSI_L4_TCP, FLAG_SKB_DROP);
+    return true;
+}
+
+static __always_inline bool kfree_skb_try_rx_sk(struct sock *rx_sk, u64 reason, u64 now)
+{
+    if (!rx_sk)
+        return false;
+    struct flow_key_t sk_key = {};
+    populate_sock_flow_key(rx_sk, &sk_key, IPPROTO_TCP, 0);
+    struct flow_state_t *istate = ingress_flow_map.lookup(&sk_key);
+    if (!istate) {
+        populate_sock_flow_key(rx_sk, &sk_key, IPPROTO_UDP, 0);
+        istate = ingress_flow_map.lookup(&sk_key);
+    }
+    if (!istate)
+        return false;
+    record_meta_maps(istate->req_id, sk_key.saddr, sk_key.daddr, sk_key.sport, sk_key.dport, sk_key.family, sk_key.proto);
+    emit_kray_event(
+        istate->req_id, reason, now, 0,
+        istate->pid, istate->tid, 0,
+        sk_key.saddr, sk_key.daddr, sk_key.sport, sk_key.dport,
+        LAYER_KERNEL_NET, 0, OSI_L4_TCP, FLAG_SKB_DROP);
+    return true;
+}
+
+static __always_inline void kfree_skb_try_skb_headers(struct sk_buff *skb, u64 reason, u64 now)
+{
+    if (!skb)
+        return;
+
+    unsigned char *head = NULL;
+    u16 net_off = 0;
+    bpf_probe_read_kernel(&head, sizeof(head), &skb->head);
+    bpf_probe_read_kernel(&net_off, sizeof(net_off), &skb->network_header);
+    if (!head)
+        return;
+    if (net_off == (u16)~0U) {
+        unsigned char *data_ptr = NULL;
+        bpf_probe_read_kernel(&data_ptr, sizeof(data_ptr), &skb->data);
+        if (!data_ptr || data_ptr < head)
+            return;
+        net_off = (u16)((unsigned long)data_ptr - (unsigned long)head);
+    }
+
+    u8 ver_b = 0;
+    bpf_probe_read_kernel(&ver_b, sizeof(ver_b), head + net_off);
+    u8 ip_ver = (ver_b >> 4) & 0x0f;
+
+    struct flow_key_t ikey = {};
+    bool parsed = false;
+
+    union {
+        struct {
+            struct iphdr iph;
+            union {
+                struct tcphdr tcph;
+                struct udphdr udph;
+            } l4;
+        } v4;
+        struct {
+            struct ipv6hdr ip6h;
+            struct kray_ipv6_addr_t v6_tmp;
+            union {
+                struct tcphdr tcph;
+                struct udphdr udph;
+            } l4;
+        } v6;
+    } sc = {};
+
+    if (ip_ver == 4) {
+        bpf_probe_read_kernel(&sc.v4.iph, sizeof(sc.v4.iph), head + net_off);
+        u16 ihl_bytes = (sc.v4.iph.ihl & 0x0f) * 4;
+        if (ihl_bytes >= sizeof(struct iphdr) &&
+            (sc.v4.iph.protocol == IPPROTO_TCP || sc.v4.iph.protocol == IPPROTO_UDP)) {
+            ikey.saddr  = sc.v4.iph.saddr;
+            ikey.daddr  = sc.v4.iph.daddr;
+            ikey.proto  = sc.v4.iph.protocol;
+            ikey.family = AF_INET;
+            if (sc.v4.iph.protocol == IPPROTO_TCP) {
+                bpf_probe_read_kernel(&sc.v4.l4.tcph, sizeof(sc.v4.l4.tcph), head + net_off + ihl_bytes);
+                ikey.sport = bpf_ntohs(sc.v4.l4.tcph.source);
+                ikey.dport = bpf_ntohs(sc.v4.l4.tcph.dest);
+            } else {
+                bpf_probe_read_kernel(&sc.v4.l4.udph, sizeof(sc.v4.l4.udph), head + net_off + ihl_bytes);
+                ikey.sport = bpf_ntohs(sc.v4.l4.udph.source);
+                ikey.dport = bpf_ntohs(sc.v4.l4.udph.dest);
+            }
+            parsed = true;
+        }
+    } else if (ip_ver == 6) {
+        bpf_probe_read_kernel(&sc.v6.ip6h, sizeof(sc.v6.ip6h), head + net_off);
+        u8 nexthdr = sc.v6.ip6h.nexthdr;
+        u16 trans_off = net_off + (u16)sizeof(struct ipv6hdr);
+#ifdef __clang__
+        #pragma unroll
+#endif
+        for (int i = 0; i < 4; i++) {
+            if (nexthdr == 0 || nexthdr == 43 || nexthdr == 60) {
+                u8 ext_hdr[2] = {};
+                bpf_probe_read_kernel(ext_hdr, sizeof(ext_hdr), head + trans_off);
+                nexthdr = ext_hdr[0];
+                trans_off += (u16)(ext_hdr[1] + 1) * 8;
+            } else if (nexthdr == 44) {
+                u8 frag_hdr[4] = {};
+                bpf_probe_read_kernel(frag_hdr, sizeof(frag_hdr), head + trans_off);
+                nexthdr = frag_hdr[0];
+                trans_off += 8;
+            } else if (nexthdr == 51) {
+                u8 ah_hdr[2] = {};
+                bpf_probe_read_kernel(ah_hdr, sizeof(ah_hdr), head + trans_off);
+                nexthdr = ah_hdr[0];
+                trans_off += (u16)(ah_hdr[1] + 2) * 4;
+            }
+        }
+        if (nexthdr == IPPROTO_TCP || nexthdr == IPPROTO_UDP) {
+            __builtin_memcpy(sc.v6.v6_tmp.addr, sc.v6.ip6h.saddr.in6_u.u6_addr8, 16);
+            ikey.saddr = fold_ipv6_addr32(sc.v6.v6_tmp.addr);
+            if ((sc.v6.v6_tmp.addr[0] | sc.v6.v6_tmp.addr[1] | sc.v6.v6_tmp.addr[2] | sc.v6.v6_tmp.addr[3]) != 0)
+                ipv6_addr_map.update(&ikey.saddr, &sc.v6.v6_tmp);
+            __builtin_memcpy(sc.v6.v6_tmp.addr, sc.v6.ip6h.daddr.in6_u.u6_addr8, 16);
+            ikey.daddr = fold_ipv6_addr32(sc.v6.v6_tmp.addr);
+            if ((sc.v6.v6_tmp.addr[0] | sc.v6.v6_tmp.addr[1] | sc.v6.v6_tmp.addr[2] | sc.v6.v6_tmp.addr[3]) != 0)
+                ipv6_addr_map.update(&ikey.daddr, &sc.v6.v6_tmp);
+            ikey.proto  = nexthdr;
+            ikey.family = AF_INET6;
+            if (nexthdr == IPPROTO_TCP) {
+                bpf_probe_read_kernel(&sc.v6.l4.tcph, sizeof(sc.v6.l4.tcph), head + trans_off);
+                ikey.sport = bpf_ntohs(sc.v6.l4.tcph.source);
+                ikey.dport = bpf_ntohs(sc.v6.l4.tcph.dest);
+            } else {
+                bpf_probe_read_kernel(&sc.v6.l4.udph, sizeof(sc.v6.l4.udph), head + trans_off);
+                ikey.sport = bpf_ntohs(sc.v6.l4.udph.source);
+                ikey.dport = bpf_ntohs(sc.v6.l4.udph.dest);
+            }
+            parsed = true;
+        }
+    }
+
+    if (!parsed)
+        return;
+
+    u16 target_port = get_target_port();
+    if (target_port != 0 && ikey.dport != target_port && ikey.sport != target_port)
+        return;
+
+    struct flow_state_t *fstate = ingress_flow_map.lookup(&ikey);
+    if (!fstate)
+        fstate = egress_flow_map.lookup(&ikey);
+    if (fstate) {
+        record_meta_maps(fstate->req_id, ikey.saddr, ikey.daddr, ikey.sport, ikey.dport, ikey.family, ikey.proto);
+        emit_kray_event(
+            fstate->req_id, reason, now, 0,
+            fstate->pid, fstate->tid, 0,
+            ikey.saddr, ikey.daddr, ikey.sport, ikey.dport,
+            LAYER_KERNEL_NET, 0, OSI_L4_TCP, FLAG_SKB_DROP);
+    } else if (target_port != 0) {
+        record_meta_maps(0ULL, ikey.saddr, ikey.daddr, ikey.sport, ikey.dport, ikey.family, ikey.proto);
+        emit_kray_event(
+            0ULL, reason, now, 0,
+            0, 0, 0,
+            ikey.saddr, ikey.daddr, ikey.sport, ikey.dport,
+            LAYER_KERNEL_NET, 0, OSI_L4_TCP, FLAG_SKB_DROP);
+    }
+}
+
 TRACEPOINT_PROBE(skb, kfree_skb)
 {
     if (args->reason <= 2)
         return 0;
 
     u64 now = bpf_ktime_get_ns();
+    u64 reason = (u64)args->reason;
     u64 skb_ptr = (u64)args->skbaddr;
 
     /* Stage 1: Egress SKB pointer lookup */
-    struct flow_key_t *ekey = skb_egress_map.lookup(&skb_ptr);
-    if (ekey) {
-        struct flow_state_t *estate = egress_flow_map.lookup(ekey);
-        if (estate) {
-            record_meta_maps(estate->req_id, ekey->saddr, ekey->daddr, ekey->sport, ekey->dport, ekey->family, ekey->proto);
-            emit_kray_event(
-                estate->req_id, (u64)args->reason, now, 0,
-                estate->pid, estate->tid, 0,
-                ekey->saddr, ekey->daddr, ekey->sport, ekey->dport,
-                LAYER_KERNEL_NET, 0, OSI_L4_TCP, FLAG_SKB_DROP);
-            return 0;
-        }
-    }
+    if (kfree_skb_try_egress_map(skb_ptr, reason, now))
+        return 0;
 
     /* Stage 2: Receiving socket pointer args->rx_sk (TCP and UDP over IPv4/IPv6) */
-    struct sock *rx_sk = (struct sock *)args->rx_sk;
-    if (rx_sk) {
-        struct flow_key_t sk_key = {};
-        populate_sock_flow_key(rx_sk, &sk_key, IPPROTO_TCP, 0);
-        struct flow_state_t *istate = ingress_flow_map.lookup(&sk_key);
-        if (!istate) {
-            populate_sock_flow_key(rx_sk, &sk_key, IPPROTO_UDP, 0);
-            istate = ingress_flow_map.lookup(&sk_key);
-        }
-        if (istate) {
-            record_meta_maps(istate->req_id, sk_key.saddr, sk_key.daddr, sk_key.sport, sk_key.dport, sk_key.family, sk_key.proto);
-            emit_kray_event(
-                istate->req_id, (u64)args->reason, now, 0,
-                istate->pid, istate->tid, 0,
-                sk_key.saddr, sk_key.daddr, sk_key.sport, sk_key.dport,
-                LAYER_KERNEL_NET, 0, OSI_L4_TCP, FLAG_SKB_DROP);
-            return 0;
-        }
-    }
+    if (kfree_skb_try_rx_sk((struct sock *)args->rx_sk, reason, now))
+        return 0;
 
     /* Stage 3: Parse L3/L4 headers (IPv4 TCP/UDP & IPv6 TCP/UDP) from sk_buff */
-    struct sk_buff *skb = (struct sk_buff *)args->skbaddr;
-    if (skb) {
-        unsigned char *head = NULL;
-        u16 net_off = 0;
-        bpf_probe_read_kernel(&head, sizeof(head), &skb->head);
-        bpf_probe_read_kernel(&net_off, sizeof(net_off), &skb->network_header);
-        if (!head)
-            return 0;
-        if (net_off == (u16)~0U) {
-            unsigned char *data_ptr = NULL;
-            bpf_probe_read_kernel(&data_ptr, sizeof(data_ptr), &skb->data);
-            if (!data_ptr || data_ptr < head)
-                return 0;
-            net_off = (u16)((unsigned long)data_ptr - (unsigned long)head);
-        }
-
-        u8 ver_b = 0;
-        bpf_probe_read_kernel(&ver_b, sizeof(ver_b), head + net_off);
-        u8 ip_ver = (ver_b >> 4) & 0x0f;
-
-        struct flow_key_t ikey = {};
-        bool parsed = false;
-
-        union {
-            struct {
-                struct iphdr iph;
-                union {
-                    struct tcphdr tcph;
-                    struct udphdr udph;
-                } l4;
-            } v4;
-            struct {
-                struct ipv6hdr ip6h;
-                struct kray_ipv6_addr_t v6_tmp;
-                union {
-                    struct tcphdr tcph;
-                    struct udphdr udph;
-                } l4;
-            } v6;
-        } sc = {};
-
-        if (ip_ver == 4) {
-            bpf_probe_read_kernel(&sc.v4.iph, sizeof(sc.v4.iph), head + net_off);
-            u16 ihl_bytes = (sc.v4.iph.ihl & 0x0f) * 4;
-            if (ihl_bytes >= sizeof(struct iphdr) &&
-                (sc.v4.iph.protocol == IPPROTO_TCP || sc.v4.iph.protocol == IPPROTO_UDP)) {
-                ikey.saddr  = sc.v4.iph.saddr;
-                ikey.daddr  = sc.v4.iph.daddr;
-                ikey.proto  = sc.v4.iph.protocol;
-                ikey.family = AF_INET;
-                if (sc.v4.iph.protocol == IPPROTO_TCP) {
-                    bpf_probe_read_kernel(&sc.v4.l4.tcph, sizeof(sc.v4.l4.tcph), head + net_off + ihl_bytes);
-                    ikey.sport = bpf_ntohs(sc.v4.l4.tcph.source);
-                    ikey.dport = bpf_ntohs(sc.v4.l4.tcph.dest);
-                } else {
-                    bpf_probe_read_kernel(&sc.v4.l4.udph, sizeof(sc.v4.l4.udph), head + net_off + ihl_bytes);
-                    ikey.sport = bpf_ntohs(sc.v4.l4.udph.source);
-                    ikey.dport = bpf_ntohs(sc.v4.l4.udph.dest);
-                }
-                parsed = true;
-            }
-        } else if (ip_ver == 6) {
-            bpf_probe_read_kernel(&sc.v6.ip6h, sizeof(sc.v6.ip6h), head + net_off);
-            u8 nexthdr = sc.v6.ip6h.nexthdr;
-            u16 trans_off = net_off + (u16)sizeof(struct ipv6hdr);
-#ifdef __clang__
-            #pragma unroll
-#endif
-            for (int i = 0; i < 4; i++) {
-                if (nexthdr == 0 || nexthdr == 43 || nexthdr == 60) {
-                    u8 ext_hdr[2] = {};
-                    bpf_probe_read_kernel(ext_hdr, sizeof(ext_hdr), head + trans_off);
-                    nexthdr = ext_hdr[0];
-                    trans_off += (u16)(ext_hdr[1] + 1) * 8;
-                } else if (nexthdr == 44) {
-                    u8 frag_hdr[4] = {};
-                    bpf_probe_read_kernel(frag_hdr, sizeof(frag_hdr), head + trans_off);
-                    nexthdr = frag_hdr[0];
-                    trans_off += 8;
-                } else if (nexthdr == 51) {
-                    u8 ah_hdr[2] = {};
-                    bpf_probe_read_kernel(ah_hdr, sizeof(ah_hdr), head + trans_off);
-                    nexthdr = ah_hdr[0];
-                    trans_off += (u16)(ah_hdr[1] + 2) * 4;
-                }
-            }
-            if (nexthdr == IPPROTO_TCP || nexthdr == IPPROTO_UDP) {
-                __builtin_memcpy(sc.v6.v6_tmp.addr, sc.v6.ip6h.saddr.in6_u.u6_addr8, 16);
-                ikey.saddr = fold_ipv6_addr32(sc.v6.v6_tmp.addr);
-                if ((sc.v6.v6_tmp.addr[0] | sc.v6.v6_tmp.addr[1] | sc.v6.v6_tmp.addr[2] | sc.v6.v6_tmp.addr[3]) != 0)
-                    ipv6_addr_map.update(&ikey.saddr, &sc.v6.v6_tmp);
-                __builtin_memcpy(sc.v6.v6_tmp.addr, sc.v6.ip6h.daddr.in6_u.u6_addr8, 16);
-                ikey.daddr = fold_ipv6_addr32(sc.v6.v6_tmp.addr);
-                if ((sc.v6.v6_tmp.addr[0] | sc.v6.v6_tmp.addr[1] | sc.v6.v6_tmp.addr[2] | sc.v6.v6_tmp.addr[3]) != 0)
-                    ipv6_addr_map.update(&ikey.daddr, &sc.v6.v6_tmp);
-                ikey.proto  = nexthdr;
-                ikey.family = AF_INET6;
-                if (nexthdr == IPPROTO_TCP) {
-                    bpf_probe_read_kernel(&sc.v6.l4.tcph, sizeof(sc.v6.l4.tcph), head + trans_off);
-                    ikey.sport = bpf_ntohs(sc.v6.l4.tcph.source);
-                    ikey.dport = bpf_ntohs(sc.v6.l4.tcph.dest);
-                } else {
-                    bpf_probe_read_kernel(&sc.v6.l4.udph, sizeof(sc.v6.l4.udph), head + trans_off);
-                    ikey.sport = bpf_ntohs(sc.v6.l4.udph.source);
-                    ikey.dport = bpf_ntohs(sc.v6.l4.udph.dest);
-                }
-                parsed = true;
-            }
-        }
-
-        if (parsed) {
-            u16 target_port = get_target_port();
-            if (target_port != 0 && ikey.dport != target_port && ikey.sport != target_port)
-                return 0;
-
-            struct flow_state_t *fstate = ingress_flow_map.lookup(&ikey);
-            if (!fstate)
-                fstate = egress_flow_map.lookup(&ikey);
-            if (fstate) {
-                record_meta_maps(fstate->req_id, ikey.saddr, ikey.daddr, ikey.sport, ikey.dport, ikey.family, ikey.proto);
-                emit_kray_event(
-                    fstate->req_id, (u64)args->reason, now, 0,
-                    fstate->pid, fstate->tid, 0,
-                    ikey.saddr, ikey.daddr, ikey.sport, ikey.dport,
-                    LAYER_KERNEL_NET, 0, OSI_L4_TCP, FLAG_SKB_DROP);
-            } else if (target_port != 0) {
-                record_meta_maps(0ULL, ikey.saddr, ikey.daddr, ikey.sport, ikey.dport, ikey.family, ikey.proto);
-                emit_kray_event(
-                    0ULL, (u64)args->reason, now, 0,
-                    0, 0, 0,
-                    ikey.saddr, ikey.daddr, ikey.sport, ikey.dport,
-                    LAYER_KERNEL_NET, 0, OSI_L4_TCP, FLAG_SKB_DROP);
-            }
-        }
-    }
+    kfree_skb_try_skb_headers((struct sk_buff *)args->skbaddr, reason, now);
     return 0;
 }
 

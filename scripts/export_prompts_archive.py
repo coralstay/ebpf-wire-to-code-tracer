@@ -3,8 +3,8 @@
 # title: scripts.export_prompts_archive
 # description: 프로젝트 전체 세션의 사용자 입력 프롬프트·어시스턴트 출력 마크다운 정제 및 원본 JSONL 로컬 보존 도구
 # authors: [antigravity]
-# license: AGPL-3.0-only
-# status: active
+# license: GPL-2.0-only
+# status: draft
 # created_date: '2026-12-13'
 # updated_date: '2026-12-13'
 # ---
@@ -40,7 +40,7 @@ from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
-ARCHIVE_DIR = REPO_ROOT / "references" / "experiment_archives"
+ARCHIVE_DIR = REPO_ROOT / "docs" / "experiment_archives"
 PROMPTS_DIR = ARCHIVE_DIR / "prompts"
 RAW_DIR = ARCHIVE_DIR / "raw_transcripts"
 SESSIONS_TSV = PROMPTS_DIR / "sessions.tsv"
@@ -272,7 +272,7 @@ def render_index_readme(stats: Sequence[dict[str, Any]]) -> str:
         "> 본 디렉터리는 `ebpf-wire-to-code-tracer (kray)` 프로젝트 시작(`2026-10-29`)부터 현재까지의",
         "> **모든 세션 사용자 입력 프롬프트와 어시스턴트 출력 응답을 생략(`<truncated>`) 없이 보존**한 정제 아카이브입니다.",
         "> 공개 저장소 보호를 위해 로컬 홈 경로(`<HOME>`)와 `file://` 로컬 링크는 `<REPO>`/`~`로 정제되며,",
-        "> 무가공 원본 `JSONL` 백업은 `.gitignore` 대상인 `references/experiment_archives/raw_transcripts/`에 로컬 보관됩니다.",
+        "> 무가공 원본 `JSONL` 백업은 `.gitignore` 대상인 `docs/experiment_archives/raw_transcripts/`에 로컬 보관됩니다.",
         "",
         f"- **마지막 추출 시각 (UTC)**: `{now_utc}`",
         f"- **누적 규모**: 총 **`{len(stats)}`개 세션** · 사용자 프롬프트 **`{total_u}`건** · 어시스턴트 출력 **`{total_a}`건** (`{total_bytes / 1024:.1f} KiB`)",
@@ -452,6 +452,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 if __name__ == "__main__":
     sys.exit(main())
 
-# ---- 1: 리터럴을 분할해 test_scen_105의 구 심볼릭 링크 정적 검사에 스크립트 자신이 오탐되지 않도록 한다.
-# ---- 2: 공개 GitHub 커밋 전 토큰·비밀키 패턴이 한 건이라도 검출되면 즉시 실패(fail-closed)한다.
-# ---- 3: 무가공 원본 JSONL은 .gitignore 대상 raw_transcripts/에만 로컬 복사해 재현성과 공개 안전성을 분리한다.
+# ======== 노트 ========
+# 1 분할 리터럴 오탐 방지
+#   설명: 리터럴을 분할해 test_scen_105의 구 심볼릭 링크 정적 검사에 스크립트 자신이 오탐되지 않도록 한다.
+# 2 비밀정보 fail-closed 검출
+#   설명: 공개 GitHub 커밋 전 토큰·비밀키 패턴이 한 건이라도 검출되면 즉시 실패(fail-closed)한다.
+# 3 원본 JSONL 로컬 격리
+#   설명: 무가공 원본 JSONL은 .gitignore 대상 raw_transcripts/에만 로컬 복사해 재현성과 공개 안전성을 분리한다.

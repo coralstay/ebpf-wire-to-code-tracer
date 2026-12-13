@@ -16,13 +16,13 @@ ref/
 ├── ASYNC_STACK_AND_ELF_RESEARCH.md # [Git 추적] 비동기 스레드 컨텍스트·스택·OTEP 4719/4947·SFrame·실제 소스코드 조사 보고서
 ├── PRODUCTION_EBPF_POSTMORTEMS.md  # [Git 추적] Datadog·Polar Signals·Cilium·Grafana Beyla·Linux 커널 실전 eBPF 삽질 사례 및 테스트 보강 매핑
 ├── snapshots/                   # [.gitignore] 내려받은 94종 공식 문서/커널 헤더/포스트모템 오프라인 UTF-8 스냅샷 + state.json
-└── oss/                         # [.gitignore] 19종 공식 오픈소스 저장소 (로컬 심볼릭 링크 · 얕은 클론 · 대용량 .url 포인터)
+└── oss/                         # [.gitignore] 19종 공식 오픈소스 저장소 (로컬 복제본 · 대용량 .url 포인터) + local/(커널 소스/PDF)
 ```
 
 - **왜 `snapshots/`와 `oss/`는 `.gitignore`로 분리했는가 (`Why`)**: 수 MiB 텍스트 스냅샷과 수백 MiB 외부 오픈소스 저장소를 Git 이력에 직접 커밋하면 저장소가 비대해집니다. 대신 정본 목록(`sources.tsv`), 동기화 도구(`sync_ref.py`), 핵심 발췌(`EXCERPTS.md`), 시행착오 플레이북(`FASTER_AND_BETTER_EBPF.md`)만 Git에 추적하고, 로컬 머신에서는 `python3 ref/sync_ref.py fetch` 한 줄로 모든 오프라인 스냅샷과 오픈소스 코드를 재현합니다.
-- **기존 [`references/`](../references/README.md)와의 역할 분담**:
-  - `references/`: 본 프로젝트 내부에서 작성한 설계 명세, 실험 로그, 실커널 벤치마크 보고서 및 기존 참고 자료 모음.
-  - `ref/`: 외부 공식 원전·표준 명세·오픈소스를 `sources.tsv` 단일 정본으로 **재현 가능하게 내려받고, 업스트림 변경을 감지해 최신 상태로 유지하는 외부 원전 허브**(기존 `references/`에 이미 존재하는 오픈소스 사본은 중복 복제하지 않고 `ref/oss/<id>`에서 상대 심볼릭 링크로 연결).
+- **기존 [`docs/`](../docs/README.md)와의 역할 분담**:
+  - `docs/`: 본 프로젝트 내부에서 작성한 설계 명세, 아키텍처 결정 기록, 커널 분석, 실험 로그, 실커널 벤치마크 보고서 및 프롬프트 아카이브(Git 100% 추적).
+  - `ref/`: 외부 공식 원전·표준 명세·오픈소스·로컬 커널 BTF/PDF를 `sources.tsv` 단일 정본으로 **재현 가능하게 내려받고, 업스트림 변경을 감지해 최신 상태로 유지하는 외부 원전 단일 허브**.
 
 ---
 

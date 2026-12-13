@@ -2,7 +2,7 @@
 # title: kray.sla.bpf_introspect
 # description: kernel_introspect·harness_runner 분리 후 하위 호환성을 유지하는 PEP 562 지연 파사드
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

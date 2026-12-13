@@ -3,7 +3,7 @@
 # title: scripts.verify_release_gate
 # description: B안 배포 전 다중 검증 게이트(ELF 하드닝·다중 배포판 설치·실커널 eBPF/Uprobe·macOS SSH 원격 추적)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-13'
 # updated_date: '2026-12-13'
@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import http.server
 import json
@@ -40,6 +41,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -217,12 +219,11 @@ def _start_static_http_server(directory: Path) -> tuple[_ReusableThreadingHTTPSe
 def _verify_installed_cli(prefix: Path, version: str, with_daemon: bool) -> None:
     clean_ver = version.lstrip("v")
     kray_bin = prefix / "bin" / "kray"
-    krayctl_bin = prefix / "bin" / "krayctl"
     daemon_bin = prefix / "bin" / "kray-daemon"
     alias_bin = prefix / "bin" / "tracer_daemon"
 
-    if not kray_bin.is_file() or not krayctl_bin.is_file():
-        raise RuntimeError(f"Missing installed CLI wrappers under {prefix / 'bin'}")
+    if not kray_bin.is_file():
+        raise RuntimeError(f"Missing installed CLI wrapper under {prefix / 'bin'}")
     if with_daemon and (not daemon_bin.is_file() or not alias_bin.is_symlink()):
         raise RuntimeError(f"Missing installed daemon or tracer_daemon symlink under {prefix / 'bin'}")
 
@@ -240,9 +241,9 @@ def _verify_installed_cli(prefix: Path, version: str, with_daemon: bool) -> None
     if "22/22 PASSED" not in proto_out:
         raise RuntimeError(f"Expected 22/22 PASSED from kray proto test:\n{proto_out}")
 
-    ctl_out = _run([str(krayctl_bin), "proto", "list"], cwd="/tmp", env=no_path_env).stdout
-    if "22 Communication Protocols" not in ctl_out:
-        raise RuntimeError(f"krayctl backward compatibility failed:\n{ctl_out}")
+    list_out = _run([str(kray_bin), "proto", "list"], cwd="/tmp", env=no_path_env).stdout
+    if "22 Communication Protocols" not in list_out:
+        raise RuntimeError(f"kray proto list check failed:\n{list_out}")
 
     for shell, needle in (
         ("zsh", "#compdef kray"),
@@ -266,6 +267,130 @@ def _verify_installed_cli(prefix: Path, version: str, with_daemon: bool) -> None
             raise RuntimeError(f"Sibling kray-daemon not resolved without PATH: {d_chk}")
 
 
+@contextlib.contextmanager
+def _release_transport_url(directory: Path, transport: str) -> Iterator[str]:
+    server: _ReusableThreadingHTTPServer | None = None
+    if transport == "http":
+        server, port = _start_static_http_server(directory)
+        base_url = f"http://127.0.0.1:{port}"
+    else:
+        base_url = f"file://{directory}"
+    try:
+        yield base_url
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+
+
+def _run_piped_install(
+    install_args: list[str],
+    env: dict[str, str],
+    install_text: str,
+    *,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    return _run(
+        ["/bin/sh", "-s", "--", *install_args],
+        cwd="/tmp",
+        env=env,
+        input_text=install_text,
+        check=check,
+    )
+
+
+def _verify_fresh_and_upgrade_install(
+    prefix: Path,
+    version: str,
+    base_env: dict[str, str],
+    install_text: str,
+    args: argparse.Namespace,
+) -> None:
+    install_args = ["--version", version, "--prefix", str(prefix)]
+    res1 = _run_piped_install(install_args, base_env, install_text)
+    if "Verified SHA-256 checksum" not in res1.stdout:
+        raise RuntimeError(f"Missing SHA-256 verification log:\n{res1.stdout}")
+    _verify_installed_cli(prefix, version, args.with_daemon)
+    print(f"[PASS] 1/5 Fresh piped {args.transport.upper()} install & no-PATH standalone verification")
+
+    res2 = _run_piped_install(install_args, base_env, install_text)
+    if "Verified SHA-256 checksum" not in res2.stdout:
+        raise RuntimeError(f"Reinstall missing SHA-256 log:\n{res2.stdout}")
+    _verify_installed_cli(prefix, version, args.with_daemon)
+    print("[PASS] 2/5 Idempotent in-place upgrade / reinstall")
+
+    if args.with_daemon and shutil.which("readelf"):
+        _check_elf_binary(
+            prefix / "bin" / "kray-daemon",
+            expected_version=version,
+            expected_arch=args.expected_arch,
+            require_stripped=args.require_stripped,
+        )
+
+
+def _verify_missing_version_rejected(
+    td_path: Path,
+    base_env: dict[str, str],
+    install_text: str,
+) -> None:
+    bad_prefix = td_path / "bad_ver"
+    bad_ver = _run_piped_install(
+        ["--version", "v9.9.9", "--prefix", str(bad_prefix)],
+        base_env,
+        install_text,
+        check=False,
+    )
+    if bad_ver.returncode == 0 or (bad_prefix / "bin" / "kray").exists():
+        raise RuntimeError("Non-existent version v9.9.9 unexpectedly succeeded")
+    print("[PASS] 3/5 Non-existent version rejected cleanly")
+
+
+def _verify_clean_uninstall(
+    prefix: Path,
+    base_env: dict[str, str],
+    install_text: str,
+) -> None:
+    _run_piped_install(["--uninstall", "--prefix", str(prefix)], base_env, install_text)
+    for leftover in (
+        prefix / "bin" / "kray",
+        prefix / "bin" / "kray-daemon",
+        prefix / "bin" / "tracer_daemon",
+        prefix / "lib" / "kray",
+    ):
+        if leftover.exists() or leftover.is_symlink():
+            raise RuntimeError(f"Leftover artifact after uninstall: {leftover}")
+    print("[PASS] 4/5 Clean piped uninstall (0 leftover artifacts)")
+
+
+def _verify_tampered_archive_rejected(
+    tamper_dir: Path,
+    td_path: Path,
+    common_env: dict[str, str],
+    install_text: str,
+    version: str,
+    transport: str,
+) -> None:
+    for tar_file in tamper_dir.glob("kray-*.tar.gz"):
+        raw = tar_file.read_bytes()
+        tar_file.write_bytes(raw[:-1] + bytes([raw[-1] ^ 0xFF]))
+    tamper_prefix = td_path / "tamper_prefix"
+    with _release_transport_url(tamper_dir, transport) as tamper_url:
+        tamper_env = {**common_env, "KRAY_RELEASE_BASE_URL": tamper_url}
+        res_t = _run_piped_install(
+            ["--version", version, "--prefix", str(tamper_prefix)],
+            tamper_env,
+            install_text,
+            check=False,
+        )
+        if res_t.returncode == 0 or "SHA-256 checksum mismatch" not in res_t.stderr:
+            raise RuntimeError(
+                f"Tampered archive was not rejected properly (rc={res_t.returncode}):\n{res_t.stderr}"
+            )
+        if (tamper_prefix / "bin" / "kray").exists():
+            raise RuntimeError("Tampered install created kray binary before checksum gate")
+        print(f"[PASS] 5/5 Tampered archive rejected over {transport.upper()} (SHA-256 fail-closed)")
+
+
 def _cmd_install_e2e(args: argparse.Namespace) -> int:
     dist_dir = Path(args.dist_dir).resolve()
     install_script = Path(args.install_script).resolve()
@@ -285,118 +410,20 @@ def _cmd_install_e2e(args: argparse.Namespace) -> int:
         tamper_dir = td_path / "tamper_dist"
         shutil.copytree(dist_dir, good_dir)
         shutil.copytree(dist_dir, tamper_dir)
-
-        server: _ReusableThreadingHTTPServer | None = None
-        if args.transport == "http":
-            server, port = _start_static_http_server(good_dir)
-            base_url = f"http://127.0.0.1:{port}"
-        else:
-            base_url = f"file://{good_dir}"
-
-        base_env = {
+        common_env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(td_path),
-            "KRAY_RELEASE_BASE_URL": base_url,
         }
-        try:
-            # 1) Fresh piped install
-            res1 = _run(
-                ["/bin/sh", "-s", "--", "--version", version, "--prefix", str(prefix)],
-                cwd="/tmp",
-                env=base_env,
-                input_text=install_text,
-            )
-            if "Verified SHA-256 checksum" not in res1.stdout:
-                raise RuntimeError(f"Missing SHA-256 verification log:\n{res1.stdout}")
-            _verify_installed_cli(prefix, version, args.with_daemon)
-            print(f"[PASS] 1/5 Fresh piped {args.transport.upper()} install & no-PATH standalone verification")
 
-            # 2) In-place upgrade / idempotent reinstall
-            res2 = _run(
-                ["/bin/sh", "-s", "--", "--version", version, "--prefix", str(prefix)],
-                cwd="/tmp",
-                env=base_env,
-                input_text=install_text,
-            )
-            if "Verified SHA-256 checksum" not in res2.stdout:
-                raise RuntimeError(f"Reinstall missing SHA-256 log:\n{res2.stdout}")
-            _verify_installed_cli(prefix, version, args.with_daemon)
-            print("[PASS] 2/5 Idempotent in-place upgrade / reinstall")
+        with _release_transport_url(good_dir, args.transport) as base_url:
+            base_env = {**common_env, "KRAY_RELEASE_BASE_URL": base_url}
+            _verify_fresh_and_upgrade_install(prefix, version, base_env, install_text, args)
+            _verify_missing_version_rejected(td_path, base_env, install_text)
+            _verify_clean_uninstall(prefix, base_env, install_text)
 
-            # 3) Optional ELF hardening check on installed daemon
-            if args.with_daemon and shutil.which("readelf"):
-                _check_elf_binary(
-                    prefix / "bin" / "kray-daemon",
-                    expected_version=version,
-                    expected_arch=args.expected_arch,
-                    require_stripped=args.require_stripped,
-                )
-
-            # 4) Non-existent version fails closed
-            bad_ver = _run(
-                ["/bin/sh", "-s", "--", "--version", "v9.9.9", "--prefix", str(td_path / "bad_ver")],
-                cwd="/tmp",
-                env=base_env,
-                input_text=install_text,
-                check=False,
-            )
-            if bad_ver.returncode == 0 or (td_path / "bad_ver" / "bin" / "kray").exists():
-                raise RuntimeError("Non-existent version v9.9.9 unexpectedly succeeded")
-            print("[PASS] 3/5 Non-existent version rejected cleanly")
-
-            # 5) Clean piped uninstall
-            _run(
-                ["/bin/sh", "-s", "--", "--uninstall", "--prefix", str(prefix)],
-                cwd="/tmp",
-                env=base_env,
-                input_text=install_text,
-            )
-            for leftover in (
-                prefix / "bin" / "kray",
-                prefix / "bin" / "krayctl",
-                prefix / "bin" / "kray-daemon",
-                prefix / "bin" / "tracer_daemon",
-                prefix / "lib" / "kray",
-            ):
-                if leftover.exists() or leftover.is_symlink():
-                    raise RuntimeError(f"Leftover artifact after uninstall: {leftover}")
-            print("[PASS] 4/5 Clean piped uninstall (0 leftover artifacts)")
-        finally:
-            if server is not None:
-                server.shutdown()
-                server.server_close()
-
-        # 6) Tampered archive must fail closed on SHA-256 mismatch
-        for tar_file in tamper_dir.glob("kray-*.tar.gz"):
-            raw = tar_file.read_bytes()
-            tar_file.write_bytes(raw[:-1] + bytes([raw[-1] ^ 0xFF]))
-        t_server: _ReusableThreadingHTTPServer | None = None
-        if args.transport == "http":
-            t_server, t_port = _start_static_http_server(tamper_dir)
-            tamper_url = f"http://127.0.0.1:{t_port}"
-        else:
-            tamper_url = f"file://{tamper_dir}"
-        tamper_env = {**base_env, "KRAY_RELEASE_BASE_URL": tamper_url}
-        tamper_prefix = td_path / "tamper_prefix"
-        try:
-            res_t = _run(
-                ["/bin/sh", "-s", "--", "--version", version, "--prefix", str(tamper_prefix)],
-                cwd="/tmp",
-                env=tamper_env,
-                input_text=install_text,
-                check=False,
-            )
-            if res_t.returncode == 0 or "SHA-256 checksum mismatch" not in res_t.stderr:
-                raise RuntimeError(
-                    f"Tampered archive was not rejected properly (rc={res_t.returncode}):\n{res_t.stderr}"
-                )
-            if (tamper_prefix / "bin" / "kray").exists():
-                raise RuntimeError("Tampered install created kray binary before checksum gate")
-            print(f"[PASS] 5/5 Tampered archive rejected over {args.transport.upper()} (SHA-256 fail-closed)")
-        finally:
-            if t_server is not None:
-                t_server.shutdown()
-                t_server.server_close()
+        _verify_tampered_archive_rejected(
+            tamper_dir, td_path, common_env, install_text, version, args.transport
+        )
     return EX_OK
 
 
@@ -545,50 +572,69 @@ def _test_live_standard_ringbuf(cli_path: Path, port: int, minimal_env: dict[str
     print(f"[PASS] 3/5 Standard ringbuf L2-L6 stream (attach={attach_sec:.2f}s, events={len(events)}, layers={len(layers)})")
 
 
-def _test_live_uprobe_l7(cli_path: Path, uprobe_port: int, minimal_env: dict[str, str]) -> None:
+def _compile_and_start_uprobe_target(
+    work_dir: Path,
+    uprobe_port: int,
+) -> tuple[Path, subprocess.Popen[str]]:
     compiler = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
     if not compiler:
         raise RuntimeError("No C compiler (gcc/cc/clang) available to compile L7 Uprobe verification target")
 
+    src_path = work_dir / "uprobe_target.c"
+    bin_path = work_dir / "uprobe_target"
+    src_path.write_text(_UPROBE_TARGET_C, encoding="utf-8")
+    _run([compiler, "-O0", "-g", str(src_path), "-o", str(bin_path)])
+
+    target_proc = subprocess.Popen(
+        [str(bin_path), str(uprobe_port)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    time.sleep(0.2)
+    if target_proc.poll() is not None:
+        raise RuntimeError(f"Uprobe C target server exited early (rc={target_proc.returncode})")
+    return bin_path, target_proc
+
+
+def _assert_uprobe_l7_events(stdout: str, stderr: str, attach_sec: float) -> None:
+    events = _parse_json_lines(stdout)
+    l7_entries = [
+        ev for ev in events
+        if ev.get("osi") == 7 and ev.get("is_ret") == 0 and ev.get("req_id") not in (None, "", "0x0")
+    ]
+    l7_exits = [
+        ev for ev in events
+        if ev.get("osi") == 7 and ev.get("is_ret") == 1 and int(ev.get("duration_ns", 0)) >= 1_000_000
+    ]
+    matched_req_ids = {str(ev["req_id"]) for ev in l7_entries} & {str(ev["req_id"]) for ev in l7_exits}
+    if not matched_req_ids:
+        raise RuntimeError(
+            f"Expected correlated L7 Uprobe entry+exit (osi=7, duration>=1ms), "
+            f"got entries={len(l7_entries)} exits={len(l7_exits)}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+        )
+    print(
+        f"[PASS] 4/5 Real Wire-to-Code L7 Uprobe capture "
+        f"(attach={attach_sec:.2f}s, entries={len(l7_entries)}, exits={len(l7_exits)}, correlated_reqs={len(matched_req_ids)})"
+    )
+
+
+def _test_live_uprobe_l7(cli_path: Path, uprobe_port: int, minimal_env: dict[str, str]) -> None:
     with tempfile.TemporaryDirectory(prefix="kray_uprobe_gate_") as td:
-        src_path = Path(td) / "uprobe_target.c"
-        bin_path = Path(td) / "uprobe_target"
-        src_path.write_text(_UPROBE_TARGET_C, encoding="utf-8")
-        _run([compiler, "-O0", "-g", str(src_path), "-o", str(bin_path)])
-
-        target_proc = subprocess.Popen(
-            [str(bin_path), str(uprobe_port)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        time.sleep(0.2)
-        if target_proc.poll() is not None:
-            raise RuntimeError(f"Uprobe C target server exited early (rc={target_proc.returncode})")
-
-        trace_proc = subprocess.Popen(
-            _sudo_cmd(
-                str(cli_path),
-                "trace",
-                "-p",
-                str(uprobe_port),
-                "-b",
-                str(bin_path),
-                "-s",
-                "kray_probe_target",
-                "-L",
-                "7",
-                "-d",
-                "4",
-                "-j",
-            ),
-            cwd="/tmp",
-            env=minimal_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        bin_path, target_proc = _compile_and_start_uprobe_target(Path(td), uprobe_port)
+        trace_proc: subprocess.Popen[str] | None = None
         try:
+            trace_proc = subprocess.Popen(
+                _sudo_cmd(
+                    str(cli_path), "trace", "-p", str(uprobe_port), "-b", str(bin_path),
+                    "-s", "kray_probe_target", "-L", "7", "-d", "4", "-j",
+                ),
+                cwd="/tmp",
+                env=minimal_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
             attach_sec = _wait_bpf_ready(trace_proc)
             time.sleep(0.3)
             _send_http_burst(uprobe_port, count=5)
@@ -597,31 +643,13 @@ def _test_live_uprobe_l7(cli_path: Path, uprobe_port: int, minimal_env: dict[str
             if target_proc.poll() is None:
                 target_proc.terminate()
                 target_proc.wait(timeout=5)
-            if trace_proc.poll() is None:
+            if trace_proc is not None and trace_proc.poll() is None:
                 subprocess.run(_sudo_cmd("pkill", "-TERM", "-x", "kray-daemon"), check=False)
                 trace_proc.wait(timeout=5)
 
         if trace_proc.returncode != 0:
             raise RuntimeError(f"L7 Uprobe trace failed (rc={trace_proc.returncode}):\n{stderr}")
-        events = _parse_json_lines(stdout)
-        l7_entries = [
-            ev for ev in events
-            if ev.get("osi") == 7 and ev.get("is_ret") == 0 and ev.get("req_id") not in (None, "", "0x0")
-        ]
-        l7_exits = [
-            ev for ev in events
-            if ev.get("osi") == 7 and ev.get("is_ret") == 1 and int(ev.get("duration_ns", 0)) >= 1_000_000
-        ]
-        matched_req_ids = {str(ev["req_id"]) for ev in l7_entries} & {str(ev["req_id"]) for ev in l7_exits}
-        if not matched_req_ids:
-            raise RuntimeError(
-                f"Expected correlated L7 Uprobe entry+exit (osi=7, duration>=1ms), "
-                f"got entries={len(l7_entries)} exits={len(l7_exits)}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
-            )
-        print(
-            f"[PASS] 4/5 Real Wire-to-Code L7 Uprobe capture "
-            f"(attach={attach_sec:.2f}s, entries={len(l7_entries)}, exits={len(l7_exits)}, correlated_reqs={len(matched_req_ids)})"
-        )
+        _assert_uprobe_l7_events(stdout, stderr, attach_sec)
 
 
 def _test_sigint_clean_shutdown(cli_path: Path, port: int, minimal_env: dict[str, str]) -> None:

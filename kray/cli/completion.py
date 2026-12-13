@@ -2,7 +2,7 @@
 # title: kray.cli.completion
 # description: kray CLI용 zsh·bash·fish 셸 자동완성 스크립트 생성기
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

@@ -2,7 +2,7 @@
 # title: kray.symbolicator.proc_maps
 # description: Linux /proc/<PID>/maps 실행 가능(r-xp) 메모리 세그먼트 순수 파서
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

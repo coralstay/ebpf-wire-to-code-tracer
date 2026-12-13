@@ -2,7 +2,7 @@
 # title: kray.runtime.port_discovery
 # description: 0..65535 포트 명세 파서 및 활성 OS 소켓·8종 프로토콜 인벤토리 탐색기
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

@@ -3,7 +3,7 @@
 # title: ref.sync_ref
 # description: 공식 문서 스냅샷 다운로드·오픈소스 연결/동기화·업스트림 변경 감지·오프라인 검색 도구
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: active
 # created_date: '2026-12-13'
 # updated_date: '2026-12-13'

@@ -2,7 +2,7 @@
 # title: kray.runtime.c_harness_bridge
 # description: C 시뮬레이션 하네스(libtracer_kernel_sim) 원자적 컴파일 및 ctypes 브리지
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -72,6 +72,7 @@ def _compile_harness_atomically(harness_src: Path, lib_path: Path) -> bool:
         compiler_bin,
         "-std=gnu11",
         "-O2",
+        f"-I{ROOT_DIR}",
         "-fPIC",
         "-dynamiclib" if sys.platform == "darwin" else "-shared",
         str(harness_src),
@@ -141,8 +142,8 @@ def get_c_harness_lib() -> ctypes.CDLL | None:
             else "libtracer_kernel_sim.so"
         )
         lib_path = ROOT_DIR / lib_name
-        harness_src = ROOT_DIR / "kernel_sim_harness.c"
-        kernel_src = ROOT_DIR / "tracer_kernel.c"
+        harness_src = ROOT_DIR / "tests" / "native" / "kernel_sim_harness.c"
+        kernel_src = ROOT_DIR / "progs" / "tracer_kernel.c"
         if (
             _needs_rebuild(lib_path, harness_src, kernel_src)
             and harness_src.exists()

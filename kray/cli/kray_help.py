@@ -2,7 +2,7 @@
 # title: kray.cli.kray_help
 # description: 통합 메인 CLI(kray) 도움말·버전·서브커맨드 매뉴얼 렌더러
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

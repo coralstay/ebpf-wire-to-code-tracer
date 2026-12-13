@@ -9,7 +9,7 @@ version = "2.0.3"
 description = "eBPF-powered 7-layer Wire-to-Code latency tracer, Always-On log2 histogram engine, and 22-protocol dissector"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "AGPL-3.0-only" }
+license = { text = "GPL-2.0-only" }
 authors = [
   { name = "coralstay" },
 ]
@@ -19,7 +19,7 @@ classifiers = [
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Intended Audience :: System Administrators",
-  "License :: OSI Approved :: GNU Affero General Public License v3 (AGPLv3)",
+  "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
   "Operating System :: POSIX :: Linux",
   "Operating System :: MacOS",
   "Programming Language :: Python :: 3",
@@ -35,4 +35,3 @@ dependencies = []
 
 [project.scripts]
 kray = "kray.cli.kray_main:cli_main"
-krayctl = "kray.cli.krayctl_main:cli_main"

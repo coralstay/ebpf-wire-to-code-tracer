@@ -2,7 +2,7 @@
 # title: kray.cli.daemon_locator
 # description: 설치 경로·PATH·환경변수 기반 kray-daemon/tracer_daemon 바이너리 탐색 SSOT
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-13'
@@ -99,30 +99,44 @@ def _is_safe_daemon_override(raw_path: str) -> bool:
     return not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_path)
 
 
-def resolve_daemon_binary(explicit_path: str | None = None) -> Path | None:
-    """Locate an executable kray-daemon or tracer_daemon binary in deterministic priority order."""  # ---- 1
-    override = explicit_path or os.environ.get("KRAY_DAEMON")
-    if override:
-        if not _is_safe_daemon_override(override):
-            return None
-        try:
-            explicit = Path(override).expanduser().resolve()
-        except OSError:
-            return None
-        return explicit if _is_executable_file(explicit) else None
+def _resolve_explicit_daemon_override(override: str) -> Path | None:
+    if not _is_safe_daemon_override(override):
+        return None
+    try:
+        explicit = Path(override).expanduser().resolve()
+    except OSError:
+        return None
+    return explicit if _is_executable_file(explicit) else None
 
-    for sibling_dir in _iter_co_located_bin_dirs():
-        for binary_name in DAEMON_BINARY_NAMES:
-            candidate = sibling_dir / binary_name
-            if _is_executable_file(candidate):
-                return candidate
 
+def _find_daemon_in_path() -> Path | None:
     for binary_name in DAEMON_BINARY_NAMES:
         found = shutil.which(binary_name)
         if found:
             path_obj = Path(found)
             if _is_executable_file(path_obj):
                 return path_obj
+    return None
+
+
+def resolve_daemon_binary(explicit_path: str | None = None) -> Path | None:
+    """Locate an executable kray-daemon or tracer_daemon binary in deterministic priority order."""  # ---- 1
+    override = explicit_path or os.environ.get("KRAY_DAEMON")
+    if override:
+        return _resolve_explicit_daemon_override(override)
+
+    co_located = (
+        sibling_dir / binary_name
+        for sibling_dir in _iter_co_located_bin_dirs()
+        for binary_name in DAEMON_BINARY_NAMES
+    )
+    for candidate in co_located:
+        if _is_executable_file(candidate):
+            return candidate
+
+    in_path = _find_daemon_in_path()
+    if in_path is not None:
+        return in_path
 
     for candidate in _iter_standard_candidates():
         if _is_executable_file(candidate):

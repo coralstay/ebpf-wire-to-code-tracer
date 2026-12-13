@@ -2,7 +2,7 @@
 # title: kray.host_ops
 # description: 호스트 측 krayctl 서브커맨드 실행기(PEP 562 __dir__·FF-03·SSOT SSH·R1 심링크)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-11-04'
 # updated_date: '2026-12-12'
@@ -150,11 +150,13 @@ def sync_workspace(quiet_stdout: bool = False) -> int:
         return 0
     rsync_cmd = [
         "rsync", "-rlpvzc", "--delete", "-e", build_rsync_ssh_transport(),
-        "--exclude", ".git", "--exclude", "references", "--exclude", "*.dSYM",
+        "--exclude", ".git", "--exclude", "references",
+        "--exclude", "ref/local", "--exclude", "ref/oss", "--exclude", "ref/snapshots",
+        "--exclude", "*.dSYM",
         "--exclude", "__pycache__", "--exclude", ".pytest_cache",
         "--exclude", "*.so", "--exclude", "*.dylib", "--exclude", "mock_server",
         "--exclude", "tracer_daemon", "--exclude", "test_progs",
-        "--exclude", "*.o", "--exclude", "*.skel.h",
+        "--exclude", "*.o", "--exclude", "*.skel.h", "--exclude", "vmlinux.h",
         "--",
         f"{LOCAL_DIR}/", f"{target_host}:{remote_dir}/",
     ]
@@ -296,19 +298,25 @@ def cmd_trace(args: list[str]) -> int:
 
 def dispatch_proto_cli(args: list[str], *, show_banner: bool = False) -> int:
     """Normalize `proto`/`frame` subcommand arguments and invoke kray.proto.run_cli."""
-    from kray.proto import run_cli
+    from kray.proto import REGISTRY, run_cli
 
-    sub_cmd = args[0] if args else "list"
-    rest = args[1:] if len(args) > 1 else []
-    if sub_cmd in ("-h", "--help", "help") or has_help_flag(rest):
+    if not args:
+        if show_banner:
+            print_banner(sys.stderr)
+        return int(run_cli(["list"]))
+
+    first = args[0]
+    if first in ("-h", "--help", "help") and len(args) == 1:
         return help_proto()
 
-    if show_banner:
+    if show_banner and not first.startswith("-"):
         print_banner(sys.stderr)
-    if sub_cmd in _PROTO_ACTION_MAP:
-        return int(run_cli(list(_PROTO_ACTION_MAP[sub_cmd])))
-    target_proto = (rest[0] if rest else "http1") if sub_cmd in _PROTO_INSPECT_ALIASES else sub_cmd
-    return int(run_cli(["inspect", target_proto]))
+
+    normalized = ["ports", *args[1:]] if first == "port" else list(args)
+    known_cmds = frozenset(_PROTO_ACTION_MAP) | _PROTO_INSPECT_ALIASES
+    if not first.startswith("-") and first not in known_cmds and len(args) == 1 and REGISTRY.lookup(first) is not None:
+        normalized = ["inspect", first]
+    return int(run_cli(normalized))
 
 
 def cmd_proto(args: list[str]) -> int:
@@ -324,28 +332,23 @@ def cmd_chaos(args: list[str]) -> int:
     print_banner(sys.stderr)
     print(f"{palette.blue}[*] Executing Chaos Edge-Case Stress Validation Suite...{palette.reset}")
     return subprocess.run(
-        [sys.executable, str(LOCAL_DIR / "test_verification_suite.py"), "-v", "-k", "adv_04|adv_05|adv_06|adv_08"],
+        [sys.executable, str(LOCAL_DIR / "tests" / "test_verification_suite.py"), "-v", "-k", "adv_04|adv_05|adv_06|adv_08"],
         check=False,
     ).returncode
 
 
 def cmd_dashboard(args: list[str]) -> int:
     if has_help_flag(args):
-        print("Usage: krayctl dashboard")
+        print("Usage: kray dashboard")
         print("Generate HTML trace dashboard and open it in browser.")
         return EX_OK
     palette = ColorPolicy.palette_for(sys.stdout)
     print_banner(sys.stderr)
     print(f"{palette.blue}[*] Regenerating Web Dashboard and SVG Architecture Artifacts...{palette.reset}")
-    agent_script = LOCAL_DIR / "tracer_agent.py"
-    if agent_script.is_file():
-        exit_code = subprocess.run([sys.executable, str(agent_script)], check=False).returncode
-        dash_path = LOCAL_DIR / "trace_dashboard.html"
-    else:
-        from kray.cli.agent_cli import run_agent_cli
+    from kray.cli.agent_cli import run_agent_cli
 
-        exit_code = int(run_agent_cli([], prog_name="krayctl dashboard"))
-        dash_path = Path("trace_dashboard.html").resolve()
+    exit_code = int(run_agent_cli([], prog_name="kray dashboard"))
+    dash_path = Path("trace_dashboard.html").resolve()
     print(f"{palette.green}[+] Dashboard generated at: file://{dash_path}{palette.reset}")
     if exit_code == 0 and dash_path.exists() and shutil.which("open"):
         subprocess.run(["open", str(dash_path)], check=False)
@@ -354,7 +357,7 @@ def cmd_dashboard(args: list[str]) -> int:
 
 def cmd_claims(args: list[str]) -> int:
     if has_help_flag(args):
-        print("Usage: krayctl claims")
+        print("Usage: kray claims")
         print("Verify all 6 empirical hardware, BTF, JIT & CLI claims on target VM.")
         return EX_OK
     palette = ColorPolicy.palette_for(sys.stdout)
@@ -367,7 +370,7 @@ def cmd_claims(args: list[str]) -> int:
         return exit_code
     print(f"\n{palette.bold}{palette.blue}[CLAIM 6] Continuous Failure Conditions Verification Suite{palette.reset}")
     exit_code = subprocess.run(
-        [sys.executable, str(LOCAL_DIR / "test_failure_conditions.py"), "--iterations", "5"],
+        [sys.executable, str(LOCAL_DIR / "tests" / "test_failure_conditions.py"), "--iterations", "5"],
         check=False,
     ).returncode
     if exit_code == 0:
@@ -377,17 +380,17 @@ def cmd_claims(args: list[str]) -> int:
 
 def cmd_run_all(args: list[str]) -> int:
     if has_help_flag(args):
-        print("Usage: krayctl run-all")
+        print("Usage: kray run-all")
         print("Execute all 7 master automated test suites (7 master suites / 304 executed checks).")
         return EX_OK
     palette = ColorPolicy.palette_for(sys.stdout)
     print_banner(sys.stderr)
     suites = (
-        ("[SUITE 1/7] Michael Kerrisk TLPI CLI Standards & Sysexits Suite", [sys.executable, str(LOCAL_DIR / "test_cli_standards.py")]),
-        ("[SUITE 2/7] Failure Conditions 20-Iteration Continuous Reliability Suite", [sys.executable, str(LOCAL_DIR / "test_failure_conditions.py"), "--iterations", "20"]),
-        ("[SUITE 3/7] Real Packet Wire Transmission & Socket Interception Suite", [sys.executable, str(LOCAL_DIR / "test_live_packets.py")]),
-        ("[SUITE 4/7] 22-Protocol Data Frame Decode Suite", [sys.executable, str(LOCAL_DIR / "kray_proto_dissector.py"), "test"]),
-        ("[SUITE 5/7] 24-Suite Full Integration Verification Suite", [sys.executable, str(LOCAL_DIR / "test_verification_suite.py")]),
+        ("[SUITE 1/7] Michael Kerrisk TLPI CLI Standards & Sysexits Suite", [sys.executable, str(LOCAL_DIR / "tests" / "test_cli_standards.py")]),
+        ("[SUITE 2/7] Failure Conditions 20-Iteration Continuous Reliability Suite", [sys.executable, str(LOCAL_DIR / "tests" / "test_failure_conditions.py"), "--iterations", "20"]),
+        ("[SUITE 3/7] Real Packet Wire Transmission & Socket Interception Suite", [sys.executable, str(LOCAL_DIR / "tests" / "test_live_packets.py")]),
+        ("[SUITE 4/7] 22-Protocol Data Frame Decode Suite", [sys.executable, "-m", "kray", "proto", "test"]),
+        ("[SUITE 5/7] 24-Suite Full Integration Verification Suite", [sys.executable, str(LOCAL_DIR / "tests" / "test_verification_suite.py")]),
     )
     for title, command_argv in suites:
         print(f"\n{palette.bold}{palette.blue}{title}{palette.reset}")
@@ -399,15 +402,16 @@ def cmd_run_all(args: list[str]) -> int:
     if exit_code != 0:
         return exit_code
     print(f"\n{palette.bold}{palette.blue}[SUITE 7/7] Exhaustive CLI Command Scenario Matrix Verification Suite{palette.reset}")
-    exit_code = subprocess.run([sys.executable, str(LOCAL_DIR / "test_all_command_scenarios.py")], check=False).returncode
+    exit_code = subprocess.run([sys.executable, str(LOCAL_DIR / "tests" / "test_all_command_scenarios.py")], check=False).returncode
     if exit_code == 0:
         print(f"\n{palette.bold}{palette.green}ALL 7 TEST SUITES EXECUTED SUCCESSFULLY WITH 100% PASS RATE!{palette.reset}")
     return exit_code
 
 
 def _run_remote_test_script(script_name: str, use_sudo: bool = False) -> int:
+    rel_script = f"tests/{script_name}" if not script_name.startswith("tests/") else script_name
     if sys.platform.startswith("linux"):
-        command_argv = (["sudo", "--"] if use_sudo else []) + [sys.executable, str(LOCAL_DIR / script_name)]
+        command_argv = (["sudo", "--"] if use_sudo else []) + [sys.executable, str(LOCAL_DIR / rel_script)]
         return subprocess.run(command_argv, check=False).returncode
     sync_rc = sync_workspace()
     if sync_rc != 0:
@@ -415,7 +419,7 @@ def _run_remote_test_script(script_name: str, use_sudo: bool = False) -> int:
     target_host = validate_ssh_host(_active_target_host())
     remote_dir = _active_remote_dir()
     remote_prefix = "sudo python3" if use_sudo else "python3"
-    remote_cmd = f"{remote_cd_prefix(remote_dir)} && {remote_prefix} {shlex.quote(script_name)}"
+    remote_cmd = f"{remote_cd_prefix(remote_dir)} && {remote_prefix} {shlex.quote(rel_script)}"
     return subprocess.run(
         [*build_ssh_prefix(target_host), remote_cmd],
         check=False,
@@ -427,14 +431,16 @@ def _run_build_then_script(script_name: str) -> int:
     build_rc = cmd_build([])
     if build_rc != 0:
         return build_rc
-    return subprocess.run([sys.executable, str(LOCAL_DIR / script_name)], check=False).returncode
+    rel_script = script_name if script_name.startswith("tests/") else f"tests/{script_name}"
+    return subprocess.run([sys.executable, str(LOCAL_DIR / rel_script)], check=False).returncode
 
 
 def _run_local_or_remote_test(script_name: str, run_remote_flag: bool, use_sudo: bool) -> int:
     print_banner(sys.stderr)
     if run_remote_flag:
         return _run_remote_test_script(script_name, use_sudo=use_sudo)
-    return subprocess.run([sys.executable, str(LOCAL_DIR / script_name)], check=False).returncode
+    rel_script = script_name if script_name.startswith("tests/") else f"tests/{script_name}"
+    return subprocess.run([sys.executable, str(LOCAL_DIR / rel_script)], check=False).returncode
 
 
 def _select_test_mode(arg_set: set[str]) -> str:
@@ -470,7 +476,7 @@ def cmd_test(args: list[str]) -> int:
         "failure": lambda: _run_local_or_remote_test("test_failure_conditions.py", run_remote_flag, False),
         "suite": lambda: (
             print_banner(sys.stderr),
-            subprocess.run([sys.executable, str(LOCAL_DIR / "test_verification_suite.py"), "-v"], check=False).returncode,
+            subprocess.run([sys.executable, str(LOCAL_DIR / "tests" / "test_verification_suite.py"), "-v"], check=False).returncode,
         )[1],
         "live_packets": lambda: _run_local_or_remote_test("test_live_packets.py", run_remote_flag, True),
     }
@@ -522,15 +528,15 @@ def _remove_symlink_entry(dest: Path) -> bool:
 
 
 def _resolve_install_symlink_source() -> Path:
-    """Prefer ~/githubs/bin/krayctl hub when it resolves to this repo's krayctl (R1 invariant)."""  # ---- 2
-    repo_krayctl = (LOCAL_DIR / "krayctl").resolve()
-    hub_candidate = Path.home() / "githubs" / "bin" / "krayctl"
+    """Prefer ~/githubs/bin/kray hub when it resolves to this repo's bin/kray (R1 invariant)."""  # ---- 2
+    repo_kray = (LOCAL_DIR / "bin" / "kray").resolve()
+    hub_candidate = Path.home() / "githubs" / "bin" / "kray"
     try:
-        if hub_candidate.exists() and hub_candidate.resolve() == repo_krayctl:
+        if hub_candidate.exists() and hub_candidate.resolve() == repo_kray:
             return hub_candidate
     except OSError:
         pass
-    return LOCAL_DIR / "krayctl"
+    return LOCAL_DIR / "bin" / "kray"
 
 
 def cmd_install(args: list[str]) -> int:
@@ -542,29 +548,24 @@ def cmd_install(args: list[str]) -> int:
         sys.stderr.write(f"{err_palette.red}Error: Unknown install option '{bad_arg}'{err_palette.reset}\n")
         return EX_CLI_USAGE_ERROR
 
-    dest = target_dir / "krayctl"
-    src = _resolve_install_symlink_source()
-    kray_src = LOCAL_DIR / "bin" / "kray"
+    kray_dest = target_dir / "kray"
+    kray_src = _resolve_install_symlink_source()
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
-        _install_symlink_entry(src, dest)
-        if kray_src.is_file():
-            _install_symlink_entry(kray_src, target_dir / "kray")
+        _install_symlink_entry(kray_src, kray_dest)
     except (OSError, subprocess.SubprocessError) as exc:
         err_palette = ColorPolicy.palette_for(sys.stderr)
-        sys.stderr.write(f"{err_palette.red}Error: Failed to install krayctl to {dest}: {exc}{err_palette.reset}\n")
+        sys.stderr.write(f"{err_palette.red}Error: Failed to install kray to {kray_dest}: {exc}{err_palette.reset}\n")
         return EX_NOPERM
     palette = ColorPolicy.palette_for(sys.stdout)
-    print(f"{palette.green}[+] Successfully installed 'krayctl' to {dest}{palette.reset}")
-    if kray_src.is_file():
-        print(f"{palette.green}[+] Successfully installed 'kray' to {target_dir / 'kray'}{palette.reset}")
+    print(f"{palette.green}[+] Successfully installed 'kray' to {kray_dest}{palette.reset}")
     return EX_OK
 
 
 def cmd_uninstall(args: list[str]) -> int:
     if has_help_flag(args):
-        print("Usage: krayctl uninstall [--user|--system|--prefix <DIR>]")
-        print("Remove kray and krayctl symlinks from PATH (~/.local/bin, /usr/local/bin, or <DIR>/bin).")
+        print("Usage: kray uninstall [--user|--system|--prefix <DIR>]")
+        print("Remove kray symlink from PATH (~/.local/bin, /usr/local/bin, or <DIR>/bin).")
         return EX_OK
     target_dir, bad_arg = _parse_install_target_dir(args)
     if bad_arg is not None or target_dir is None:
@@ -572,23 +573,23 @@ def cmd_uninstall(args: list[str]) -> int:
         sys.stderr.write(f"{err_palette.red}Error: Unknown uninstall option '{bad_arg}'{err_palette.reset}\n")
         return EX_CLI_USAGE_ERROR
 
-    dest = target_dir / "krayctl"
     kray_dest = target_dir / "kray"
+    legacy_dest = target_dir / "krayctl"
     palette = ColorPolicy.palette_for(sys.stdout)
     try:
-        removed_ctl = _remove_symlink_entry(dest)
         removed_kray = _remove_symlink_entry(kray_dest)
+        removed_legacy = _remove_symlink_entry(legacy_dest)
     except (OSError, subprocess.SubprocessError) as exc:
         err_palette = ColorPolicy.palette_for(sys.stderr)
-        sys.stderr.write(f"{err_palette.red}Error: Failed to uninstall krayctl from {dest}: {exc}{err_palette.reset}\n")
+        sys.stderr.write(f"{err_palette.red}Error: Failed to uninstall kray from {kray_dest}: {exc}{err_palette.reset}\n")
         return EX_NOPERM
-    if not removed_ctl and not removed_kray:
-        print(f"{palette.yellow}[-] 'krayctl' not found in {target_dir}{palette.reset}")
+    if not removed_kray and not removed_legacy:
+        print(f"{palette.yellow}[-] 'kray' not found in {target_dir}{palette.reset}")
         return EX_OK
-    if removed_ctl:
-        print(f"{palette.green}[+] Successfully uninstalled 'krayctl' from {dest}{palette.reset}")
     if removed_kray:
         print(f"{palette.green}[+] Successfully uninstalled 'kray' from {kray_dest}{palette.reset}")
+    if removed_legacy:
+        print(f"{palette.green}[+] Cleaned legacy 'krayctl' symlink from {legacy_dest}{palette.reset}")
     return EX_OK
 
 

@@ -1,13 +1,9 @@
-# Reference materials (large PDFs, kernel source trees, external docs)
-/references/*
-!/references/*.md
-!/references/specifications/
-!/references/kernel_architecture/
-!/references/ebpf_internals/
-!/references/runtime_abi/
-!/references/audit_and_verification/
-!/references/experiment_archives/
-/references/experiment_archives/raw_transcripts/*.jsonl
+# Local raw transcripts & generated root outputs
+/docs/experiment_archives/raw_transcripts/*.jsonl
+/ai_diagnosis*.json
+/trace_*.dot
+/trace_*.svg
+/trace_dashboard.html
 
 # Python & C/BPF build artifacts
 __pycache__/
@@ -49,6 +45,7 @@ mock_server
 # 에이전트 보고서·서브에이전트 프롬프트·.agents 초안(로컬 경로·VM 정보·세션 ID 포함)은 로컬에만 둔다.
 /archive/
 
-# 외부 공식 원전 스냅샷 및 로컬 오픈소스 복제본 (python3 ref/sync_ref.py fetch 로 재현)
+# 외부 공식 원전 스냅샷, 로컬 오픈소스 복제본 및 대용량 커널/PDF 아카이브 (python3 ref/sync_ref.py fetch 로 재현)
 /ref/snapshots/
 /ref/oss/
+/ref/local/

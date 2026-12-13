@@ -2,8 +2,8 @@
 # title: playground.catalog_1000
 # description: 10개 계층·도메인 트랙 × 100개 = 1,000개 구조화 eBPF 장난감놀이 시나리오 생성·색인 엔진
 # authors: [antigravity]
-# license: AGPL-3.0-only
-# status: active
+# license: GPL-2.0-only
+# status: draft
 # created_date: '2026-12-13'
 # updated_date: '2026-12-13'
 # ---
@@ -606,17 +606,17 @@ def _build_cli_track() -> list[PlaygroundScenario]:
         ("원전·아카이브", "ref/sync_ref.py search BPF_MAP_TYPE_SK_STORAGE", "python3 ref/sync_ref.py search BPF_MAP_TYPE_SK_STORAGE", ["ref/sync_ref.py", "search", "BPF_MAP_TYPE_SK_STORAGE"], 0, ["BPF_MAP_TYPE_SK_STORAGE"], "소켓 로컬 스토리지 공식 문서를 오프라인 검색합니다."),
         ("원전·아카이브", "프롬프트 아카이브 프라이버시 무결성 검증", "python3 scripts/export_prompts_archive.py verify", ["scripts/export_prompts_archive.py", "verify"], 0, ["0 secrets"], "5개 세션 프롬프트/출력 아카이브의 민감정보 0건 무결성을 검증합니다."),
         ("원전·아카이브", "프롬프트 아카이브 오프라인 검색(DRAFT-3)", "python3 scripts/export_prompts_archive.py search DRAFT-3", ["scripts/export_prompts_archive.py", "search", "DRAFT-3"], 0, ["05_cli_release_ref_c98dc3dd.md"], "전체 5개 세션 대화록에서 핵심 키워드를 즉시 검색합니다."),
-        ("하위호환 krayctl", "krayctl verify list 100대 랩 목록 조회", "./krayctl verify list", ["krayctl", "verify", "list"], 0, ["SCENARIOS", "1"], "기존 krayctl CLI와의 100% 하위 호환성과 100대 랩 목록 출력을 검증합니다."),
-        ("하위호환 krayctl", "krayctl verify incidents 실무 장애 20선 조회", "./krayctl verify incidents", ["krayctl", "verify", "incidents"], 0, ["INCIDENT", "inc"], "실무 장애 20선(inc1..inc20) 카탈로그 출력을 검증합니다."),
-        ("하위호환 krayctl", "krayctl --help 레거시 호환 도움말", "./krayctl --help", ["krayctl", "--help"], 0, ["verify", "trace"], "krayctl 메인 도움말 출력을 검증합니다."),
-        ("하위호환 krayctl", "krayctl verify --help 검증 옵션 안내", "./krayctl verify --help", ["krayctl", "verify", "--help"], 0, ["--live"], "verify --live 및 시나리오별 실행 안내를 검증합니다."),
-        ("하위호환 krayctl", "krayctl proto list 호환 프로토콜 조회", "./krayctl proto list", ["krayctl", "proto", "list"], 0, ["HTTP/2"], "krayctl 경유 프로토콜 목록 호환성을 검증합니다."),
-        ("하위호환 krayctl", "krayctl status --help 호환 도움말", "./krayctl status --help", ["krayctl", "status", "--help"], 0, ["status"], "krayctl status 도움말을 검증합니다."),
-        ("하위호환 krayctl", "krayctl selftest --help 셀프테스트 안내", "./krayctl selftest --help", ["krayctl", "selftest", "--help"], 0, ["selftest"], "7개 BPF 스켈레톤 C 셀프테스트 도움말을 확인합니다."),
-        ("하위호환 krayctl", "krayctl dashboard --help 대시보드 안내", "./krayctl dashboard --help", ["krayctl", "dashboard", "--help"], 0, ["dashboard"], "웹 대시보드 생성 도움말을 확인합니다."),
-        ("하위호환 krayctl", "krayctl claims --help 6대 실증 안내", "./krayctl claims --help", ["krayctl", "claims", "--help"], 0, ["claims"], "6대 하드웨어·커널 실증 도움말을 확인합니다."),
-        ("하위호환 krayctl", "krayctl sync --help VM 동기화 안내", "./krayctl sync --help", ["krayctl", "sync", "--help"], 0, ["sync"], "원격 VM rsync 동기화 도움말을 확인합니다."),
-        ("하위호환 krayctl", "krayctl build --help VM 빌드 안내", "./krayctl build --help", ["krayctl", "build", "--help"], 0, ["build"], "원격 VM eBPF 빌드 도움말을 확인합니다."),
+        ("통합 kray CLI", "kray verify list 100대 랩 목록 조회", "kray verify list", ["bin/kray", "verify", "list"], 0, ["SCENARIOS", "1"], "통합 kray CLI에서 100대 랩 목록 출력을 검증합니다."),
+        ("통합 kray CLI", "kray verify incidents 실무 장애 20선 조회", "kray verify incidents", ["bin/kray", "verify", "incidents"], 0, ["INCIDENT", "inc"], "실무 장애 20선(inc1..inc20) 카탈로그 출력을 검증합니다."),
+        ("통합 kray CLI", "kray --help 통합 도움말", "kray --help", ["bin/kray", "--help"], 0, ["verify", "trace"], "kray 메인 도움말 출력을 검증합니다."),
+        ("통합 kray CLI", "kray verify --help 검증 옵션 안내", "kray verify --help", ["bin/kray", "verify", "--help"], 0, ["--live"], "verify --live 및 시나리오별 실행 안내를 검증합니다."),
+        ("통합 kray CLI", "kray proto list 통합 프로토콜 조회", "kray proto list", ["bin/kray", "proto", "list"], 0, ["HTTP/2"], "kray 경유 프로토콜 목록 출력을 검증합니다."),
+        ("통합 kray CLI", "kray status --help 상태 점검 도움말", "kray status --help", ["bin/kray", "status", "--help"], 0, ["status"], "kray status 도움말을 검증합니다."),
+        ("통합 kray CLI", "kray selftest --help 셀프테스트 안내", "kray selftest --help", ["bin/kray", "selftest", "--help"], 0, ["selftest"], "7개 BPF 스켈레톤 C 셀프테스트 도움말을 확인합니다."),
+        ("통합 kray CLI", "kray dashboard --help 대시보드 안내", "kray dashboard --help", ["bin/kray", "dashboard", "--help"], 0, ["dashboard"], "웹 대시보드 생성 도움말을 확인합니다."),
+        ("통합 kray CLI", "kray claims --help 6대 실증 안내", "kray claims --help", ["bin/kray", "claims", "--help"], 0, ["claims"], "6대 하드웨어·커널 실증 도움말을 확인합니다."),
+        ("통합 kray CLI", "kray sync --help VM 동기화 안내", "kray sync --help", ["bin/kray", "sync", "--help"], 0, ["sync"], "원격 VM rsync 동기화 도움말을 확인합니다."),
+        ("통합 kray CLI", "kray build --help VM 빌드 안내", "kray build --help", ["bin/kray", "build", "--help"], 0, ["build"], "원격 VM eBPF 빌드 도움말을 확인합니다."),
     )
 
     for cat, title, cmd, argv, expected_rc, must_contain, learning in direct_cli_cases:
@@ -659,17 +659,17 @@ def _build_cli_track() -> list[PlaygroundScenario]:
                 concept=f"장애 증상: {sc['symptom']} | 커널 프로브: {sc['probe']}",
                 kernel_hook=str(sc["probe"])[:90],
                 exec_mode="cli_live",
-                command=f"./krayctl verify {lab_id}",
+                command=f"kray verify {lab_id}",
                 expected_input={"lab_id": lab_id, "layer": sc["layer"], "live_cmd": sc["manual_cmd"]},
                 expected_output={
                     "exit_code": 0,
-                    "must_contain": [sc["title"][:24], f"./krayctl verify {lab_id} --live"],
+                    "must_contain": [sc["title"][:24], f"kray verify {lab_id} --live"],
                     "live_expect_stdout": list(sc.get("expect_stdout", [])),
                 },
-                learning_point=f"로컬에서는 브리핑·예상 출력을 즉시 확인하고, 리눅스 VM 연결 시 `./krayctl verify {lab_id} --live`로 실커널 검증을 실행합니다.",
+                learning_point=f"로컬에서는 브리핑·예상 출력을 즉시 확인하고, 리눅스 VM 연결 시 `kray verify {lab_id} --live`로 실커널 검증을 실행합니다.",
                 runner_spec={
                     "kind": "cli_live",
-                    "argv": ["krayctl", "verify", str(lab_id)],
+                    "argv": ["bin/kray", "verify", str(lab_id)],
                     "expected_rc": 0,
                     "must_contain": [f"verify {lab_id} --live"],
                 },
@@ -747,5 +747,8 @@ def search_catalog(
     return out
 
 
-# ---- 1: 10개 카테고리 × 10개 변형 조합으로 트랙당 정확히 100개(총 1,000개)의 비중복 시나리오를 결정론적으로 생성한다.
-# ---- 2: kray.proto.catalog.REGISTRY의 실제 등록 프로토콜 30종을 직접 순회해 허구 프로토콜이 섞이지 않도록 보장한다.
+# ======== 노트 ========
+# 1 10x10 결정론적 매트릭스 생성
+#   설명: 10개 카테고리 × 10개 변형 조합으로 트랙당 정확히 100개(총 1,000개)의 비중복 시나리오를 결정론적으로 생성한다.
+# 2 정본 프로토콜 레지스트리 직접 순회
+#   설명: kray.proto.catalog.REGISTRY의 실제 등록 프로토콜 30종을 직접 순회해 허구 프로토콜이 섞이지 않도록 보장한다.

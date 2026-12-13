@@ -10,23 +10,56 @@
 
 #include "kray_common.h"
 
-static __always_inline void record_sock_req(
-    struct sock *sk, u64 req_id, u64 now, u32 tgid, u32 tid,
-    u32 ptid, u32 otid, u8 proto, u8 family)
+static __always_inline void consume_tcp_recvmsg_ingress(
+    struct sock *sk,
+    const struct flow_key_t *key,
+    struct flow_state_t *state,
+    struct tid_ctx_t *tctx,
+    u32 tgid,
+    u32 tid,
+    u64 bind_now,
+    u64 sreq_now,
+    u64 payload_bytes)
 {
-    if (!sk || !req_id)
-        return;
-    u64 sk_key = (u64)sk;
-    struct sock_req_state_t sreq = {};
-    sreq.req_id      = req_id;
-    sreq.ts          = now;
-    sreq.pid         = tgid;
-    sreq.tid         = tid;
-    sreq.parent_tid  = ptid;
-    sreq.origin_tid  = otid;
-    sreq.flow_proto  = proto;
-    sreq.flow_family = family;
-    sock_req_map.update(&sk_key, &sreq);
+    state->consumed     = 1;
+    state->pid          = tgid;
+    state->tid          = tid;
+    tctx->req_id        = state->req_id;
+    tctx->last_stage_ts = bind_now;
+    tctx->req_start_ts  = bind_now;
+    tctx->saddr         = key->saddr;
+    tctx->daddr         = key->daddr;
+    tctx->sport         = key->sport;
+    tctx->dport         = key->dport;
+    tctx->flow_proto    = IPPROTO_TCP;
+    tctx->flow_family   = key->family;
+    tctx->handoff_unconfirmed = 0;
+    {
+        u64 sk_k = (u64)sk;
+        u8 role_s = SOCK_ROLE_SERVER;
+        sock_role_map.update(&sk_k, &role_s);
+    }
+
+    u64 dwell_ns = (state->tcp_rcv_ts && bind_now > state->tcp_rcv_ts)
+                       ? (bind_now - state->tcp_rcv_ts)
+                       : 0ULL;
+    if (tctx->call_depth == 0) {
+        publish_handoff_slot_ex(
+            tgid, state->req_id, bind_now, bind_now, tid,
+            key->saddr, key->daddr, key->sport, key->dport,
+            (u8)bpf_get_smp_processor_id(), IPPROTO_TCP, key->family);
+        tctx->handoff_state = 1;
+    } else {
+        tctx->handoff_state = 2;
+    }
+
+    record_sock_req(sk, state->req_id, sreq_now, tgid, tid, 0, tid, IPPROTO_TCP, key->family);
+    record_meta_maps(state->req_id, key->saddr, key->daddr, key->sport, key->dport, key->family, IPPROTO_TCP);
+    emit_kray_event(
+        state->req_id, payload_bytes, bind_now, dwell_ns,
+        tgid, tid, 0,
+        key->saddr, key->daddr, key->sport, key->dport,
+        LAYER_USER_ENTRY, 0, OSI_L4_SOCKET, state->tcp_flags);
 }
 
 SEC("kprobe/tcp_recvmsg")
@@ -136,42 +169,8 @@ int kprobe__tcp_recvmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
      * and kretprobe__skb_copy_datagram_iter / kretprobe__tcp_recvmsg will consume it after sk_wait_data(). */
     if (state && state->consumed == 0 && state->tcp_rcv_ts != 0) {
         u64 now = bpf_ktime_get_ns();
-        state->consumed = 1;
-        state->pid      = tgid;
-        state->tid      = tid;
-        tctx->req_id        = state->req_id;
-        tctx->last_stage_ts = now;
-        tctx->req_start_ts  = now;
-        tctx->saddr         = key.saddr;
-        tctx->daddr         = key.daddr;
-        tctx->sport         = key.sport;
-        tctx->dport         = key.dport;
-        tctx->flow_proto    = IPPROTO_TCP;
-        tctx->flow_family   = key.family;
-        tctx->handoff_unconfirmed = 0;
-        {
-            u8 role_s = SOCK_ROLE_SERVER;
-            sock_role_map.update(&sk_key, &role_s);
-        }
-
-        u64 dwell_ns = state->tcp_rcv_ts ? (now - state->tcp_rcv_ts) : 0ULL;
-        if (tctx->call_depth == 0) {
-            publish_handoff_slot_ex(
-                tgid, state->req_id, now, now, tid,
-                key.saddr, key.daddr, key.sport, key.dport,
-                (u8)bpf_get_smp_processor_id(), IPPROTO_TCP, key.family);
-            tctx->handoff_state = 1;
-        } else {
-            tctx->handoff_state = 2;
-        }
-
-        record_sock_req(sk, state->req_id, now, tgid, tid, 0, tid, IPPROTO_TCP, key.family);
-        record_meta_maps(state->req_id, key.saddr, key.daddr, key.sport, key.dport, key.family, IPPROTO_TCP);
-        emit_kray_event(
-            state->req_id, (u64)state->pkt_len, now, dwell_ns,
-            tgid, tid, 0,
-            key.saddr, key.daddr, key.sport, key.dport,
-            LAYER_USER_ENTRY, 0, OSI_L4_SOCKET, state->tcp_flags);
+        consume_tcp_recvmsg_ingress(
+            sk, &key, state, tctx, tgid, tid, now, now, (u64)state->pkt_len);
     }
     return 0;
 }
@@ -199,43 +198,8 @@ int kretprobe__tcp_recvmsg(struct pt_regs *ctx)
         struct flow_state_t *state = ingress_flow_map.lookup(&key);
         if (state && state->consumed == 0) {
             u64 now = bpf_ktime_get_ns();
-            state->consumed = 1;
-            state->pid      = tgid;
-            state->tid      = tid;
-            tctx->req_id        = state->req_id;
-            tctx->last_stage_ts = now;
-            tctx->req_start_ts  = now;
-            tctx->saddr         = key.saddr;
-            tctx->daddr         = key.daddr;
-            tctx->sport         = key.sport;
-            tctx->dport         = key.dport;
-            tctx->flow_proto    = IPPROTO_TCP;
-            tctx->flow_family   = key.family;
-            tctx->handoff_unconfirmed = 0;
-            {
-                u64 sk_k = (u64)sk;
-                u8 role_s = SOCK_ROLE_SERVER;
-                sock_role_map.update(&sk_k, &role_s);
-            }
-
-            u64 dwell_ns = state->tcp_rcv_ts ? (now - state->tcp_rcv_ts) : 0ULL;
-            if (tctx->call_depth == 0) {
-                publish_handoff_slot_ex(
-                    tgid, state->req_id, now, now, tid,
-                    key.saddr, key.daddr, key.sport, key.dport,
-                    (u8)bpf_get_smp_processor_id(), IPPROTO_TCP, key.family);
-                tctx->handoff_state = 1;
-            } else {
-                tctx->handoff_state = 2;
-            }
-
-            record_sock_req(sk, state->req_id, now, tgid, tid, 0, tid, IPPROTO_TCP, key.family);
-        record_meta_maps(state->req_id, key.saddr, key.daddr, key.sport, key.dport, key.family, IPPROTO_TCP);
-            emit_kray_event(
-                state->req_id, (u64)copied, now, dwell_ns,
-                tgid, tid, 0,
-                key.saddr, key.daddr, key.sport, key.dport,
-                LAYER_USER_ENTRY, 0, OSI_L4_SOCKET, state->tcp_flags);
+            consume_tcp_recvmsg_ingress(
+                sk, &key, state, tctx, tgid, tid, now, now, (u64)copied);
         }
     }
     return 0;
@@ -302,45 +266,8 @@ int kretprobe__skb_copy_datagram_iter(struct pt_regs *ctx)
             if (state->tcp_rcv_ts != 0 && tctx->copy_enter_ts < state->tcp_rcv_ts)
                 tctx->copy_enter_ts = now;
             u64 bind_now = tctx->copy_enter_ts;
-            state->consumed     = 1;
-            state->pid          = tgid;
-            state->tid          = tid;
-            tctx->req_id        = state->req_id;
-            tctx->last_stage_ts = bind_now;
-            tctx->req_start_ts  = bind_now;
-            tctx->saddr         = key.saddr;
-            tctx->daddr         = key.daddr;
-            tctx->sport         = key.sport;
-            tctx->dport         = key.dport;
-            tctx->flow_proto    = IPPROTO_TCP;
-            tctx->flow_family   = key.family;
-            tctx->handoff_unconfirmed = 0;
-            {
-                u64 sk_k = (u64)sk;
-                u8 role_s = SOCK_ROLE_SERVER;
-                sock_role_map.update(&sk_k, &role_s);
-            }
-
-            u64 dwell_ns = (state->tcp_rcv_ts && bind_now > state->tcp_rcv_ts)
-                               ? (bind_now - state->tcp_rcv_ts)
-                               : 0ULL;
-            if (tctx->call_depth == 0) {
-                publish_handoff_slot_ex(
-                    tgid, state->req_id, bind_now, bind_now, tid,
-                    key.saddr, key.daddr, key.sport, key.dport,
-                    (u8)bpf_get_smp_processor_id(), IPPROTO_TCP, key.family);
-                tctx->handoff_state = 1;
-            } else {
-                tctx->handoff_state = 2;
-            }
-
-            record_sock_req(sk, state->req_id, now, tgid, tid, 0, tid, IPPROTO_TCP, key.family);
-        record_meta_maps(state->req_id, key.saddr, key.daddr, key.sport, key.dport, key.family, IPPROTO_TCP);
-            emit_kray_event(
-                state->req_id, (u64)tctx->copied_bytes, bind_now, dwell_ns,
-                tgid, tid, 0,
-                key.saddr, key.daddr, key.sport, key.dport,
-                LAYER_USER_ENTRY, 0, OSI_L4_SOCKET, state->tcp_flags);
+            consume_tcp_recvmsg_ingress(
+                sk, &key, state, tctx, tgid, tid, bind_now, now, (u64)tctx->copied_bytes);
         }
     }
 
@@ -568,6 +495,55 @@ int kprobe__tcp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
     return 0;
 }
 
+static __always_inline void cleanup_completed_tcp_sendmsg(
+    struct tid_ctx_t *tctx, u32 tgid, u32 tid)
+{
+    u64 completed_req_id = tctx->req_id;
+    u32 ptid = tctx->parent_tid;
+    u32 otid = tctx->origin_tid;
+    retire_handoff_slot(tgid, completed_req_id);
+    if (ptid != 0 && ptid != tid) {
+        struct tid_ctx_t *pctx = active_ctx_map.lookup(&ptid);
+        if (pctx && pctx->req_id == completed_req_id)
+            active_ctx_map.delete(&ptid);
+    }
+    if (otid != 0 && otid != tid && otid != ptid) {
+        struct tid_ctx_t *octx = active_ctx_map.lookup(&otid);
+        if (octx && octx->req_id == completed_req_id)
+            active_ctx_map.delete(&otid);
+    }
+    struct flow_key_t eg_key = {};
+    eg_key.saddr  = tctx->saddr;
+    eg_key.daddr  = tctx->daddr;
+    eg_key.sport  = tctx->sport;
+    eg_key.dport  = tctx->dport;
+    eg_key.proto  = IPPROTO_TCP;
+    eg_key.family = tctx->flow_family ? tctx->flow_family : AF_INET;
+    egress_flow_map.delete(&eg_key);
+    if (!tctx->flow_family) {
+        eg_key.family = AF_INET6;
+        egress_flow_map.delete(&eg_key);
+    }
+    if (completed_req_id != 0)
+        req_exemplar_map.delete(&completed_req_id);
+
+    struct flow_key_t ing_key = {};
+    ing_key.saddr  = tctx->daddr;
+    ing_key.daddr  = tctx->saddr;
+    ing_key.sport  = tctx->dport;
+    ing_key.dport  = tctx->sport;
+    ing_key.proto  = IPPROTO_TCP;
+    ing_key.family = AF_INET;
+    ingress_flow_map.delete(&ing_key);
+    ing_key.family = AF_INET6;
+    ingress_flow_map.delete(&ing_key);
+
+    if (tctx->call_depth == 0)
+        active_ctx_map.delete(&tid);
+    else
+        tctx->in_target_sendmsg = 2;
+}
+
 SEC("kretprobe/tcp_sendmsg")
 int kretprobe__tcp_sendmsg(struct pt_regs *ctx)
 {
@@ -600,50 +576,7 @@ int kretprobe__tcp_sendmsg(struct pt_regs *ctx)
                 tctx->saddr, tctx->daddr, tctx->sport, tctx->dport,
                 LAYER_USER_EXIT, 1, OSI_L4_SOCKET, tctx->flags);
         }
-        u64 completed_req_id = tctx->req_id;
-        u32 ptid = tctx->parent_tid;
-        u32 otid = tctx->origin_tid;
-        retire_handoff_slot(tgid, completed_req_id);
-        if (ptid != 0 && ptid != tid) {
-            struct tid_ctx_t *pctx = active_ctx_map.lookup(&ptid);
-            if (pctx && pctx->req_id == completed_req_id)
-                active_ctx_map.delete(&ptid);
-        }
-        if (otid != 0 && otid != tid && otid != ptid) {
-            struct tid_ctx_t *octx = active_ctx_map.lookup(&otid);
-            if (octx && octx->req_id == completed_req_id)
-                active_ctx_map.delete(&otid);
-        }
-        struct flow_key_t eg_key = {};
-        eg_key.saddr  = tctx->saddr;
-        eg_key.daddr  = tctx->daddr;
-        eg_key.sport  = tctx->sport;
-        eg_key.dport  = tctx->dport;
-        eg_key.proto  = IPPROTO_TCP;
-        eg_key.family = tctx->flow_family ? tctx->flow_family : AF_INET;
-        egress_flow_map.delete(&eg_key);
-        if (!tctx->flow_family) {
-            eg_key.family = AF_INET6;
-            egress_flow_map.delete(&eg_key);
-        }
-        if (completed_req_id != 0)
-            req_exemplar_map.delete(&completed_req_id);
-
-        struct flow_key_t ing_key = {};
-        ing_key.saddr  = tctx->daddr;
-        ing_key.daddr  = tctx->saddr;
-        ing_key.sport  = tctx->dport;
-        ing_key.dport  = tctx->sport;
-        ing_key.proto  = IPPROTO_TCP;
-        ing_key.family = AF_INET;
-        ingress_flow_map.delete(&ing_key);
-        ing_key.family = AF_INET6;
-        ingress_flow_map.delete(&ing_key);
-
-        if (tctx->call_depth == 0)
-            active_ctx_map.delete(&tid);
-        else
-            tctx->in_target_sendmsg = 2;
+        cleanup_completed_tcp_sendmsg(tctx, tgid, tid);
     }
     return 0;
 }

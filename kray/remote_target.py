@@ -3,7 +3,7 @@
 # title: kray.remote_target
 # description: Rocky Linux 9.8 게스트 원격 실행 파사드 및 진입점(L3 kray.cli·L2 bpf_map_ops 위임)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-11-04'
 # updated_date: '2026-12-12'
@@ -152,19 +152,19 @@ def remote_build() -> int:
     with open("tracer_kernel.skel.h", "wb") as skel_out:
         subprocess.run(["bpftool", "gen", "skeleton", "tracer_kernel_bpf.o"], stdout=skel_out, check=True)
     print("[*] Compiling test_progs, tracer_daemon, libtracer_kernel_sim.so, and mock binaries...")
-    subprocess.run(["gcc", "-std=gnu11", "-O2", "-Wall", "-Werror", "-fPIC", "-shared", "kernel_sim_harness.c", "-o", "libtracer_kernel_sim.so"], check=True)
-    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "test_progs.c", "-lbpf", "-lelf", "-lz", "-o", "test_progs"], check=True)
-    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "tracer_daemon.c", "-lbpf", "-lelf", "-lz", "-o", "tracer_daemon"], check=True)
-    subprocess.run(["g++", "-std=c++17", "-O0", "-g", "-Wall", "-Werror", "-fno-inline", "-fno-omit-frame-pointer", "-fPIC", "-shared", "libcrypto_mock.cpp", "-o", "libcrypto_mock.so"], check=True)
+    subprocess.run(["gcc", "-std=gnu11", "-O2", "-Wall", "-Werror", "-I.", "-fPIC", "-shared", "tests/native/kernel_sim_harness.c", "-o", "libtracer_kernel_sim.so"], check=True)
+    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", "tests/native/test_progs.c", "-lbpf", "-lelf", "-lz", "-o", "test_progs"], check=True)
+    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", "daemon/tracer_daemon.c", "-lbpf", "-lelf", "-lz", "-o", "tracer_daemon"], check=True)
+    subprocess.run(["g++", "-std=c++17", "-O0", "-g", "-Wall", "-Werror", "-fno-inline", "-fno-omit-frame-pointer", "-fPIC", "-shared", "tests/native/libcrypto_mock.cpp", "-o", "libcrypto_mock.so"], check=True)
     subprocess.run(["strip", "-x", "libcrypto_mock.so"], check=True)
-    subprocess.run(["g++", "-std=c++17", "-O0", "-g", "-Wall", "-Werror", "-fno-inline", "-fno-omit-frame-pointer", "-pthread", "mock_server.cpp", "-ldl", "-o", "mock_server"], check=True)
+    subprocess.run(["g++", "-std=c++17", "-O0", "-g", "-Wall", "-Werror", "-fno-inline", "-fno-omit-frame-pointer", "-pthread", "tests/native/mock_server.cpp", "-ldl", "-o", "mock_server"], check=True)
     print("[+] Remote build completed successfully!")
     return 0
 
 
 def remote_selftest(layer_filter: str = "all") -> int:
     os.chdir(WORKSPACE_DIR)
-    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "test_progs.c", "-lbpf", "-lelf", "-lz", "-o", "test_progs"], check=True)
+    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", "tests/native/test_progs.c", "-lbpf", "-lelf", "-lz", "-o", "test_progs"], check=True)
     return subprocess.run(["sudo", "./test_progs", layer_filter], check=False).returncode
 
 
@@ -204,7 +204,10 @@ def remote_check_artifacts() -> int:
 
 def remote_test_sigkill_recovery() -> int:
     os.chdir(WORKSPACE_DIR)
-    subprocess.run(["gcc", "-O2", "-g", "tracer_daemon.c", "-lbpf", "-lelf", "-lz", "-o", "tracer_daemon"], check=True)
+    subprocess.run(
+        ["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", "daemon/tracer_daemon.c", "-lbpf", "-lelf", "-lz", "-o", "tracer_daemon"],
+        check=True,
+    )
     first_daemon = subprocess.Popen(
         ["sudo", "./tracer_daemon", "-p", "8080", "-i", "lo"],
         stdout=subprocess.DEVNULL,

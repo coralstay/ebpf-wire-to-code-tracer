@@ -2,7 +2,7 @@
 # title: kray.transport.safe_regex
 # description: ReDoS(중첩 수량자·길이 상한) 방어 정규식 검증 및 컴파일 유틸리티
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

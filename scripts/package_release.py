@@ -3,7 +3,7 @@
 # title: scripts.package_release
 # description: GitHub Releases용 멀티 아키텍처 kray tar.gz 아카이브 및 SHA256SUMS 생성기
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-13'
 # updated_date: '2026-12-13'
@@ -98,7 +98,6 @@ def _stage_release_tree(
 
     shutil.copytree(ROOT_DIR / "kray", lib_pkg_dir, ignore=_ignore_package_junk)
     _copy_executable(ROOT_DIR / "bin" / "kray", bin_dir / "kray")
-    _copy_executable(ROOT_DIR / "krayctl", bin_dir / "krayctl")
 
     if daemon_bin is not None:
         _copy_executable(daemon_bin, bin_dir / "kray-daemon")

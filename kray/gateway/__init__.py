@@ -2,7 +2,7 @@
 # title: kray.gateway
 # description: L3 MCP·REST·TUI 게이트웨이 서브패키지 PEP 562 지연 파사드
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

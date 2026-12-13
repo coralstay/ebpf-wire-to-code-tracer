@@ -2,7 +2,7 @@
 # title: kray.cli.kray_main
 # description: 독립 설치형 대표 CLI `kray` 최상위 지연 디스패처(--host/--daemon·전 서브커맨드 통합)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -177,6 +177,12 @@ def _build_command_dispatch(opts: GlobalCliOptions) -> dict[str, Callable[[list[
         "completion": lambda rest: int(_load_attr("kray.cli.completion", "run_completion")(rest)),
         "verify": lambda rest: int(_load_attr("kray.verify_scenarios", "run_verify")(rest, _load_attr("kray.host_ops", "cmd_trace"))),
         "selftest": lambda rest: int(_load_attr("kray.host_ops", "cmd_selftest")(rest)),
+        "build": lambda rest: int(_load_attr("kray.host_ops", "cmd_build")(rest)),
+        "sync": lambda rest: int(_load_attr("kray.host_ops", "cmd_sync")(rest)),
+        "test": lambda rest: int(_load_attr("kray.host_ops", "cmd_test")(rest)),
+        "chaos": lambda rest: int(_load_attr("kray.host_ops", "cmd_chaos")(rest)),
+        "claims": lambda rest: int(_load_attr("kray.host_ops", "cmd_claims")(rest)),
+        "run-all": lambda rest: int(_load_attr("kray.host_ops", "cmd_run_all")(rest)),
         "install": lambda rest: _cmd_install_unified(rest, uninstall=False),
         "uninstall": lambda rest: _cmd_install_unified(rest, uninstall=True),
     }

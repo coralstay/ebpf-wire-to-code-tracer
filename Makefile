@@ -26,7 +26,7 @@ ARCH ?= $(DETECTED_ARCH)
 TARGET_ARCH ?= -D__TARGET_ARCH_$(ARCH)
 
 ROOT_DIR := $(shell pwd)
-REF_BTF_DIR := $(ROOT_DIR)/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers
+REF_BTF_DIR := $(ROOT_DIR)/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers
 VMLINUX_DIR := $(if $(wildcard $(REF_BTF_DIR)/vmlinux.h),$(REF_BTF_DIR),$(ROOT_DIR))
 VMLINUX_H := $(VMLINUX_DIR)/vmlinux.h
 
@@ -54,7 +54,7 @@ LIBDIR := $(DESTDIR)$(PREFIX)/lib/kray
 COMPDIR_ZSH := $(DESTDIR)$(PREFIX)/share/zsh/site-functions
 COMPDIR_BASH := $(DESTDIR)$(PREFIX)/share/bash-completion/completions
 
-PROGS_SRCS := progs/kray_common.h $(wildcard progs/*.bpf.c)
+PROGS_SRCS := $(wildcard progs/*.h) $(wildcard progs/*.bpf.c)
 
 all: bpf mock-binaries sim-lib $(LINUX_BINS)
 
@@ -73,7 +73,7 @@ $(ROOT_DIR)/vmlinux.h:
 	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $@.tmp && mv $@.tmp $@
 	@echo "Generated CO-RE BTF header from running kernel: $@"
 
-tracer_kernel_bpf.o: tracer_kernel.c kray_bpf_core_compat.h $(PROGS_SRCS) $(VMLINUX_H)
+tracer_kernel_bpf.o: progs/tracer_kernel.c progs/kray_bpf_core_compat.h $(PROGS_SRCS) $(VMLINUX_H)
 	$(MAKE) -C progs all
 	@if [ -n "$(BPFTOOL)" ] && { [ -x "$(BPFTOOL)" ] || command -v "$(BPFTOOL)" >/dev/null 2>&1; }; then \
 		$(BPFTOOL) gen object $@ \
@@ -103,46 +103,46 @@ tracer_kernel.skel.h: tracer_kernel_bpf.o
 progs-skeletons:
 	$(MAKE) -C progs all
 
-tracer_daemon: tracer_daemon.c tracer_kernel.skel.h daemon/daemon_types.h daemon/daemon_preflight.h daemon/daemon_sweeper.h daemon/daemon_hist.h daemon/daemon_formatter.h $(PROGS_SRCS)
-	$(CC) -O2 -g -Wall -Werror $(KRAY_DAEMON_CFLAGS) $< $(LIBBPF_LDFLAGS) -o $@
+tracer_daemon: daemon/tracer_daemon.c tracer_kernel.skel.h $(wildcard daemon/*.h) $(PROGS_SRCS)
+	$(CC) -O2 -g -Wall -Werror -I$(ROOT_DIR) $(KRAY_DAEMON_CFLAGS) $< $(LIBBPF_LDFLAGS) -o $@
 
-test_progs: test_progs.c tracer_kernel.skel.h progs-skeletons
-	$(CC) -O2 -g -Wall -Werror $< $(LIBBPF_LDFLAGS) -lpthread -o $@
+test_progs: tests/native/test_progs.c tracer_kernel.skel.h progs-skeletons
+	$(CC) -O2 -g -Wall -Werror -I$(ROOT_DIR) $< $(LIBBPF_LDFLAGS) -lpthread -o $@
 
 mock-binaries: libcrypto_mock.so mock_server
 
-libcrypto_mock.so: libcrypto_mock.cpp
+libcrypto_mock.so: tests/native/libcrypto_mock.cpp
 	$(CXX) -std=c++17 -g -O0 -fno-inline -fno-omit-frame-pointer -Wall -Werror -fPIC -shared $< -o $@
 	strip -x $@
 
-mock_server: mock_server.cpp
+mock_server: tests/native/mock_server.cpp
 	$(CXX) -std=c++17 -g -O0 -fno-inline -fno-omit-frame-pointer -Wall -Werror -pthread $< -ldl -o $@
 
 sim-lib: libtracer_kernel_sim.$(DYLIB_EXT)
 
-libtracer_kernel_sim.$(DYLIB_EXT): kernel_sim_harness.c tracer_kernel.c mock_bpf_runtime.h daemon/daemon_hist.h $(PROGS_SRCS)
-	$(CC) -std=gnu11 -O2 -Wall -Werror -fPIC $(SHLIB_FLAGS) $< -o $@
+libtracer_kernel_sim.$(DYLIB_EXT): tests/native/kernel_sim_harness.c progs/tracer_kernel.c tests/native/mock_bpf_runtime.h daemon/daemon_hist.h $(PROGS_SRCS)
+	$(CC) -std=gnu11 -O2 -Wall -Werror -I$(ROOT_DIR) -fPIC $(SHLIB_FLAGS) $< -o $@
 
 test: all
-	python3 test_verification_suite.py -v
+	python3 -m unittest discover -s tests -p "test_*.py" -v
 
 vmtest:
-	./krayctl run-all
+	./bin/kray run-all
 
 vmtest-load:
-	./krayctl claims
+	./bin/kray claims
 
 vmtest-skeleton:
-	./krayctl build
+	./bin/kray build
 
 vmtest-progs:
-	./krayctl selftest
+	./bin/kray selftest
 
 vmtest-trace:
-	./krayctl trace
+	./bin/kray trace
 
 vmtest-daemon:
-	./krayctl trace
+	./bin/kray trace
 
 install-cli:
 	install -d "$(BINDIR)" "$(LIBDIR)/kray" "$(COMPDIR_ZSH)" "$(COMPDIR_BASH)"
@@ -152,10 +152,9 @@ install-cli:
 	find "$(LIBDIR)/kray" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 	find "$(LIBDIR)/kray" -type f -name "*.bak" -delete 2>/dev/null || true
 	install -m 0755 bin/kray "$(BINDIR)/kray"
-	install -m 0755 krayctl "$(BINDIR)/krayctl"
 	"$(BINDIR)/kray" completion zsh > "$(COMPDIR_ZSH)/_kray"
 	"$(BINDIR)/kray" completion bash > "$(COMPDIR_BASH)/kray"
-	@echo "[+] Installed kray & krayctl CLI to $(BINDIR) (lib: $(LIBDIR))"
+	@echo "[+] Installed kray CLI to $(BINDIR) (lib: $(LIBDIR))"
 
 install-daemon:
 ifeq ($(UNAME_S),Linux)

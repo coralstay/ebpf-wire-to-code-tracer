@@ -2,7 +2,7 @@
 # title: kray.sla.runner
 # description: SLA 벤치마크 로컬/원격 실행 오케스트레이터·CLI 파서·SIGTERM 원복·RFC 8259 JSON 출력
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -216,7 +216,7 @@ def run_benchmark_remote(args: argparse.Namespace) -> int:
     )
     quoted_json = quote_remote_arg(remote_json)
     remote_exec = (
-        f"{remote_cd_prefix(REMOTE_DIR)} && python3 -u kray_sla_benchmark.py "
+        f"{remote_cd_prefix(REMOTE_DIR)} && python3 -u -m kray bench "
         f"--json-out {quoted_json} --no-md "
         f"--tiers {quote_remote_arg(args.tiers)} "
         f"--blocking-conns {quote_remote_arg(args.blocking_conns)} "

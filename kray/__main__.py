@@ -2,7 +2,7 @@
 # title: kray.__main__
 # description: `python3 -m kray` 모듈 실행 진입점
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'

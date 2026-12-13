@@ -2,7 +2,7 @@
 # title: kray._pep517
 # description: 외부 의존성 0개 순수 stdlib PEP 517/660 휠·편집모드·sdist 빌드 백엔드
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -58,7 +58,7 @@ def _metadata_text() -> str:
         f"Name: {_PROJECT_NAME}\n"
         f"Version: {VERSION}\n"
         "Summary: eBPF-powered 7-layer Wire-to-Code latency tracer, Always-On log2 histogram engine, and 22-protocol dissector\n"
-        "License: AGPL-3.0-only\n"
+        "License: GPL-2.0-only\n"
         "Requires-Python: >=3.9\n"
     )
 
@@ -76,7 +76,6 @@ def _entry_points_text() -> str:
     return (
         "[console_scripts]\n"
         "kray = kray.cli.kray_main:cli_main\n"
-        "krayctl = kray.cli.krayctl_main:cli_main\n"
     )
 
 

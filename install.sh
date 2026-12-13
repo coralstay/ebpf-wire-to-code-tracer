@@ -37,7 +37,7 @@ usage() {
     cat <<'EOF'
 Usage: install.sh [OPTIONS]
 
-Install `kray` & `krayctl` CLI (and `kray-daemon` CO-RE eBPF binary on Linux).
+Install `kray` CLI (and `kray-daemon` CO-RE eBPF binary on Linux).
 Works both from a local git checkout and remotely via `curl -fsSL .../install.sh | sh`.
 
 Options:
@@ -209,7 +209,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
         if [ "$IS_LOCAL_CHECKOUT" -eq 1 ]; then
             echo "[dry-run] make -C $SCRIPT_DIR uninstall PREFIX=$PREFIX"
         else
-            echo "[dry-run] Remove kray, krayctl, kray-daemon, lib/kray, and completions under $PREFIX"
+            echo "[dry-run] Remove kray, kray-daemon, lib/kray, and completions under $PREFIX"
         fi
         exit 0
     fi
@@ -313,7 +313,7 @@ install_from_release() {
     if [ "$DRY_RUN" -eq 1 ]; then
         echo "[dry-run] Release URL:    $_base_url/SHA256SUMS"
         echo "[dry-run] Target archive: kray-${VERSION}-${RELEASE_TARGET}.tar.gz"
-        echo "[dry-run] Target bin dir: $PREFIX/bin (kray, krayctl$([ "$OS_NAME" = "Linux" ] && [ "$INSTALL_DAEMON" = "1" ] && printf ', kray-daemon, tracer_daemon'))"
+        echo "[dry-run] Target bin dir: $PREFIX/bin (kray$([ "$OS_NAME" = "Linux" ] && [ "$INSTALL_DAEMON" = "1" ] && printf ', kray-daemon, tracer_daemon'))"
         echo "[dry-run] Target lib dir: $PREFIX/lib/kray"
         exit 0
     fi
@@ -406,8 +406,7 @@ install_from_release() {
     rm -rf "$PREFIX/lib/kray/kray"
     cp -R "$_stage_dir/lib/kray/kray" "$PREFIX/lib/kray/kray"
     cp "$_stage_dir/bin/kray" "$PREFIX/bin/kray"
-    cp "$_stage_dir/bin/krayctl" "$PREFIX/bin/krayctl"
-    chmod 0755 "$PREFIX/bin/kray" "$PREFIX/bin/krayctl"
+    chmod 0755 "$PREFIX/bin/kray"
 
     if [ "$OS_NAME" = "Linux" ] && [ "$INSTALL_DAEMON" = "1" ] && [ -f "$_stage_dir/bin/kray-daemon" ]; then
         cp "$_stage_dir/bin/kray-daemon" "$PREFIX/bin/kray-daemon"
@@ -450,7 +449,7 @@ check_linux_daemon_toolchain() {
     if [ ! -f /usr/include/bpf/libbpf.h ] && [ ! -f /usr/local/include/bpf/libbpf.h ]; then
         missing="$missing libbpf-headers"
     fi
-    if [ ! -f "$SCRIPT_DIR/references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h" ] && [ ! -r /sys/kernel/btf/vmlinux ]; then
+    if [ ! -f "$SCRIPT_DIR/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h" ] && [ ! -r /sys/kernel/btf/vmlinux ]; then
         missing="$missing /sys/kernel/btf/vmlinux"
     fi
     if [ -n "$missing" ]; then
@@ -468,7 +467,7 @@ install_from_local_checkout() {
     echo "[*] Installing kray (OS=$OS_NAME, PREFIX=$PREFIX, METHOD=$METHOD)..."
 
     if [ "$DRY_RUN" -eq 1 ]; then
-        echo "[dry-run] Target bin dir: $PREFIX/bin (kray, krayctl$([ "$OS_NAME" = "Linux" ] && [ "$INSTALL_DAEMON" = "1" ] && printf ', kray-daemon, tracer_daemon'))"
+        echo "[dry-run] Target bin dir: $PREFIX/bin (kray$([ "$OS_NAME" = "Linux" ] && [ "$INSTALL_DAEMON" = "1" ] && printf ', kray-daemon, tracer_daemon'))"
         echo "[dry-run] Target lib dir: $PREFIX/lib/kray"
         echo "[dry-run] Completions:    $PREFIX/share/zsh/site-functions/_kray, $PREFIX/share/bash-completion/completions/kray"
         exit 0

@@ -2,7 +2,7 @@
 # title: kray.cli.kray_trace
 # description: 프로덕션 우선 독립 실행 `kray trace` 실행기(로컬 kray-daemon·원격 SSH 직접 스트리밍·--demo 분리)
 # authors: [antigravity]
-# license: AGPL-3.0-only
+# license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
 # updated_date: '2026-12-12'
@@ -37,7 +37,7 @@ from kray.cli.daemon_locator import (
     resolve_daemon_binary,
 )
 from kray.cli.kray_help import print_kray_help_trace
-from kray.cli.trace_args import has_help_flag
+from kray.cli.trace_args import has_help_flag, parse_trace_cli_options
 from kray.transport.cli_policy import ColorPolicy
 from kray.transport.process_runner import sudo_prefix
 from kray.transport.ssh_transport import build_ssh_prefix, validate_ssh_host
@@ -199,6 +199,7 @@ def run_kray_trace(
         daemon_args, target_host, daemon_override, demo_mode, json_mode = split_kray_trace_wrapper_args(
             args, default_host=host, default_daemon=explicit_daemon
         )
+        parse_trace_cli_options(daemon_args)
     except ValueError as exc:
         sys.stderr.write(f"Error: {exc}\n")
         return EX_USAGE
