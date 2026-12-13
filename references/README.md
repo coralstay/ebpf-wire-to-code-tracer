@@ -45,7 +45,8 @@ references/
 │   ├── 02_ebpf_implementation_and_debugging_history.md # Terminal "ebpf" 2,534-step coding and error chronicle (2026-11-11 Phase 1–4 snapshot; full session reached 5,097+ steps through Phase 9)
 │   ├── 03_audit_session_full_dialogue_transcript.md   # Auditor session full dialogue and verification transcripts
 │   ├── 04_zero_trust_redteam_and_test_pyramid_report.md # Phase 5–9 zero-trust red-team (Round 1~4) & D·A·B·C test pyramid report
-│   └── raw_transcripts/                         # 2026-11-11 compact JSONL transcript snapshots (transcript.jsonl w/ truncated_fields)
+│   ├── prompts/                                 # Complete un-truncated User Prompt + Assistant Output archive (all 5 sessions, sanitized for GitHub)
+│   └── raw_transcripts/                         # Local .gitignore'd un-modified JSONL transcript backups (re-exportable via scripts/export_prompts_archive.py)
 │
 └── [Existing External Reference Repositories & Guides]
     ├── BPF-성능-분석-도구.pdf                    # Brendan Gregg: BPF Performance Tools (Reference Book)

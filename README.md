@@ -542,7 +542,7 @@ ebpf-wire-to-code-tracer/
 ├── tracer_kernel.c             # 6개 progs/*.bpf.c 통합 스켈레톤 래퍼
 ├── bin/kray · krayctl          # 독립 설치형 CLI 진입점 (sys.dont_write_bytecode=True · 100% 하위 호환)
 ├── kray/                       # 무의존성 Python 3.9+ 제어 평면 (cli · abi · runtime · proto · sla · transport · gateway)
-├── scripts/                    # 릴리스 패키징(package_release.py) · B안 배포 전 검증 게이트(verify_release_gate.py)
+├── scripts/                    # 릴리스 패키징(package_release.py) · 배포 검증 게이트(verify_release_gate.py) · 대화 프롬프트 아카이브 추출기(export_prompts_archive.py)
 ├── .github/workflows/          # 멀티 아키텍처 musl 정적 빌드 · 실커널/3종 배포판/macOS 게이트 · SLSA 릴리스(release.yml)
 ├── ref/                        # 87종 공식 원전·오픈소스 정본(sources.tsv)·동기화 CLI(sync_ref.py)·발췌(EXCERPTS.md)·시행착오 플레이북
 ├── badges/                     # coralstay 형식 자체 정적 SVG 배지 4종

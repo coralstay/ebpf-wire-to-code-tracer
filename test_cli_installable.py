@@ -1129,6 +1129,51 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             self.assertEqual(res.returncode, 0, f"{argv}: {res.stderr}")
             self.assertIn(expected, res.stdout)
 
+    def test_18_prompts_archive_export_and_privacy_gate(self) -> None:
+        """export_prompts_archive.py verifies exported sessions offline, sanitizes local paths, and blocks secrets."""
+        from scripts import export_prompts_archive as exp
+
+        specs = exp.load_sessions()
+        self.assertGreaterEqual(len(specs), 5)
+
+        sample_raw = (
+            "Check [doc](file:///Users/alice/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md) "
+            "and /Users/alice/secret_dir and [s](conversation://1234)."
+        )
+        sanitized = exp.sanitize_public_markdown(sample_raw)
+        self.assertNotIn("/Users/alice", sanitized)
+        self.assertNotIn("file:///", sanitized)
+        self.assertNotIn("conversation://", sanitized)
+        self.assertIn("`doc`", sanitized)
+
+        self.assertEqual(exp.scan_for_secrets("clean prompt text"), [])
+        self.assertIn("github_token", exp.scan_for_secrets("token=ghp_1234567890abcdef"))
+        self.assertIn("private_key", exp.scan_for_secrets("-----BEGIN OPENSSH PRIVATE KEY-----"))
+
+        with tempfile.TemporaryDirectory(prefix="kray_prompt_unit_") as td:
+            sample_jsonl = Path(td) / "sample.jsonl"
+            sample_jsonl.write_text(
+                json.dumps({"type": "USER_INPUT", "step_index": 0, "created_at": "2026-12-13T00:00:00Z", "content": "<USER_REQUEST>\nhello ```code```\n</USER_REQUEST>"})
+                + "\n"
+                + json.dumps({"type": "PLANNER_RESPONSE", "step_index": 1, "created_at": "2026-12-13T00:00:01Z", "content": "world reply"})
+                + "\n",
+                encoding="utf-8",
+            )
+            turns = exp.parse_transcript_turns(sample_jsonl)
+            self.assertEqual(len(turns), 1)
+            self.assertEqual(turns[0].user_text, "hello ```code```")
+            self.assertEqual(turns[0].assistant_outputs[0][3], "world reply")
+            self.assertTrue(exp.fenced_text_block(turns[0].user_text).startswith("````text\n"))
+
+        script = ROOT_DIR / "scripts" / "export_prompts_archive.py"
+        res_ver = subprocess.run([sys.executable, str(script), "verify"], capture_output=True, text=True, check=False)
+        self.assertEqual(res_ver.returncode, 0, f"stdout={res_ver.stdout}\nstderr={res_ver.stderr}")
+        self.assertIn("0 secrets, 0 personal paths", res_ver.stdout)
+
+        res_sea = subprocess.run([sys.executable, str(script), "search", "DRAFT-3"], capture_output=True, text=True, check=False)
+        self.assertEqual(res_sea.returncode, 0, res_sea.stderr)
+        self.assertIn("05_cli_release_ref_c98dc3dd.md", res_sea.stdout)
+
 
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
