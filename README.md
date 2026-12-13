@@ -544,7 +544,7 @@ ebpf-wire-to-code-tracer/
 ├── tests/                      # Python 단위·통합·품질 회귀 스위트(test_*.py) + 네이티브 C 테스트·하네스·목업(tests/native/)
 ├── playground/                 # 1,000시나리오 인터랙티브 장난감놀이 (10트랙×100 · 무의존성 로컬 웹 UI · CLI 검증기)
 ├── docs/                       # 프로젝트 내부 설계 명세·ADR·커널 분석·검증 감사·프롬프트 아카이브·샘플(docs/samples/)
-├── ref/                        # 113종 외부 공식 원전·포스트모템·오픈소스 정본(sources.tsv)·동기화 CLI(sync_ref.py) 단일 허브
+├── ref/                        # 116종 외부 공식 원전·포스트모템·오픈소스 정본(sources.tsv)·동기화 CLI(sync_ref.py) 단일 허브
 ├── scripts/                    # 릴리스 패키징(package_release.py) · 배포 검증 게이트(verify_release_gate.py) · 프롬프트 아카이브 추출기
 ├── .github/workflows/          # 멀티 아키텍처 musl 정적 빌드 · 실커널/3종 배포판/macOS 게이트 · SLSA 릴리스(release.yml)
 └── badges/ · backlog/          # 정적 SVG 배지 4종 및 작업 백로그

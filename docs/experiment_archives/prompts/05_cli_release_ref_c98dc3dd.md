@@ -1,8 +1,8 @@
 # Session 5: DRAFT-3, Releases v2.0.1-v2.0.3, Playground, Phase 1 ADR, 113-Source ref/ & Full Refactoring
 
 > **Session Slug**: `05_cli_release_ref_c98dc3dd`  
-> **Period (UTC)**: `2026-12-12T08:46:21Z` .. `2026-12-13T11:00:23Z`  
-> **Totals**: 사용자 프롬프트 `48`건 · 어시스턴트 출력 `217`건 (최종 응답 `129`건)  
+> **Period (UTC)**: `2026-12-12T08:46:21Z` .. `2026-12-13T11:24:23Z`  
+> **Totals**: 사용자 프롬프트 `49`건 · 어시스턴트 출력 `218`건 (최종 응답 `130`건)  
 > **Source Mode**: `transcript_full.jsonl (un-truncated)` (로컬 경로 `~`/`<REPO>` 정제 및 민감정보 0건 검수 완료)  
 > **Summary**: DRAFT-3 Always-On, installable kray CLI, musl static v2.0.1-v2.0.3 + SLSA, 1,000-scenario playground, Step 0/Phase 1 ADR-02 (30 test contracts), 113-source ref/ + postmortems, GPL-2.0-only unification, dir/CLI cleanup, R-1~R-4 refactoring
 
@@ -3233,6 +3233,29 @@ Rocky Linux 9.8 가상머신(`ebpf-vm`) 실커널 검증을 모두 완료했습�
 
 ```text
 잘 저장하렴.
+```
+
+### Assistant Output 048.1 (`Final Response` · `step 2709` · `2026-12-13T11:03:10Z`)
+
+이번 세션의 모든 사용자 프롬프트와 어시스턴트 출력(`48`턴 / `217`개 응답, `310.0 KiB`)까지 아카이브하고 검증·서명 커밋(`022d194`) 후 `origin/main`에 푸시했습니다.
+
+- **정제된 마크다운 프롬프트 아카이브 (Git 추적)**:
+  - `05_cli_release_ref_c98dc3dd.md`
+  - `README.md` · `sessions.tsv`
+- **로컬 원본 JSON Lines 트랜스크립트 (`.gitignore` 보존)**:
+  - `docs/experiment_archives/raw_transcripts/session_05_cli_release_ref_c98dc3dd_full.jsonl` (`8.6 MiB`)
+- **검증**:
+  - `export_prompts_archive.py` `verify`: 6개 아카이브 파일 민감 정보 0건, 개인 경로 0건, 깨진 `file://` 링크 0건.
+  - `test_scen_105` 문서 링크 무결성 통과, 작업 트리 변경 사항 없음(`HEAD == origin/main == 022d194`).
+
+이제 편하게 세션을 종료하고 새 세션을 여셔도 됩니다.
+
+---
+
+## Turn 049 — User Prompt (`step 2710` · `2026-12-13T11:24:23Z`)
+
+```text
+아그리고 자바, 파이썬, 노드 런타임 3개로하자.
 ```
 
 _No visible assistant text output recorded for this turn._
