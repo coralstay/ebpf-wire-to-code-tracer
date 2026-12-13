@@ -102,6 +102,18 @@ static struct layer_stats_t s_layer_stats[8];
 #define KRAY_RINGBUF_MAX_MB              256U
 #define KRAY_ALWAYS_ON_DEFAULT_THRESH_NS 10000000ULL /* 10 ms (10,000 us) default tail threshold */
 
+#ifndef KRAY_DAEMON_VERSION
+#define KRAY_DAEMON_VERSION "2.0.2"
+#endif
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define KRAY_BUILD_ARCH "arm64"
+#elif defined(__x86_64__) || defined(_M_X64)
+#define KRAY_BUILD_ARCH "amd64"
+#else
+#define KRAY_BUILD_ARCH "unknown"
+#endif
+
 struct daemon_cfg {
     uint32_t target_pid;
     uint16_t target_port;

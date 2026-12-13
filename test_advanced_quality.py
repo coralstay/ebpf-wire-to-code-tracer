@@ -6,7 +6,7 @@
 # license: AGPL-3.0-only
 # status: draft
 # created_date: '2026-12-12'
-# updated_date: '2026-12-12'
+# updated_date: '2026-12-13'
 # ---
 # [왜] 기존 단위·회귀·기본 PBT만으로는 경계 조건 변이 누락, 상태 전이 순서 결함,
 #   동시성 레이스, 시그널/권한 장애, 아키텍처 퇴행을 자동 차단할 수 없다. 고급 테스트 7종과
@@ -1729,9 +1729,11 @@ class TestRound1AuditRegressions(unittest.TestCase):
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "XDG_RUNTIME_DIR": str(xdg_dir),
             }
+            from kray.abi.constants import VERSION
+
             res_ver = self._run_cli([script, "--version"], env=safe_env)
             self.assertEqual(res_ver.returncode, 0)
-            self.assertIn("2.0.0", res_ver.stdout)
+            self.assertIn(VERSION, res_ver.stdout)
             res_help = self._run_cli([script, "--help"], env=safe_env)
             self.assertEqual(res_help.returncode, 0)
             self.assertEqual(list(xdg_dir.iterdir()), [], "Read-only --help must not create XDG dirs")
@@ -1868,10 +1870,12 @@ class TestRound1AuditRegressions(unittest.TestCase):
 
     def test_r1_tracer_agent_cli_validation_version_and_compare_errors(self) -> None:
         """Defects #11 & #12: tracer_agent supports --version, rejects invalid flags/ports, no tracebacks."""
+        from kray.abi.constants import VERSION
+
         script = str(ROOT_DIR / "tracer_agent.py")
         res_ver = self._run_cli([sys.executable, "-B", script, "--version"])
         self.assertEqual(res_ver.returncode, 0)
-        self.assertIn("tracer_agent 2.0.0", res_ver.stdout)
+        self.assertIn(f"tracer_agent {VERSION}", res_ver.stdout)
         for bad_args in (["--ui-port", "99999", "--serve", "rest"], ["--ui-port", "-1", "--serve", "rest"], ["--pid", "-1"], ["--simulate-drops", "-5"]):
             res = self._run_cli([sys.executable, "-B", script, *bad_args])
             self.assertEqual(res.returncode, 2, f"{bad_args} -> {res.returncode}")

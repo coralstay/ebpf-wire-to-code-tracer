@@ -5,11 +5,13 @@
 # license: AGPL-3.0-only
 # status: draft
 # created_date: '2026-12-12'
-# updated_date: '2026-12-12'
+# updated_date: '2026-12-13'
 # ---
 # [왜] 기존 linux_daemon_runner와 remote_trace_ops가 저장소 루트(LOCAL_DIR/tracer_daemon)를
 #   하드코딩해 pip/pipx/PREFIX로 설치한 독립 CLI 환경에서 커널 데몬을 찾지 못했다.
-#   명시 옵션(--daemon) -> KRAY_DAEMON -> PATH -> 표준 PREFIX -> 저장소 폴백 순으로
+#   또한 sudo로 <PREFIX>/bin/kray를 직접 실행하면 sudo의 secure_path가 PATH와 HOME을
+#   초기화하므로, 실행 진입점과 나란한 형제 bin/ 디렉터리를 우선 탐색해야 한다.
+#   명시 옵션(--daemon) -> KRAY_DAEMON -> 설치 형제 bin/ -> PATH -> 표준 PREFIX -> 저장소 폴백 순으로
 #   단일 진실 원천(SSOT) 탐색기를 제공한다(실용주의 프로그래머 DRY/SSOT, clig.dev,
 #   POSIX.1-2024 XBD §12.2, OWASP ASVS v5.0, CWE-88).
 # [동작] 입력: 명시 데몬 경로(선택) 또는 원격 호스트명 → 처리: 실행 가능 파일 검증 및
@@ -24,6 +26,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import sys
 from pathlib import Path
 
 from kray import LOCAL_DIR
@@ -49,6 +52,30 @@ def _is_executable_file(candidate: Path) -> bool:
 def is_repo_checkout() -> bool:
     """Return True when kray is running directly from a source git checkout."""
     return (LOCAL_DIR / "progs" / "kray_common.h").is_file()
+
+
+def _iter_co_located_bin_dirs() -> list[Path]:
+    """Return sibling bin/ directories next to an installed kray/krayctl binary."""
+    dirs: list[Path] = []
+
+    def _add(directory: Path) -> None:
+        if directory not in dirs:
+            dirs.append(directory)
+
+    if sys.argv and sys.argv[0]:
+        raw_argv0 = sys.argv[0]
+        argv0_path = Path(raw_argv0)
+        if argv0_path.name in ("kray", "krayctl"):
+            if os.sep in raw_argv0 or (os.altsep and os.altsep in raw_argv0):
+                _add(argv0_path.parent)
+            try:
+                _add(argv0_path.resolve().parent)
+            except OSError:
+                pass
+
+    if LOCAL_DIR.name == "kray" and LOCAL_DIR.parent.name == "lib":
+        _add(LOCAL_DIR.parent.parent / "bin")
+    return dirs
 
 
 def _iter_standard_candidates() -> list[Path]:
@@ -83,6 +110,12 @@ def resolve_daemon_binary(explicit_path: str | None = None) -> Path | None:
         except OSError:
             return None
         return explicit if _is_executable_file(explicit) else None
+
+    for sibling_dir in _iter_co_located_bin_dirs():
+        for binary_name in DAEMON_BINARY_NAMES:
+            candidate = sibling_dir / binary_name
+            if _is_executable_file(candidate):
+                return candidate
 
     for binary_name in DAEMON_BINARY_NAMES:
         found = shutil.which(binary_name)
@@ -162,6 +195,6 @@ def build_remote_daemon_exec_script(
 
 # ======== 노트 ========
 # 1 결정론적 데몬 바이너리 탐색 우선순위
-#   설명: --daemon/KRAY_DAEMON 명시 지정이 최우선이며, 미지정 시 PATH(kray-daemon -> tracer_daemon) -> ~/.local/bin -> /usr/local/bin -> /usr/bin -> 저장소 체크아웃 순으로 탐색한다.
+#   설명: --daemon/KRAY_DAEMON 명시 지정이 최우선이며, 미지정 시 설치된 kray/krayctl의 형제 bin/(sudo secure_path 대응) -> PATH(kray-daemon -> tracer_daemon) -> ~/.local/bin -> /usr/local/bin -> /usr/bin -> 저장소 체크아웃 순으로 탐색한다.
 #   관련: kray/cli/kray_trace.py, kray/cli/doctor.py, kray/runtime/linux_daemon_runner.py
 #   개념: 실용주의 프로그래머(SSOT), POSIX PATH 탐색 규약

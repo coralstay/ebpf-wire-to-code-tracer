@@ -6,7 +6,7 @@
 # license: AGPL-3.0-only
 # status: draft
 # created_date: '2026-12-12'
-# updated_date: '2026-12-12'
+# updated_date: '2026-12-13'
 # ---
 # [왜] kray를 실제 설치 가능한 CLI 도구로 승격한 뒤, 저장소 외부 작업 디렉터리(/tmp)에서
 #   `pip install --no-build-isolation .`, `./install.sh --prefix`, `python3 -m kray`,
@@ -38,8 +38,8 @@ ROOT_DIR = Path(__file__).resolve().parent
 KRAY_BIN = ROOT_DIR / "bin" / "kray"
 INSTALL_SH = ROOT_DIR / "install.sh"
 
-from kray import EX_CLI_USAGE_ERROR, EX_OK, EX_UNAVAILABLE, EX_USAGE
-from kray.cli import agent_cli, doctor, kray_trace
+from kray import EX_CLI_USAGE_ERROR, EX_OK, EX_UNAVAILABLE, EX_USAGE, VERSION
+from kray.cli import agent_cli, daemon_locator, doctor, kray_trace
 from kray.cli.completion import SUPPORTED_SHELLS, render_completion_script
 from kray.cli.daemon_locator import (
     build_remote_daemon_exec_script,
@@ -105,7 +105,15 @@ class TestInstallableKrayCliUnit(unittest.TestCase):
             check=False,
         )
         self.assertEqual(mod_res.returncode, EX_OK)
-        self.assertIn("kray 2.0.0", mod_res.stdout)
+        self.assertIn(f"kray {VERSION}", mod_res.stdout)
+
+        # Single Source of Truth version parity across Python, pyproject.toml, and C daemon
+        self.assertIn(f'version = "{VERSION}"', (ROOT_DIR / "pyproject.toml").read_text(encoding="utf-8"))
+        daemon_hdr = (ROOT_DIR / "daemon" / "daemon_types.h").read_text(encoding="utf-8")
+        self.assertIn(f'#define KRAY_DAEMON_VERSION "{VERSION}"', daemon_hdr)
+        daemon_src = (ROOT_DIR / "tracer_daemon.c").read_text(encoding="utf-8")
+        self.assertIn("KRAY_DAEMON_VERSION", daemon_src)
+        self.assertIn("KRAY_BUILD_ARCH", daemon_src)
 
         bad_cmd = subprocess.run(
             [sys.executable, str(KRAY_BIN), "nonexistent_subcmd"],
@@ -166,6 +174,39 @@ class TestInstallableKrayCliUnit(unittest.TestCase):
             with mock.patch.dict(os.environ, {"KRAY_DAEMON": "", "PATH": str(td_path)}):
                 self.assertEqual(resolve_daemon_binary(), exec_bin)
 
+            # Simulate sudo secure_path stripping PATH/HOME while invoking <PREFIX>/bin/kray
+            prefix_dir = td_path / "sudo_prefix"
+            prefix_bin = prefix_dir / "bin"
+            prefix_lib = prefix_dir / "lib" / "kray"
+            prefix_bin.mkdir(parents=True)
+            prefix_lib.mkdir(parents=True)
+            sibling_daemon = prefix_bin / "kray-daemon"
+            sibling_daemon.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(sibling_daemon, stat.S_IRWXU)
+            fake_kray_cli = prefix_bin / "kray"
+            fake_kray_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_kray_cli, stat.S_IRWXU)
+
+            with (
+                mock.patch.dict(os.environ, {"KRAY_DAEMON": "", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}),
+                mock.patch.object(sys, "argv", [str(fake_kray_cli), "trace"]),
+            ):
+                self.assertEqual(resolve_daemon_binary(), sibling_daemon)
+
+            with (
+                mock.patch.dict(os.environ, {"KRAY_DAEMON": "", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}),
+                mock.patch.object(sys, "argv", ["-c"]),
+                mock.patch.object(daemon_locator, "LOCAL_DIR", prefix_lib),
+            ):
+                self.assertEqual(resolve_daemon_binary(), sibling_daemon)
+
+            # Explicit override still takes precedence over co-located sibling bin/
+            with (
+                mock.patch.dict(os.environ, {"KRAY_DAEMON": str(exec_bin), "PATH": "/usr/bin:/bin"}),
+                mock.patch.object(sys, "argv", [str(fake_kray_cli), "trace"]),
+            ):
+                self.assertEqual(resolve_daemon_binary(), exec_bin.resolve())
+
         expr = resolve_remote_daemon_shell_expr("/opt/bin/kray-daemon")
         self.assertEqual(expr, "/opt/bin/kray-daemon")
         auto_expr = resolve_remote_daemon_shell_expr()
@@ -206,7 +247,7 @@ class TestInstallableKrayCliUnit(unittest.TestCase):
         )
         self.assertIn(doc.returncode, (EX_OK, EX_UNAVAILABLE))
         payload = json.loads(doc.stdout)
-        self.assertEqual(payload["kray_version"], "2.0.0")
+        self.assertEqual(payload["kray_version"], VERSION)
         self.assertIn("checks", payload)
         self.assertGreaterEqual(len(payload["checks"]), 3)
 
@@ -258,7 +299,7 @@ class TestInstallableKrayPackaging(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(ver.returncode, EX_OK, ver.stderr)
-            self.assertIn("kray 2.0.0", ver.stdout)
+            self.assertIn(f"kray {VERSION}", ver.stdout)
 
             proto = subprocess.run(
                 [str(kray_exe), "proto", "test"],
@@ -365,7 +406,7 @@ class TestInstallableKrayPackaging(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(out_ver.returncode, EX_OK, out_ver.stderr)
-                self.assertIn("kray 2.0.0", out_ver.stdout)
+                self.assertIn(f"kray {VERSION}", out_ver.stdout)
                 out_proto = subprocess.run(
                     [str(kray_v), "proto", "inspect", "http2"],
                     cwd=str(outside_cwd),
@@ -790,7 +831,7 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             clean_env = {"PATH": f"{prefix_dir / 'bin'}:/usr/bin:/bin", "HOME": td}
             res_ver = subprocess.run([str(installed_kray), "--version"], cwd="/tmp", env=clean_env, capture_output=True, text=True, check=False)
             self.assertEqual(res_ver.returncode, 0, res_ver.stderr)
-            self.assertIn("kray 2.0.0", res_ver.stdout)
+            self.assertIn(f"kray {VERSION}", res_ver.stdout)
 
             res_un = subprocess.run(
                 ["/bin/sh", str(clone_dir / "install.sh"), "--uninstall", "--prefix", str(prefix_dir)],
@@ -827,11 +868,11 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             fake_daemon: Path | None = None
             if target_os == "linux":
                 fake_daemon = Path(td) / "stub-daemon"
-                fake_daemon.write_text("#!/bin/sh\necho 'tracer_daemon v2.0.0 (stub)'\n", encoding="utf-8")
+                fake_daemon.write_text(f"#!/bin/sh\necho 'tracer_daemon v{VERSION} (stub)'\n", encoding="utf-8")
                 os.chmod(fake_daemon, stat.S_IRWXU)
 
             archive_path, digest = build_release_archive(
-                version="v2.0.0",
+                version=f"v{VERSION}",
                 target_os=target_os,
                 target_arch=target_arch,
                 out_dir=dist_dir,
@@ -873,7 +914,7 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             run_env = {"PATH": f"{prefix_dir / 'bin'}:/usr/bin:/bin", "HOME": td}
             res_ver = subprocess.run([str(installed_kray), "--version"], cwd="/tmp", env=run_env, capture_output=True, text=True, check=False)
             self.assertEqual(res_ver.returncode, 0, res_ver.stderr)
-            self.assertIn("kray 2.0.0", res_ver.stdout)
+            self.assertIn(f"kray {VERSION}", res_ver.stdout)
 
             # 2) Piped remote uninstall from /tmp (ZERO Makefile required)
             res_un = subprocess.run(

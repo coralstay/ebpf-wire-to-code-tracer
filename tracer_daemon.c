@@ -293,7 +293,8 @@ static bool parse_cli_args(int argc, char **argv, int *early_exit_code)
                 config.verbose = true;
                 break;
             case 'V':
-                fprintf(stdout, "tracer_daemon v2.0.0 (Rocky Linux 9.8 aarch64)\n");
+                fprintf(stdout, "tracer_daemon v%s (Linux CO-RE %s)\n",
+                        KRAY_DAEMON_VERSION, KRAY_BUILD_ARCH);
                 *early_exit_code = EX_OK;
                 return false;
             case 'h':
