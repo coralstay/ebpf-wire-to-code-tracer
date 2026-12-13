@@ -475,6 +475,8 @@ ss -tulpn | grep 8080
 ## 6. 공식 원전 · 표준 명세 · 오픈소스 대조 및 문구 발췌 기록표
 
 > 본 README의 모든 기술 서술을 **리눅스 커널 공식 문서(`docs.kernel.org`) · 업스트림 커널 소스/커밋(`torvalds/linux`) · `man7.org` 매뉴얼 · `IETF RFC` · `IEEE` · `GCC`/`GNU Binutils` · `PEP 517` · `SLSA` · 공식 오픈소스 GitHub 저장소**에서 직접 열어 원문 문구(Verbatim Excerpt)를 대조한 기록입니다. 대조 중 발견된 버전 경계(`rx_sk` `Linux 6.11`, `UPROBES_BRK_IMM = 0x005`, `AArch64` 전용 `.eh_frame` 리턴 `uprobe`, `__atomic_thread_fence(__ATOMIC_ACQUIRE)`)는 본문에 모두 교정 반영했습니다.
+>
+> **오프라인 원전 동기화 및 시행착오 플레이북 (`ref/`)**: 전체 **87종 공식 원전·오픈소스 정본 목록**([ref/sources.tsv](ref/sources.tsv)), 로컬 스냅샷 다운로드·업스트림 변경 감지·오프라인 검색 도구([ref/sync_ref.py](ref/sync_ref.py)), 42선 발췌 아카이브([ref/EXCERPTS.md](ref/EXCERPTS.md)), 그리고 `kray`를 개발하며 겪은 9가지 시행착오와 **더 빠르고 나은 eBPF 개발을 위한 핵심 지식 플레이북**([ref/FASTER_AND_BETTER_EBPF.md](ref/FASTER_AND_BETTER_EBPF.md))은 [ref/README.md](ref/README.md)에 정리되어 있습니다.
 
 <details>
 <summary><strong>공식 원전 페이지별 원문 발췌(Verbatim Excerpt) 및 대조 판정표 30선 (클릭해 펼치기)</strong></summary>
@@ -542,6 +544,7 @@ ebpf-wire-to-code-tracer/
 ├── kray/                       # 무의존성 Python 3.9+ 제어 평면 (cli · abi · runtime · proto · sla · transport · gateway)
 ├── scripts/                    # 릴리스 패키징(package_release.py) · B안 배포 전 검증 게이트(verify_release_gate.py)
 ├── .github/workflows/          # 멀티 아키텍처 musl 정적 빌드 · 실커널/3종 배포판/macOS 게이트 · SLSA 릴리스(release.yml)
+├── ref/                        # 87종 공식 원전·오픈소스 정본(sources.tsv)·동기화 CLI(sync_ref.py)·발췌(EXCERPTS.md)·시행착오 플레이북
 ├── badges/                     # coralstay 형식 자체 정적 SVG 배지 4종
 ├── install.sh · Makefile       # 원격/로컬 설치 부트스트랩 및 빌드·패키징 규칙
 └── test_*.py · test_progs.c    # Python 단위·품질·CLI 회귀 스위트 및 업스트림 스타일 C 커널 셀프테스트

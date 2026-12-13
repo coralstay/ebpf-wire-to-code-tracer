@@ -1,0 +1,78 @@
+# `ref/` — 공식 원전 · 표준 명세 · 오픈소스 동기화 허브
+
+> `README.md`와 `kray` 설계 전반의 근거가 되는 **공식 문서 · 리눅스 커널 원본 헤더/커밋 · `man7.org` 매뉴얼 · `IETF RFC` · `IEEE`/`DWARF`/`SLSA` 규격 · 공식 오픈소스 저장소 87종**을 한곳에서 관리하고, 로컬 오프라인 스냅샷 다운로드 · 오픈소스 연결/복제 · 업스트림 갱신 감지 · 오프라인 검색을 수행하는 디렉터리입니다.
+
+---
+
+## 1. 디렉터리 구조와 Git 추적 경계
+
+```text
+ref/
+├── README.md                    # [Git 추적] 본 허브 문서 (구조 · 동기화/갱신/검색 사용법)
+├── sources.tsv                  # [Git 추적] 87종 공식 원전 · 오픈소스 단일 정본 매니페스트 (SSOT)
+├── sync_ref.py                  # [Git 추적] Python 3.9+ 표준 라이브러리 동기화 · 변경감지 · 검색 CLI
+├── EXCERPTS.md                  # [Git 추적] 42선 공식 원전 페이지·절·원문 발췌(Verbatim Excerpt) 아카이브
+├── FASTER_AND_BETTER_EBPF.md    # [Git 추적] kray 9대 시행착오 복기 및 더 빠르고 나은 eBPF 개발 플레이북
+├── snapshots/                   # [.gitignore] 내려받은 70종 공식 문서/커널 헤더 오프라인 UTF-8 스냅샷 + state.json
+└── oss/                         # [.gitignore] 17종 공식 오픈소스 저장소 (로컬 심볼릭 링크 · 얕은 클론 · 대용량 .url 포인터)
+```
+
+- **왜 `snapshots/`와 `oss/`는 `.gitignore`로 분리했는가 (`Why`)**: 수 MiB 텍스트 스냅샷과 수백 MiB 외부 오픈소스 저장소를 Git 이력에 직접 커밋하면 저장소가 비대해집니다. 대신 정본 목록(`sources.tsv`), 동기화 도구(`sync_ref.py`), 핵심 발췌(`EXCERPTS.md`), 시행착오 플레이북(`FASTER_AND_BETTER_EBPF.md`)만 Git에 추적하고, 로컬 머신에서는 `python3 ref/sync_ref.py fetch` 한 줄로 모든 오프라인 스냅샷과 오픈소스 코드를 재현합니다.
+- **기존 [`references/`](../references/README.md)와의 역할 분담**:
+  - `references/`: 본 프로젝트 내부에서 작성한 설계 명세, 실험 로그, 실커널 벤치마크 보고서 및 기존 참고 자료 모음.
+  - `ref/`: 외부 공식 원전·표준 명세·오픈소스를 `sources.tsv` 단일 정본으로 **재현 가능하게 내려받고, 업스트림 변경을 감지해 최신 상태로 유지하는 외부 원전 허브**(기존 `references/`에 이미 존재하는 오픈소스 사본은 중복 복제하지 않고 `ref/oss/<id>`에서 상대 심볼릭 링크로 연결).
+
+---
+
+## 2. 사용법 (`ref/sync_ref.py` — 외부 의존성 0 · Python 3.9+)
+
+```bash
+# 1. 전체 87종(공식 문서/커널 헤더 70종 + 오픈소스 17종) 일괄 다운로드 · 연결 · 최신화
+python3 ref/sync_ref.py fetch
+
+# 2. 공식 문서 스냅샷만 또는 오픈소스 저장소만 선택 동기화
+python3 ref/sync_ref.py fetch --docs-only
+python3 ref/sync_ref.py fetch --oss-only
+python3 ref/sync_ref.py fetch --group faster-ebpf-docs
+python3 ref/sync_ref.py fetch --id rfc9669_bpf_isa
+
+# 3. 업스트림 문서(ETag / Last-Modified / SHA-256) 및 오픈소스(git ls-remote HEAD) 변경 여부 점검
+python3 ref/sync_ref.py check
+python3 ref/sync_ref.py check --oss-only
+
+# 4. 현재 로컬 스냅샷 · 오픈소스 확보 현황 확인 (완전 오프라인)
+python3 ref/sync_ref.py status
+
+# 5. 내려받은 70종 공식 원전 스냅샷 + EXCERPTS.md + FASTER_AND_BETTER_EBPF.md 오프라인 정규식 검색
+python3 ref/sync_ref.py search "MAX_BPF_STACK"
+python3 ref/sync_ref.py search -i "BPF_MAP_TYPE_SK_STORAGE"
+python3 ref/sync_ref.py search "uprobe\.multi"
+
+# 6. 등록된 전체 원전 목록 조회 (그룹·종류 필터 지원)
+python3 ref/sync_ref.py list --group oss-faster-ebpf
+```
+
+> **대용량 저장소(`torvalds/linux`, `aquasecurity/btfhub-archive`) 처리**: 기본 `fetch`에서는 디스크 과점유를 막기 위해 `ref/oss/<id>.url` 포인터 파일과 원격 `HEAD` 커밋 해시만 기록합니다. 얕은 클론이 꼭 필요할 때만 `--include-large` 플래그를 명시해 내려받을 수 있습니다(예: `python3 ref/sync_ref.py fetch --id oss_btfhub_archive --include-large`).
+
+---
+
+## 3. 수록 원전 그룹 요약 (87종 — 상세 목록은 [sources.tsv](sources.tsv))
+
+| 그룹 (`group`) | 건수 | 유형 (`kind`) | 수록 내용 |
+| :--- | :---: | :--- | :--- |
+| `readme-kernel-bpf` | 8 | `doc` | 리눅스 커널 공식 `eBPF` 핵심 문서 (`verifier`, `btf`, `libbpf_overview`, `ringbuf`, `map_hash`, `map_array`, `maps`, `bpf_design_QA`) |
+| `readme-kernel-subsys` | 10 | `doc` | 커널 서브시스템 공식 문서 (`tracepoints`, `kprobes`, `uprobetracer`, `af_xdp`, `scaling`, `CFS`, `EEVDF`, `cgroup-v2`, `blk-mq`, `memory-barriers`) |
+| `readme-kernel-src` | 8 | `raw` / `doc` | 업스트림 리눅스 커널 원본 헤더 4종(`filter.h`, `sysfs_btf.c`, `dropreason-core.h`, `brk-imm.h`) + 핵심 도입 커밋 4종 |
+| `readme-man` | 10 | `doc` | `man7.org` 리눅스 공식 매뉴얼 (`bpf(2)`, `bpf-helpers(7)`, `capabilities(7)`, `tcp(7)`, `unix(7)`, `socket(7)`, `epoll(7)`, `futex(2)`, `elf(5)`, `sysexits.h(3head)`) |
+| `readme-standards` | 19 | `doc` | `IETF RFC` 6종(`791/768/8200/9293/9113/8446`), `IEEE 802.1Q`, `DWARF 5`, `GCC __atomic`, `GNU strip/ld`, `Alpine`, `PEP 517`, `SLSA`, `GitHub Attestations`, `GPL-2.0`/`AGPL-3.0`, `eBPF Foundation`, `Nakryiko CO-RE` |
+| `faster-ebpf-docs` | 15 | `doc` | **더 빠르고 나은 eBPF 개발 핵심 원전** (`IETF RFC 9669 BPF ISA`, `BPF_PROG_RUN`, `BPF_MAP_TYPE_SK_STORAGE`, `BPF_MAP_TYPE_TASK_STORAGE`, `fentry`/`fexit`, `kprobe.multi`/`uprobe.multi`, `SOCK_OPS`, `bpf_loop()`, `kfuncs`, `Nakryiko CO-RE Reference Guide`) |
+| `oss-readme` | 7 | `oss-git` / `oss-link` | `torvalds/linux`, `libbpf`, `libbpf-bootstrap`, `bpftool`, `xdp-tutorial`, `iovisor/bcc`, `actions/attest-build-provenance` |
+| `oss-faster-ebpf` | 10 | `oss-git` / `oss-link` | `virtme-ng`, `btfhub-archive`, `cilium/ebpf`, `aya-rs/aya`, `grafana/beyla`, `opentelemetry-ebpf-instrumentation`, `coroot-node-agent`, `bpftrace`, `cilium/tetragon`, `parca-agent` |
+
+---
+
+## 4. 바로 읽기 추천 문서
+
+1. **[FASTER_AND_BETTER_EBPF.md](FASTER_AND_BETTER_EBPF.md)** — `kray`를 만들며 겪은 9가지 시행착오(`synchronize_rcu` 15초 지연, `kretprobe nmissed=54`, `ARM64 uretprobe SIGABRT`, `RHEL 9.8` 백포트 함정, `LRU_HASH` 24개 수동 관리 등)와 미리 알았으면 훨씬 빨랐을 기술·도구 플레이북.
+2. **[EXCERPTS.md](EXCERPTS.md)** — `README.md` 30선 + 고도화 원전 12선, 총 42개 공식 원전 문구 발췌(Verbatim Excerpt) 및 로컬 스냅샷 대응표.
+3. **[sources.tsv](sources.tsv)** — 87종 전체 원전 URL·설명 단일 정본.

@@ -1084,6 +1084,51 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             self.assertEqual(res_gate.returncode, 0, f"stdout={res_gate.stdout}\nstderr={res_gate.stderr}")
             self.assertIn("5/5 Tampered archive rejected over FILE", res_gate.stdout)
 
+    def test_17_ref_manifest_and_offline_sync_cli(self) -> None:
+        """ref/sources.tsv validates cleanly and ref/sync_ref.py status/list/search work completely offline."""
+        import importlib.util
+
+        sync_path = ROOT_DIR / "ref" / "sync_ref.py"
+        self.assertTrue(sync_path.is_file())
+        spec = importlib.util.spec_from_file_location("kray_ref_sync_test", sync_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["kray_ref_sync_test"] = mod
+        spec.loader.exec_module(mod)
+
+        entries = mod.load_manifest()
+        self.assertGreaterEqual(len(entries), 80)
+        groups = {e.group for e in entries}
+        for req_group in ("readme-kernel-bpf", "readme-man", "readme-standards", "faster-ebpf-docs", "oss-faster-ebpf"):
+            self.assertIn(req_group, groups)
+
+        extractor = mod.ReadableHTMLTextExtractor()
+        extractor.feed("<html><head><title>Test Doc</title><style>.x{}</style></head><body><script>bad()</script><p>Hello BPF</p></body></html>")
+        extractor.close()
+        title, text = extractor.render()
+        self.assertEqual(title, "Test Doc")
+        self.assertIn("Hello BPF", text)
+        self.assertNotIn("bad()", text)
+
+        for doc_name in ("README.md", "EXCERPTS.md", "FASTER_AND_BETTER_EBPF.md"):
+            doc_path = ROOT_DIR / "ref" / doc_name
+            self.assertTrue(doc_path.is_file(), f"Missing {doc_path}")
+            self.assertNotIn("file:///", doc_path.read_text(encoding="utf-8"))
+
+        for argv, expected in (
+            (["status"], "ref/sources.tsv"),
+            (["list", "--group", "faster-ebpf-docs"], "rfc9669_bpf_isa"),
+            (["search", "MAX_BPF_STACK"], "MAX_BPF_STACK"),
+        ):
+            res = subprocess.run(
+                [sys.executable, str(sync_path), *argv],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"{argv}: {res.stderr}")
+            self.assertIn(expected, res.stdout)
+
 
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
