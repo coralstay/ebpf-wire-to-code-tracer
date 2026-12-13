@@ -83,36 +83,48 @@ struct kray_async_meta_t {
 ### 2.3 Kernel `M:N` State Machine Invariants (`progs/tracer_l5_syscall.bpf.c` & `tracer_l4_tcp.bpf.c`)
 
 1. **On Inbound Server Socket Read (`tcp_recvmsg` consuming a new `req_id` on `sk`)**:
+   - **Role & Return-Code Guard (War-Story Hardening — `EAGAIN` / `MSG_PEEK` / Outbound DB Socket)**:
+     - ONLY track sockets confirmed as `SOCK_ROLE_SERVER` (never count outbound `SOCK_ROLE_CLIENT` DB/API sockets opened by a 1:1 server thread into `tid_inflight_map`, preventing false-positive `MULTIPLEXED_TID`).
+     - Increment `tid_inflight_map[tid]` ONLY when a new `req_id` is actually consumed (`state->consumed == 0` -> `1` and `copied > 0`, never on `-EAGAIN` / `<= 0` / `MSG_PEEK` non-consuming calls).
    - Bind `sock_req_map[(u64)sk] = { req_id, now, tgid, tid, ... }` (authoritative L2..L5 owner).
    - Look up `tid_inflight_map[tid]`:
-     - If `sk` is NOT already tracked on `tid`: increment `count`, record `primary_sk` / `secondary_sk`.
+     - If `sk` is NOT already tracked on `tid` (idempotent guard for Keep-Alive reuse and multi-read): increment `count`, record `primary_sk` / `secondary_sk`.
      - If `count > 1`:
        - Mark current `req_id` in `req_async_meta_map` with `attribution_mode = KRAY_ATTR_MULTIPLEXED_TID`, `inflight_socks = count`.
        - Also mark the prior socket's `req_id` (looked up via `sock_req_map[primary_sk]`) with `attribution_mode = KRAY_ATTR_MULTIPLEXED_TID`, `inflight_socks = count` so **neither** request claims false 1:1 attribution.
 2. **On Server Socket Send (`kprobe__tcp_sendmsg` / `kretprobe__tcp_sendmsg`)**:
    - Resolve `req_id` from `sock_req_map[(u64)sk]` FIRST with `KRAY_SOCK_REQ_TTL_NS (60s)`.
-   - On `kretprobe__tcp_sendmsg` completion:
-     - Decrement `tid_inflight_map[tid].count` (saturating at 0) and remove completed `sk` from `primary_sk`/`secondary_sk`.
+   - **Partial-Write / Multi-Chunk & Keep-Alive Safety**:
+     - Track `sk` membership in `tid_inflight_map[tid]` idempotently so a response sent across 2+ `tcp_sendmsg()` calls (e.g., HTTP header write + body write, chunked transfer, TLS record split) NEVER double-decrements `count` or steals a sibling socket's count, and preserves `sock_req_map[(u64)sk]` across rapid multi-chunk writes until the next `req_id` supersedes it or `TCP_CLOSE` fires.
+   - On `kretprobe__tcp_sendmsg` completion (`ret > 0`):
+     - If `sk` was currently marked active on `tid_inflight_map[tid]`: decrement `count` once (saturating at 0) and remove `sk` from `primary_sk`/`secondary_sk`.
      - If `tid_inflight_map[tid].count > 0`, **preserve** the remaining sibling socket's `sock_req_map` entry and restore `active_ctx_map[tid]` to the surviving sibling `req_id` (instead of blindly deleting `active_ctx_map[tid]`).
 3. **On Socket Close (`tracepoint/sock/inet_sock_set_state` -> `TCP_CLOSE`)**:
-   - Clean up `sock_req_map[(u64)sk]` and decrement `tid_inflight_map[sreq->tid]` if still active, preventing leaked `count` when a client disconnects mid-request without a response.
+   - Clean up `sock_req_map[(u64)sk]` and decrement `tid_inflight_map[sreq->tid]` if `sk` is still tracked, preventing leaked `count` when a client disconnects mid-request without a response.
 
 ### 2.4 Tail-Only User Stack Capture Rules
-- **Context Safety**: `bpf_get_stackid(ctx, &user_stack_map, BPF_F_USER_STACK)` MUST ONLY run in **process-context** hooks (`L4.5` `tcp_recvmsg`/`tcp_sendmsg`, `L5` `block_rq`/`handle_mm_fault`, `L6` `futex`/`sched_switch`, `L7` `uprobe`) — NEVER in `XDP`/SoftIRQ `L2`–`L4` ingress hooks.
+- **Context Safety**: `bpf_get_stackid(ctx, &user_stack_map, BPF_F_USER_STACK | BPF_F_REUSE_STACKID)` MUST ONLY run in **process-context** hooks (`L4.5` `tcp_recvmsg`/`tcp_sendmsg`, `L5` `block_rq`/`handle_mm_fault`, `L6` `futex`/`sched_switch`, `L7` `uprobe`) — NEVER in `XDP`/SoftIRQ `L2`–`L4` ingress hooks.
+- **Collision & Saturation Safety (`kernel/bpf/stackmap.c` War-Story Hardening)**:
+  - Pass `BPF_F_USER_STACK | BPF_F_REUSE_STACKID` so hash collisions do not silently abort with `-EEXIST`; handle negative return values cleanly (`user_stack_id = -1`, increment diagnostic counter instead of emitting bogus slot 0).
+  - Record `stack_pid` and `stack_tid` alongside `user_stack_id` in `req_async_meta_map` and enforce strict Tail-Only capture rate so user-space readers drain `user_stack_map[stack_id]` well before slot wrap-around (minimizing TOCTOU overwrite risk).
 - **Trigger Condition (Zero Normal-Path Overhead)**:
   - Capture ONLY when `req_id != 0` AND (`dur_ns >= stack_threshold_ns` OR anomaly flag `FLAG_SKB_DROP`/`FLAG_TCP_RETRANSMIT`/`FLAG_TCP_RST` is set).
   - Default `stack_threshold_ns`: equals Always-On threshold (`-m`, default `10ms`) when `--always-on` is active, or `-m` when explicitly passed (`0` disables automatic stack capture unless `--capture-stack` is set or `--always-on` is active).
   - Store at most one highest-duration trigger stack per `req_id` in `req_async_meta_map[req_id]` (`if (ameta.user_stack_id < 0 || dur_ns > ameta.stack_trigger_dur_ns)`).
 
 ### 2.5 User-Space `/tmp/perf-<pid>.map` Parser & Symbol Resolution Contract
-- **File Format** (Linux `perf` JIT map standard used by Python 3.12+ `-X perf`, JVM `perf-map-agent`, Node.js `--perf-basic-prof`):
+- **File Format** (Linux `perf` JIT map standard — `tools/perf/Documentation/jit-interface.txt`, used by Python 3.12+ `-X perf`, JVM `perf-map-agent`, Node.js `--perf-basic-prof`):
   - Each line: `<hex_start_addr> <hex_size> <symbol_name...>` (optional `0x` prefix allowed on addr/size; whitespace-delimited; trailing `\r\n` stripped).
-- **Security & Robustness Rules (`daemon/daemon_perfmap.h` + `kray/symbolicator/perf_map.py`)**:
-  1. Open `/tmp/perf-<pid>.map` with `O_RDONLY | O_NOFOLLOW` (reject symlinks — `CWE-59`) and verify `fstat()` regular-file mode + ownership (`st_uid == target_proc_uid || st_uid == 0`, matching `tools/perf/Documentation/jit-interface.txt` line 15).
-  2. Enforce max file size cap (`16 MiB`) and max entries cap (`262,144` entries) to prevent DoS / memory exhaustion.
-  3. Reject malformed lines gracefully (skip without aborting), handle `size == 0`, integer overflow (`start + size < start`), unsorted input (sort by `start_addr` ascending; on duplicate/overlapping ranges, keep latest/innermost entry).
-  4. Binary-search `O(log N)` lookup for `start <= ip < start + size`.
-  5. Strip/escape control characters (`C0`/`C1` ANSI/OSC escape sequences — `CWE-117`) and JSON-escape symbol names before printing.
+- **Container PID & Mount Namespace Resolution (War-Story Hardening — `proc_pid_status(5)` `NSpid`)**:
+  - Parse `NSpid:` from `/proc/<host_pid>/status` (outermost host PID -> innermost container PID `ns_pid`, matching OpenTelemetry eBPF Instrumentation `pids_linux.go`).
+  - When `ns_pid != host_pid`, attempt `/proc/<host_pid>/root/tmp/perf-<ns_pid>.map` FIRST (verifying path safety via `O_NOFOLLOW` + regular file `S_ISREG` + owner match, blocking container-escape symlinks), then fall back to `/tmp/perf-<host_pid>.map`.
+- **Dynamic Hot-Reload & Security Rules (`daemon/daemon_perfmap.h` + `kray/symbolicator/perf_map.py`)**:
+  1. Open target perf-map file with `O_RDONLY | O_NOFOLLOW` (reject symlinks — `CWE-59`) and verify `fstat()` regular-file mode (`S_ISREG`) + ownership (`st_uid == target_proc_uid || st_uid == 0`, matching `tools/perf/Documentation/jit-interface.txt` line 15).
+  2. **Dynamic Append & PID-Reuse Safety**: Cache `(st_ino, st_size, st_mtime_ns)` and process start time (`starttime` from `/proc/<pid>/stat`); re-parse when the file grows/replaces (runtime JIT append), ignore incomplete trailing lines lacking `\n` (concurrent writer race), and reject stale maps whose `mtime` predates process creation (PID reuse protection).
+  3. Enforce max file size cap (`16 MiB`) and max entries cap (`262,144` entries) to prevent DoS / memory exhaustion.
+  4. Reject malformed lines gracefully (skip without aborting), handle `size == 0`, integer overflow (`start + size < start`), unsorted input (sort by `start_addr` ascending; on duplicate/overlapping ranges, keep latest/innermost entry).
+  5. Binary-search `O(log N)` lookup for `start <= ip < start + size`.
+  6. Strip/escape control characters (`C0`/`C1` ANSI/OSC escape sequences — `CWE-117`) and JSON-escape symbol names before printing.
 - **Fallback Chain for Each User Stack IP**:
   1. `/tmp/perf-<pid>.map` lookup (`source: "perf_map"`)
   2. `/proc/<pid>/maps` + ELF `.symtab`/`.dynsym` lookup (`source: "elf"`)
@@ -161,6 +173,9 @@ Real production eBPF systems (Linux `selftests/bpf`, Cilium, Grafana Beyla, Parc
 | **`T0-05`** | Symlink `/tmp/perf-99999.map -> /etc/passwd` + ANSI escape `\x1b[31mevil\x1b[0m` in symbol name | Symlink rejected (`O_NOFOLLOW` -> empty/error); ANSI escapes stripped/escaped | Security assertion (`CWE-59`, `CWE-117`) |
 | **`T0-06`** | Pure `M:N` state-machine transitions: `1:1` (`A recv -> A send`), `M:N` (`A recv -> B recv -> A send -> B send`), `RST mid-flight` (`A recv -> B recv -> A close -> B send`), `60s TTL` (`59s` valid, `61s` expired) | `1:1` stays `EXACT_1_TO_1`; `M:N` flags BOTH `A` & `B` `MULTIPLEXED_TID`, preserves `B` after `A` finishes, returns `count=0` at end; `A close` decrements count cleanly | Exact state dict equality at every step |
 | **`T0-07`** | Tail-only stack trigger predicate across fast (`500µs < 10ms`), slow (`15ms >= 10ms`), fast+`FLAG_SKB_DROP`, L2 SoftIRQ (`OSI_L2_DATALINK` + `20ms`) | Fast -> `False`; Slow L5/L6/L7 -> `True`; Fast+Drop L4.5 -> `True`; L2 SoftIRQ -> `False` (process-context only!) | Exact bool matrix |
+| **`T0-08`** | **Dynamic `perf-<pid>.map` Append & Truncated-Tail Race**: load file -> append new JIT entry -> test partial unterminated tail line (`"7f0010 100 half_wr"` without `\n`) -> replace inode | New complete entry resolves after hot-reload; partial trailing line safely ignored without poisoning index; replaced inode refreshes cache | Exact reload + 0 corruption |
+| **`T0-09`** | **Container `NSpid` Parser & Path Safety**: parse `/proc/<pid>/status` `NSpid:\t48291\t1`, verify candidate resolution order (`/proc/48291/root/tmp/perf-1.map` -> `/tmp/perf-48291.map`) & reject symlink escape + stale pre-process-start file | Extracts innermost `ns_pid=1`, selects container path first, rejects symlink & stale PID-reused map | Exact path & security rejection |
+| **`T0-10`** | **Pure `M:N` Edge-Case State Machine**: `EAGAIN` x100 + `MSG_PEEK` + 2-chunk `send()` (header + body) + HTTP Keep-Alive 10x sequential reuse + outbound `SOCK_ROLE_CLIENT` DB socket during 1:1 server request | `EAGAIN`/`MSG_PEEK` cause 0 count increments; 2-chunk `send()` causes 0 underflow; Keep-Alive 10x stays `EXACT_1_TO_1`; outbound DB socket on 1:1 server stays `EXACT_1_TO_1` | Exact zero-leak, zero-false-positive state assertions |
 
 #### Tier 1 — Real C eBPF Harness (`libtracer_kernel_sim` via `ctypes`) & Daemon I/O Contract Tests (`test_phase1_mn_and_stack.py` + `kernel_sim_harness.c`)
 | Test ID | Exact Input (`In`) | Exact Expected Output (`Out`) | Pass/Fail Oracle |
@@ -169,12 +184,17 @@ Real production eBPF systems (Linux `selftests/bpf`, Cilium, Grafana Beyla, Parc
 | **`T1-02`** | Drive production `tracer_kernel.c` via `libtracer_kernel_sim`: single `TID=501` runs sequential `1:1` (`recv(sk_A) -> send(sk_A) -> recv(sk_B) -> send(sk_B)`) + mid-flight `TCP_CLOSE` chaos (`recv(sk_A) -> recv(sk_B) -> inet_sock_set_state(sk_A, TCP_CLOSE) -> send(sk_B) -> recv(sk_C) -> send(sk_C)`) | Sequential `A` & `B` report `attribution_mode == KRAY_ATTR_EXACT_1_TO_1 (0)`, `inflight_socks == 1`; after `TCP_CLOSE` cleanup, `sk_C` reports `EXACT_1_TO_1` (`count == 0` leaked) | 0 false-positive `MULTIPLEXED_TID`, 0 leaked `tid_inflight` count |
 | **`T1-03`** | Drive production `tracer_kernel.c` Always-On + `sim_set_fake_user_stack(...)`: 40 fast (`200µs`) + 1 slow (`25ms`) request, then invoke production C `daemon/daemon_perfmap.h` (`sim_perfmap_load` / `sim_perfmap_lookup`) against temp `/tmp/perf-<pid>.map` (including symlink/ANSI negative fixtures) | Fast 40 requests have `user_stack_id == -1` (0 captures); slow request captures valid `user_stack_id >= 0`, `sim_get_user_stack` returns exact IPs, and C `daemon_perfmap.h` resolves exact sanitized symbol name (`O_NOFOLLOW` rejects symlink) | `fast_stacks == 0`, exact C symbol string match |
 | **`T1-04`** | `kray/runtime/capture_parser.py` + `daemon_formatter.h` JSON/text formatting & parsing with `attribution_mode`, `inflight_socks`, and `user_stack` | Existing `KrayEvent` parsing 100% intact + new additive metadata (`attribution_mode`, `inflight_socks`, `user_stack`) round-trips cleanly without breaking legacy consumers | Backward compatibility + exact JSON field assertions |
+| **`T1-05`** | **Stack Map Saturation & `-EEXIST` Collision (`kernel/bpf/stackmap.c` War Story)**: saturate `user_stack_map` beyond capacity + inject simulated `-EEXIST` error return from `bpf_get_stackid` in `libtracer_kernel_sim` | Negative stack ID cleanly stored as `-1` (never dereferenced as slot `0`), collision counter increments, `BPF_F_REUSE_STACKID` reuses slot deterministically with matching `stack_pid`/`stack_tid` | 0 bogus slot-0 reads, exact counter & metadata match |
+| **`T1-06`** | **`EAGAIN` Storm + 2-Chunk Split `send()` + Keep-Alive 10x Reuse** via `libtracer_kernel_sim` on real `tracer_kernel.c`: 50x `tcp_recvmsg` returning `-EAGAIN`, then `recv(sk_A)` -> `send_chunk1(sk_A)` -> `send_chunk2(sk_A)`, then 10 sequential Keep-Alive requests on `sk_A` | `EAGAIN` leaves `count == 0`; 2nd chunk preserves `req_id` without underflow; all 10 Keep-Alive requests get distinct `req_id` and `EXACT_1_TO_1` | 0 count leak, 0 underflow, 10/10 clean Keep-Alive |
+| **`T1-07`** | **1:1 Server + Outbound DB Client Socket** via `libtracer_kernel_sim`: `TID=502` receives server `sk_srv` (`SOCK_ROLE_SERVER`), opens outbound client `sk_db` (`SOCK_ROLE_CLIENT`), does `send(sk_db) -> recv(sk_db)`, then `send(sk_srv)` | `sk_srv` remains `attribution_mode == EXACT_1_TO_1`, `inflight_socks == 1` (outbound DB socket does NOT trigger false `MULTIPLEXED_TID`) | 0 false-positive `MULTIPLEXED_TID` |
 
-#### Tier 2 — Kernel BPF Compile, Verifier & Native C Selftest (`test_progs.c`, `ebpf-vm`, CI)
+#### Tier 2 — Kernel BPF Compile, Cross-Kernel CO-RE, Verifier & Native C Selftest (`test_progs.c`, `ebpf-vm`, CI)
 | Test ID | Exact Input (`In`) | Exact Expected Output (`Out`) | Pass/Fail Oracle |
 | :--- | :--- | :--- | :--- |
+| **`T2-00`** | **Offline Multi-Kernel CO-RE Relocation Matrix**: `bpftool gen min_core_btf` on compiled `tracer_kernel_bpf.o` against distro `vmlinux` BTF profiles (`5.15`, `6.1`, `6.8`, `5.14` RHEL 9, `7.0` CI) | 0 missing field/type relocation failures across `kfree_skb` (`rx_sk`, `reason`), `block_rq_complete`/`completion`, and `bpf_get_attach_cookie` | `rc == 0` across all target BTFs |
 | **`T2-01`** | `make all` (`clang -O2 -g -target bpf -Wall -Werror -Wframe-larger-than=320`) on ARM64 & x86_64 | 0 warnings, 0 errors, all 6 modular BPF objects + unified skeleton built | `rc == 0` |
 | **`T2-02`** | `sudo ./test_progs all` on real Linux kernel (`5.14` Rocky 9.8 & `7.0` CI) | All BPF programs pass kernel Verifier; `tid_inflight_map`, `req_async_meta_map`, and `user_stack_map` (`BPF_MAP_TYPE_STACK_TRACE`) load and share kernel map IDs across modular skeletons | `rc == 0`, `verify_modular_map_sharing` + `test_unified_composite` PASS |
+| **`T2-03`** | **Real LTS Kernel Verifier Regression Gate (`Cilium`/`Datadog` War Story)**: load `tracer_kernel_bpf.o` on real intermediate LTS kernel verifiers (`5.15`, `6.1`, `6.12` via `virtme-ng` / CI matrix) + `veristat` instruction count tracking | 0 Verifier rejections (`EINVAL` / complexity explosion) across `5.15`, `6.1`, `6.12` real kernels; instruction count within budget | `rc == 0` on all LTS kernels |
 
 #### Tier 3 — Real-Kernel Multi-Runtime E2E (`ebpf-vm` & CI `kernel-live`)
 | Test ID | Exact Input (`In`) | Exact Expected Output (`Out`) | Pass/Fail Oracle |
@@ -183,12 +203,15 @@ Real production eBPF systems (Linux `selftests/bpf`, Cilium, Grafana Beyla, Parc
 | **`T3-02`** | **1:1 Control Group** (sequential single-request server or 1-thread-per-request C server) + `sudo kray trace -p <port> -j` | `attribution_mode == "EXACT_1_TO_1"`, `inflight_socks == 1` | `false_multiplex_count == 0` |
 | **`T3-03`** | **Tail-Only User Stack E2E (C binary `-fno-omit-frame-pointer` + `/tmp/perf-<pid>.map` fixture)** with 1 fast (`<1ms`) + 1 slow (`30ms` futex/sleep) request under `sudo kray trace --always-on -m 10000 -j` | Fast request suppressed (0 stack); slow Tail Exemplar includes non-empty `"user_stack"` resolving real user function symbol via ELF / `perf-<pid>.map` | `len(user_stack) >= 1` and target symbol resolved |
 | **`T3-04`** | **Python 3.12+ `-X perf` E2E** (runs when `python3 >= 3.12` on Ubuntu 24.04 CI; gracefully skipped on Rocky 9.8 Python 3.9 with explicit reason) | `PYTHONPERFSUPPORT=1` creates `/tmp/perf-<pid>.map` and slow request captures real `py::...` frame in `user_stack` | `any("py::" in f["symbol"] for f in user_stack)` |
+| **`T3-05`** | **Container Namespace Isolation E2E (`Parca`/`OTel` War Story)**: run target server inside isolated PID+Mount namespace (`unshare --pid --mount --fork --mount-proc`, `NSpid=1 != HostPID`) writing `/tmp/perf-1.map` inside its own mount namespace | Host `kray-daemon` reads `NSpid=1` from `/proc/<host_pid>/status`, opens `/proc/<host_pid>/root/tmp/perf-1.map`, and resolves symbol cleanly | Exact container symbol resolved from host |
+| **`T3-06`** | **Production Traffic Mix E2E (Keep-Alive + Split Write + Outbound Upstream)**: real HTTP/1.1 Keep-Alive 10 consecutive requests + 2-chunk header/body responses + 1:1 server making an outbound loopback TCP call to a mock DB | 10/10 Keep-Alive requests traced with distinct `req_id`, 0 count leak on 2-chunk responses, 1:1+DB server reports `EXACT_1_TO_1` | 0 cross-bleed, 0 false `MULTIPLEXED_TID` |
 
 #### Tier 4 — Chaos, Hygiene & Overhead SLA (`ebpf-vm`)
 | Test ID | Exact Input (`In`) | Exact Expected Output (`Out`) | Pass/Fail Oracle |
 | :--- | :--- | :--- | :--- |
 | **`T4-01`** | **Abrupt Client Disconnect Chaos**: open 10 concurrent sockets on single `asyncio` thread, kill 5 clients with TCP `RST` mid-flight, finish 5, then run 1 sequential request | `TCP_CLOSE` cleans `tid_inflight_map`; final sequential request reports `EXACT_1_TO_1` (`inflight_socks == 1`), proving 0 counter leak | Final request `inflight_socks == 1` |
 | **`T4-02`** | **Always-On Overhead SLA**: `1,000 RPS` under `kernel.bpf_stats_enabled=1` | Total BPF CPU `< 3.0%`, `user_stack_map` adds `<= 1 MiB` memlock, `ringbuf_drops == 0`, `SIGINT` leaves `0` orphan hooks | SLA gates PASS |
+| **`T4-03`** | **Multi-Tenant XDP Coexistence & Security Preflight (`Cilium`/`Datadog` War Story)**: attach a dummy XDP program on `lo` before starting `kray` (`EBUSY` scenario) + run `kray doctor` | `kray` NEVER force-overwrites existing XDP hook, falls back gracefully to `netif_receive_skb`, and `kray doctor` reports BTF / bpffs / XDP occupancy / kernel hardening flags | Existing XDP hook intact, trace still succeeds |
 
 ---
 
@@ -205,6 +228,10 @@ Real production eBPF systems (Linux `selftests/bpf`, Cilium, Grafana Beyla, Parc
 4. **Memory & Verifier Budget Trade-Off**:
    - Adding `tid_inflight_map` (`8192` LRU), `req_async_meta_map` (`8192` LRU), and `user_stack_map` (`2048 × 256B = 512 KiB`) increases locked BPF memory by `< 1.5 MiB` total (and respects `s_cgroup_low_headroom` downsizing for small `< 128 MiB` containers).
    - `tid_inflight_t` tracks up to 2 direct sibling pointers (`primary_sk`, `secondary_sk`) plus an exact `count` to keep BPF stack frames `< 320B` and Verifier instruction counts strictly `O(1)` without unbounded loops.
+5. **Explicit Postmortem-Driven Non-Goals (Deferred — See `ref/PRODUCTION_EBPF_POSTMORTEMS.md`)**:
+   - **`io_uring` Kernel Worker (`io_wqe`) Offload**: Phase 1 targets standard `epoll`/`poll`/`read`/`write` servers; asynchronous `io_uring` kernel worker execution is explicitly out of scope.
+   - **Full `BPF_MAP_TYPE_SK_STORAGE` Migration**: Eliminating rapid slab `struct sock *` address reuse (ABA) via kernel-GC `SK_STORAGE` is deferred to a dedicated tracing-hook modernization agenda; Phase 1 mitigates via `TCP_CLOSE` cleanup + 4-tuple/`req_id` validation.
+   - **Paged-Out User Stack Memory**: Kernel BPF runs with page faults disabled; if a process's user stack pages are swapped out, `bpf_get_stackid(BPF_F_USER_STACK)` returns a partial/empty stack (documented hardware/kernel boundary).
 
 ---
 

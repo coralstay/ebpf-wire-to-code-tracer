@@ -1,6 +1,6 @@
 # `ref/` — 공식 원전 · 표준 명세 · 오픈소스 동기화 허브
 
-> `README.md`와 `kray` 설계 전반의 근거가 되는 **공식 문서 · 리눅스 커널 원본 헤더/커밋 · `man7.org` 매뉴얼 · `IETF RFC` · `IEEE`/`DWARF`/`SFrame`/`OTEP`/`SLSA` 규격 · 공식 오픈소스 저장소 105종**을 한곳에서 관리하고, 로컬 오프라인 스냅샷 다운로드 · 오픈소스 연결/복제 · 업스트림 갱신 감지 · 오프라인 검색을 수행하는 디렉터리입니다.
+> `README.md`와 `kray` 설계 전반의 근거가 되는 **공식 문서 · 리눅스 커널 원본 헤더/커밋 · `man7.org` 매뉴얼 · `IETF RFC` · `IEEE`/`DWARF`/`SFrame`/`OTEP`/`SLSA` 규격 · 실전 프로덕션 포스트모템 · 공식 오픈소스 저장소 113종**을 한곳에서 관리하고, 로컬 오프라인 스냅샷 다운로드 · 오픈소스 연결/복제 · 업스트림 갱신 감지 · 오프라인 검색을 수행하는 디렉터리입니다.
 
 ---
 
@@ -9,12 +9,13 @@
 ```text
 ref/
 ├── README.md                    # [Git 추적] 본 허브 문서 (구조 · 동기화/갱신/검색 사용법)
-├── sources.tsv                  # [Git 추적] 105종 공식 원전 · 오픈소스 단일 정본 매니페스트 (SSOT)
+├── sources.tsv                  # [Git 추적] 113종 공식 원전 · 포스트모템 · 오픈소스 단일 정본 매니페스트 (SSOT)
 ├── sync_ref.py                  # [Git 추적] Python 3.9+ 표준 라이브러리 동기화 · 변경감지 · 검색 CLI
 ├── EXCERPTS.md                  # [Git 추적] 42선 공식 원전 페이지·절·원문 발췌(Verbatim Excerpt) 아카이브
 ├── FASTER_AND_BETTER_EBPF.md    # [Git 추적] kray 9대 시행착오 복기 및 더 빠르고 나은 eBPF 개발 플레이북
 ├── ASYNC_STACK_AND_ELF_RESEARCH.md # [Git 추적] 비동기 스레드 컨텍스트·스택·OTEP 4719/4947·SFrame·실제 소스코드 조사 보고서
-├── snapshots/                   # [.gitignore] 내려받은 86종 공식 문서/커널 헤더/OTEP/perf-map 오프라인 UTF-8 스냅샷 + state.json
+├── PRODUCTION_EBPF_POSTMORTEMS.md  # [Git 추적] Datadog·Polar Signals·Cilium·Grafana Beyla·Linux 커널 실전 eBPF 삽질 사례 및 테스트 보강 매핑
+├── snapshots/                   # [.gitignore] 내려받은 94종 공식 문서/커널 헤더/포스트모템 오프라인 UTF-8 스냅샷 + state.json
 └── oss/                         # [.gitignore] 19종 공식 오픈소스 저장소 (로컬 심볼릭 링크 · 얕은 클론 · 대용량 .url 포인터)
 ```
 
@@ -28,7 +29,7 @@ ref/
 ## 2. 사용법 (`ref/sync_ref.py` — 외부 의존성 0 · Python 3.9+)
 
 ```bash
-# 1. 전체 105종(공식 문서/커널 헤더 86종 + 오픈소스 19종) 일괄 다운로드 · 연결 · 최신화
+# 1. 전체 113종(공식 문서/커널 헤더/포스트모템 94종 + 오픈소스 19종) 일괄 다운로드 · 연결 · 최신화
 python3 ref/sync_ref.py fetch
 
 # 2. 공식 문서 스냅샷만 또는 오픈소스 저장소만 선택 동기화
@@ -44,7 +45,7 @@ python3 ref/sync_ref.py check --oss-only
 # 4. 현재 로컬 스냅샷 · 오픈소스 확보 현황 확인 (완전 오프라인)
 python3 ref/sync_ref.py status
 
-# 5. 내려받은 86종 공식 원전 스냅샷 + EXCERPTS.md + FASTER_AND_BETTER_EBPF.md 오프라인 정규식 검색
+# 5. 내려받은 94종 공식 원전 스냅샷 + EXCERPTS.md + FASTER_AND_BETTER_EBPF.md 오프라인 정규식 검색
 python3 ref/sync_ref.py search "MAX_BPF_STACK"
 python3 ref/sync_ref.py search -i "BPF_MAP_TYPE_SK_STORAGE"
 python3 ref/sync_ref.py search "uprobe\.multi"
@@ -57,7 +58,7 @@ python3 ref/sync_ref.py list --group oss-faster-ebpf
 
 ---
 
-## 3. 수록 원전 그룹 요약 (105종 — 상세 목록은 [sources.tsv](sources.tsv))
+## 3. 수록 원전 그룹 요약 (113종 — 상세 목록은 [sources.tsv](sources.tsv))
 
 | 그룹 (`group`) | 건수 | 유형 (`kind`) | 수록 내용 |
 | :--- | :---: | :--- | :--- |
@@ -69,6 +70,7 @@ python3 ref/sync_ref.py list --group oss-faster-ebpf
 | `faster-ebpf-docs` | 15 | `doc` | **더 빠르고 나은 eBPF 개발 핵심 원전** (`IETF RFC 9669 BPF ISA`, `BPF_PROG_RUN`, `BPF_MAP_TYPE_SK_STORAGE`, `BPF_MAP_TYPE_TASK_STORAGE`, `fentry`/`fexit`, `kprobe.multi`/`uprobe.multi`, `SOCK_OPS`, `bpf_loop()`, `kfuncs`, `Nakryiko CO-RE Reference Guide`) |
 | `async-elf-specs` | 8 | `raw` / `doc` | **비동기 컨텍스트 · ELF 언와인딩 최신 원전** (`OTEP 4719` Process Context, `OTEP 4947` ELF TLS Thread Context, `GNU SFrame` `PT_GNU_SFRAME`, Linux `kernel/unwind/user.c`, `rseq.h`, `prctl.h`) |
 | `compat-stack-specs` | 8 | `raw` / `doc` | **실무 주력 리눅스(`5.15`~`7.0`) 호환성 & 꼬리 스택 원전** (`jit-interface.txt`, `block_rq_completion` 커밋 `d5869fdc189f`, `BPF_MAP_TYPE_STACK_TRACE`, `bpf_get_stackid()`, Python 3.12+ `-X perf`, Node.js `--perf-basic-prof`, `kernel.org` 장기 지원표, `bpftool-gen(8)`) |
+| `postmortems-warstories` | 8 | `raw` / `doc` | **실전 프로덕션 eBPF 포스트모템 · 삽질 원전** (Datadog 6대 프로덕션 교훈, Polar Signals DWARF 스택 해제, Brendan Gregg `perf`/JIT 맵, Grafana Beyla 분산 추적, Cilium `BPF_PROG_RUN`·검증기 테스트, Linux `stackmap.c`·`veristat.c`, `proc_pid_status(5)` `NSpid`) |
 | `oss-readme` | 7 | `oss-git` / `oss-link` | `torvalds/linux`, `libbpf`, `libbpf-bootstrap`, `bpftool`, `xdp-tutorial`, `iovisor/bcc`, `actions/attest-build-provenance` |
 | `oss-faster-ebpf` | 12 | `oss-git` / `oss-link` | `virtme-ng`, `btfhub-archive`, `cilium/ebpf`, `aya-rs/aya`, `grafana/beyla`, `opentelemetry-ebpf-instrumentation`, `opentelemetry-ebpf-profiler`, `polarsignals/custom-labels`, `coroot-node-agent`, `bpftrace`, `cilium/tetragon`, `parca-agent` |
 
@@ -76,7 +78,8 @@ python3 ref/sync_ref.py list --group oss-faster-ebpf
 
 ## 4. 바로 읽기 추천 문서
 
-1. **[ASYNC_STACK_AND_ELF_RESEARCH.md](ASYNC_STACK_AND_ELF_RESEARCH.md)** — 커널 eBPF에서 비동기 스레드 컨텍스트·스택을 읽기 위한 `OTEP 4719/4947`, `SFrame`, Linux `unwind_user`, `OTel eBPF Profiler`/`OBI`/`Custom Labels` 실제 소스코드 조사 보고서.
-2. **[FASTER_AND_BETTER_EBPF.md](FASTER_AND_BETTER_EBPF.md)** — `kray`를 만들며 겪은 9가지 시행착오와 더 빠르고 나은 eBPF 개발 플레이북.
-3. **[EXCERPTS.md](EXCERPTS.md)** — `README.md` 30선 + 고도화 원전 12선, 총 42개 공식 원전 문구 발췌(Verbatim Excerpt) 및 로컬 스냅샷 대응표.
-4. **[sources.tsv](sources.tsv)** — 105종 전체 원전 URL·설명 단일 정본.
+1. **[PRODUCTION_EBPF_POSTMORTEMS.md](PRODUCTION_EBPF_POSTMORTEMS.md)** — Datadog·Polar Signals·Cilium·Grafana Beyla·Linux 커널 실전 삽질 사례와 `kray` Step 0/Phase 1 테스트 보강 매핑.
+2. **[ASYNC_STACK_AND_ELF_RESEARCH.md](ASYNC_STACK_AND_ELF_RESEARCH.md)** — 커널 eBPF에서 비동기 스레드 컨텍스트·스택을 읽기 위한 `OTEP 4719/4947`, `SFrame`, Linux `unwind_user`, `OTel eBPF Profiler`/`OBI`/`Custom Labels` 실제 소스코드 조사 보고서.
+3. **[FASTER_AND_BETTER_EBPF.md](FASTER_AND_BETTER_EBPF.md)** — `kray`를 만들며 겪은 9가지 시행착오와 더 빠르고 나은 eBPF 개발 플레이북.
+4. **[EXCERPTS.md](EXCERPTS.md)** — `README.md` 30선 + 고도화 원전 12선, 총 42개 공식 원전 문구 발췌(Verbatim Excerpt) 및 로컬 스냅샷 대응표.
+5. **[sources.tsv](sources.tsv)** — 113종 전체 원전 URL·설명 단일 정본.
