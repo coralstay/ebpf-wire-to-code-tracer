@@ -545,6 +545,7 @@ ebpf-wire-to-code-tracer/
 ├── scripts/                    # 릴리스 패키징(package_release.py) · 배포 검증 게이트(verify_release_gate.py) · 대화 프롬프트 아카이브 추출기(export_prompts_archive.py)
 ├── .github/workflows/          # 멀티 아키텍처 musl 정적 빌드 · 실커널/3종 배포판/macOS 게이트 · SLSA 릴리스(release.yml)
 ├── ref/                        # 87종 공식 원전·오픈소스 정본(sources.tsv)·동기화 CLI(sync_ref.py)·발췌(EXCERPTS.md)·시행착오 플레이북
+├── playground/                 # 1,000시나리오 인터랙티브 장난감놀이 (10트랙×100 · 무의존성 로컬 웹 UI · CLI 검증기)
 ├── badges/                     # coralstay 형식 자체 정적 SVG 배지 4종
 ├── install.sh · Makefile       # 원격/로컬 설치 부트스트랩 및 빌드·패키징 규칙
 └── test_*.py · test_progs.c    # Python 단위·품질·CLI 회귀 스위트 및 업스트림 스타일 C 커널 셀프테스트

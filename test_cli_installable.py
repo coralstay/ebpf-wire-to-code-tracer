@@ -1174,6 +1174,104 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
         self.assertEqual(res_sea.returncode, 0, res_sea.stderr)
         self.assertIn("05_cli_release_ref_c98dc3dd.md", res_sea.stdout)
 
+    def test_19_playground_1000_scenarios_and_web_ui(self) -> None:
+        """playground/ provides 1,000 unique verifiable scenarios and a CSRF-protected interactive local web UI."""
+        from playground.catalog_1000 import (
+            PLAYGROUND_TRACKS,
+            get_catalog,
+            get_track_counts,
+        )
+        from playground.runner import (
+            kray_log2_bucket,
+            run_scenario,
+            validate_host_token,
+        )
+        from playground.web_ui import (
+            create_playground_server,
+            handle_playground_request,
+            render_playground_html,
+        )
+
+        catalog = get_catalog()
+        self.assertEqual(len(catalog), 1000)
+        self.assertEqual(len({sc.scenario_id for sc in catalog}), 1000)
+        self.assertEqual(len({(sc.track, sc.title) for sc in catalog}), 1000)
+        counts = get_track_counts()
+        self.assertEqual(len(counts), len(PLAYGROUND_TRACKS))
+        for track_key, _label, _desc in PLAYGROUND_TRACKS:
+            self.assertEqual(counts[track_key], 100, f"Track {track_key} must have 100 scenarios")
+
+        # Verify exact log2(us) bucket helper matches progs/kray_common.h
+        self.assertEqual(kray_log2_bucket(0), 0)
+        self.assertEqual(kray_log2_bucket(1), 1)
+        self.assertEqual(kray_log2_bucket(50), 6)
+        self.assertEqual(kray_log2_bucket(12000), 14)
+
+        # Host validation rejects shell metacharacters and non-loopback bind
+        self.assertEqual(validate_host_token("ebpf-vm"), "ebpf-vm")
+        with self.assertRaises(ValueError):
+            validate_host_token("ebpf-vm; rm -rf /")
+        with self.assertRaises(ValueError):
+            create_playground_server("0.0.0.0", 0)
+
+        # Execute representative live proto, live CLI, and offline sim scenarios
+        for sid, expected_badge in (
+            ("PLAY-0001", "OFFLINE_SIM"),
+            ("PLAY-0705", "OFFLINE_SIM"),
+            ("PLAY-0801", "LIVE_PROTO"),
+            ("PLAY-0901", "LIVE_CLI"),
+        ):
+            res = run_scenario(sid)
+            self.assertTrue(res.passed, f"{sid} failed: {res.checks} {res.stderr}")
+            self.assertEqual(res.execution_badge, expected_badge)
+
+        # Exercise Functional Core HTTP handler deterministically (works in strict sandboxes too)
+        tok = "test-csrf-token-123"
+        html_bytes = render_playground_html(tok, "ebpf-vm").encode("utf-8")
+
+        st, ctype, body = handle_playground_request("GET", "/", {}, b"", csrf_token=tok, index_html_bytes=html_bytes)
+        self.assertEqual(st, 200)
+        self.assertIn("text/html", ctype)
+        self.assertIn("kray Playground", body.decode("utf-8"))
+        self.assertIn(tok, body.decode("utf-8"))
+
+        st, _ct, body = handle_playground_request("GET", "/api/meta", {}, b"", csrf_token=tok, index_html_bytes=html_bytes)
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)["total"], 1000)
+
+        st, _ct, body = handle_playground_request(
+            "GET", "/api/scenarios?track=Proto&limit=10", {}, b"", csrf_token=tok, index_html_bytes=html_bytes
+        )
+        self.assertEqual(st, 200)
+        page = json.loads(body)
+        self.assertEqual(page["total"], 100)
+        self.assertEqual(len(page["items"]), 10)
+
+        # Missing CSRF token -> 403 Forbidden
+        st, _ct, _body = handle_playground_request(
+            "POST",
+            "/api/run",
+            {"Content-Type": "application/json"},
+            json.dumps({"scenario_id": "PLAY-0801"}).encode("utf-8"),
+            csrf_token=tok,
+            index_html_bytes=html_bytes,
+        )
+        self.assertEqual(st, 403)
+
+        # Valid CSRF token -> 200 PASS on live proto scenario + batch run
+        st, _ct, body = handle_playground_request(
+            "POST",
+            "/api/run",
+            {"Content-Type": "application/json", "X-Kray-Play-Token": tok},
+            json.dumps({"scenario_ids": ["PLAY-0801", "PLAY-0900"]}).encode("utf-8"),
+            csrf_token=tok,
+            index_html_bytes=html_bytes,
+        )
+        self.assertEqual(st, 200)
+        batch = json.loads(body)["results"]
+        self.assertEqual(len(batch), 2)
+        self.assertTrue(all(r["passed"] for r in batch))
+
 
 if __name__ == "__main__":
     suite = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
