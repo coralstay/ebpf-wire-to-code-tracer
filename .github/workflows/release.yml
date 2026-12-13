@@ -11,7 +11,7 @@ on:
         required: false
         default: 'v2.0.2'
       publish:
-        description: 'Publish artifacts to GitHub Releases (leave false for dry-run)'
+        description: 'Publish artifacts and SLSA provenance to GitHub Releases (leave false for dry-run)'
         type: boolean
         required: false
         default: false
@@ -49,7 +49,7 @@ jobs:
           esac
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Build fully static musl CO-RE eBPF daemon in Alpine 3.21 container
+      - name: Build & harden fully static musl CO-RE eBPF daemon in Alpine 3.21 container
         run: |
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/work" \
@@ -87,13 +87,15 @@ jobs:
 
               make clean
               make tracer_daemon \
-                KRAY_DAEMON_CFLAGS="-static -I/tmp/libbpf-stage/usr/include" \
+                KRAY_DAEMON_CFLAGS="-static -Wl,-z,noexecstack -I/tmp/libbpf-stage/usr/include" \
                 LIBBPF_LDFLAGS="/tmp/libbpf-stage/usr/lib/libbpf.a /usr/lib/libelf.a /usr/lib/libz.a /usr/lib/libzstd.a $EXTRA_LIBS"
 
-              ./tracer_daemon --version
+              strip --strip-debug ./tracer_daemon
               file ./tracer_daemon
-              readelf -d ./tracer_daemon
-              readelf -d ./tracer_daemon | grep -qi "no dynamic section"
+              python3 scripts/verify_release_gate.py elf ./tracer_daemon \
+                --expected-version "$RELEASE_TAG" \
+                --expected-arch "$PKG_ARCH" \
+                --require-stripped
 
               python3 scripts/package_release.py \
                 --version "$RELEASE_TAG" \
@@ -151,12 +153,18 @@ jobs:
           path: dist/kray-*.tar.gz
           retention-days: 7
 
-  publish-release:
-    name: Verify Checksums & Publish GitHub Release
-    runs-on: ubuntu-24.04
-    needs: [build-linux, build-macos]
-    permissions:
-      contents: write
+  verify-linux-kernel:
+    name: Gate — Live Linux 6.x Kernel eBPF & Uprobe (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: [build-linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -175,7 +183,187 @@ jobs:
           esac
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Download all release archives
+      - name: Download built Linux tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: kray-linux-${{ matrix.arch }}
+          path: release-assets
+
+      - name: Generate SHA256SUMS for verification
+        run: |
+          python3 -c "from pathlib import Path; from scripts.package_release import write_checksums_file; print(write_checksums_file(Path('release-assets')).read_text())"
+
+      - name: Ensure bpffs is mounted for live kernel eBPF verification
+        run: |
+          uname -a
+          test -r /sys/kernel/btf/vmlinux
+          mountpoint -q /sys/fs/bpf || sudo mount -t bpf bpf /sys/fs/bpf
+
+      - name: Verify install/upgrade/tamper/uninstall E2E + ELF hardening
+        run: |
+          python3 scripts/verify_release_gate.py install-e2e \
+            --dist-dir release-assets \
+            --install-script install.sh \
+            --version "${{ steps.meta.outputs.tag }}" \
+            --with-daemon \
+            --expected-arch "${{ matrix.arch }}" \
+            --require-stripped
+
+      - name: Install release archive and run live kernel eBPF + Uprobe + SIGINT gate
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          python3 -m http.server 18998 --bind 127.0.0.1 --directory release-assets >/dev/null 2>&1 &
+          SRV_PID=$!
+          trap 'kill "$SRV_PID" 2>/dev/null || true; rm -rf /tmp/kray-kernel-gate' EXIT
+          sleep 1
+          cat install.sh | KRAY_RELEASE_BASE_URL="http://127.0.0.1:18998" sh -s -- --version "$TAG" --prefix /tmp/kray-kernel-gate
+          python3 scripts/verify_release_gate.py kernel-live --prefix /tmp/kray-kernel-gate --port 18095
+          cat install.sh | sh -s -- --uninstall --prefix /tmp/kray-kernel-gate
+          test ! -e /tmp/kray-kernel-gate/bin/kray
+          test ! -e /tmp/kray-kernel-gate/bin/kray-daemon
+
+  verify-linux-distros:
+    name: Gate — Cross-Distro Container Install (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    needs: [build-linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Alpine 3.21 (musl/busybox/wget)
+            image: alpine:3.21
+            setup: "apk add --no-cache python3 binutils"
+            extra_flags: "--expect-downloader wget"
+          - label: Debian 12 slim (glibc 2.36/dash/Py3.11)
+            image: debian:12-slim
+            setup: "apt-get update && apt-get install -y --no-install-recommends python3 curl binutils ca-certificates"
+            extra_flags: "--expect-downloader curl"
+          - label: Rocky Linux 9 (glibc 2.34/bash/Py3.9)
+            image: rockylinux:9
+            setup: "dnf install -y python3 binutils"
+            extra_flags: "--expect-downloader curl"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download built Linux amd64 tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: kray-linux-amd64
+          path: release-assets
+
+      - name: Generate SHA256SUMS for distro gate
+        run: |
+          python3 -c "from pathlib import Path; from scripts.package_release import write_checksums_file; print(write_checksums_file(Path('release-assets')).read_text())"
+
+      - name: Run install-e2e and ELF hardening gate inside ${{ matrix.image }}
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          DISTRO_SETUP: ${{ matrix.setup }}
+          EXTRA_FLAGS: ${{ matrix.extra_flags }}
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work:ro" \
+            -w /work \
+            -e RELEASE_TAG="$RELEASE_TAG" \
+            -e DISTRO_SETUP="$DISTRO_SETUP" \
+            -e EXTRA_FLAGS="$EXTRA_FLAGS" \
+            "${{ matrix.image }}" sh -eu -c '
+              sh -eu -c "$DISTRO_SETUP"
+              python3 --version
+              # shellcheck disable=SC2086
+              python3 scripts/verify_release_gate.py install-e2e \
+                --dist-dir /work/release-assets \
+                --install-script /work/install.sh \
+                --version "$RELEASE_TAG" \
+                --with-daemon \
+                --expected-arch amd64 \
+                --require-stripped \
+                $EXTRA_FLAGS
+            '
+
+  verify-macos:
+    name: Gate — macOS Universal Release Archive E2E
+    runs-on: macos-latest
+    needs: [build-macos]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download built macOS tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: kray-darwin-universal
+          path: release-assets
+
+      - name: Generate SHA256SUMS for macOS gate
+        run: |
+          python3 -c "from pathlib import Path; from scripts.package_release import write_checksums_file; print(write_checksums_file(Path('release-assets')).read_text())"
+
+      - name: Verify real macOS install/upgrade/tamper/uninstall E2E
+        run: |
+          python3 scripts/verify_release_gate.py install-e2e \
+            --dist-dir release-assets \
+            --install-script install.sh \
+            --version "${{ steps.meta.outputs.tag }}" \
+            --expect-downloader curl
+
+  publish-release:
+    name: Publish GitHub Release & SLSA Provenance
+    runs-on: ubuntu-24.04
+    needs: [verify-linux-kernel, verify-linux-distros, verify-macos]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download all verified release archives
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -185,20 +373,6 @@ jobs:
         run: |
           python3 -c "from pathlib import Path; from scripts.package_release import write_checksums_file; print(write_checksums_file(Path('release-assets')).read_text())"
 
-      - name: Smoke-test piped install.sh and verify 0 shared libraries on Ubuntu
-        run: |
-          python3 -m http.server 18999 --bind 127.0.0.1 --directory release-assets >/dev/null 2>&1 &
-          SRV_PID=$!
-          trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
-          sleep 1
-          cat install.sh | KRAY_RELEASE_BASE_URL="http://127.0.0.1:18999" sh -s -- --prefix /tmp/kray-ci-smoke
-          /tmp/kray-ci-smoke/bin/kray --version
-          /tmp/kray-ci-smoke/bin/kray-daemon --version
-          readelf -d /tmp/kray-ci-smoke/bin/kray-daemon | grep -qi "no dynamic section"
-          cat install.sh | sh -s -- --uninstall --prefix /tmp/kray-ci-smoke
-          test ! -e /tmp/kray-ci-smoke/bin/kray
-          test ! -e /tmp/kray-ci-smoke/bin/kray-daemon
-
       - name: Publish GitHub Release
         if: github.event_name == 'push' || inputs.publish == true
         env:
@@ -207,7 +381,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           INSTALL_NOTES="$(cat <<EOF
-          ### Install \`kray\` ${TAG} (Version-Pinned, SHA-256 Verified)
+          ### Install \`kray\` ${TAG} (Version-Pinned, SHA-256 & SLSA Verified)
 
           \`\`\`bash
           # User install (~/.local/bin)
@@ -220,7 +394,12 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh -s -- --uninstall --user
           \`\`\`
 
-          Linux \`kray-daemon\` binaries (\`amd64\` / \`arm64\`) are built on Alpine Linux 3.21 with \`musl -static\` (0 shared library dependencies).
+          Linux \`kray-daemon\` binaries (\`amd64\` / \`arm64\`) are built on Alpine Linux 3.21 with \`musl -static -Wl,-z,noexecstack\` (\`strip --strip-debug\`, 0 shared libraries) and verified pre-publish on real \`amd64\`/\`arm64\` Linux 6.x kernels + Alpine/Debian/Rocky Linux containers + macOS.
+
+          Verify build provenance with GitHub CLI:
+          \`\`\`bash
+          gh attestation verify kray-${TAG}-linux-amd64.tar.gz --repo ${REPO}
+          \`\`\`
           EOF
           )"
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -231,3 +410,11 @@ jobs:
               --notes "$INSTALL_NOTES" \
               --generate-notes
           fi
+
+      - name: Attest SLSA build provenance for release archives and SHA256SUMS
+        if: github.event_name == 'push' || inputs.publish == true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/kray-*.tar.gz
+            release-assets/SHA256SUMS

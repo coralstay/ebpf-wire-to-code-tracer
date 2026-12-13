@@ -1,0 +1,752 @@
+#!/usr/bin/env python3
+# ---
+# title: scripts.verify_release_gate
+# description: B안 배포 전 다중 검증 게이트(ELF 하드닝·다중 배포판 설치·실커널 eBPF/Uprobe·macOS SSH 원격 추적)
+# authors: [antigravity]
+# license: AGPL-3.0-only
+# status: draft
+# created_date: '2026-12-13'
+# updated_date: '2026-12-13'
+# ---
+# [왜] 기존 release.yml은 Ubuntu amd64에서 --version과 readelf -d만 확인하고 즉시 공개 릴리스를
+#   발행해, amd64 실커널 BPF Verifier 결함, Alpine busybox/Debian dash/Rocky Python 3.9 설치 호환성,
+#   Uprobe·SIGINT 정리·권한 오류(EX_NOPERM)·바이너리 하드닝(NX/strip) 검증 공백이 존재했다.
+#   CI와 로컬/타겟 VM에서 동일 로직을 재사용하는 Python 3.9+ 표준 라이브러리 검증 게이트를 구축한다
+#   (dev-toolchain decision-26, POSIX.1-2024, ELF64/System V ABI, BSD <sysexits.h>, SLSA).
+# [동작] 입력: 서브커맨드(elf | install-e2e | kernel-live | macos-remote-ssh)와 아티팩트/설치 경로 →
+#   처리: ELF 정적·NX·strip 검사, 로컬 HTTP 서버 기반 설치·재설치·변조 차단·제거 E2E,
+#   실커널 Always-On·표준 RingBuf·L7 Uprobe·SIGINT 누수 0건·비권한 EX_NOPERM 검증 →
+#   출력: 단계별 검증 로그 및 종료 코드(0=전량 통과, 비0=게이트 차단).
+# [확인] test_cli_installable.py 단위 테스트, GitHub Actions 드라이런(amd64/arm64 + 3종 배포판 + macOS),
+#   Rocky Linux 9.8 실커널 및 macOS 원격 SSH 실전 실행으로 검증.
+# [한계] kernel-live 서브커맨드는 Linux 커널과 passwordless sudo(또는 root)·BTF(/sys/kernel/btf/vmlinux)를
+#   요구하며, 컨테이너 배포판 매트릭스는 호스트 커널을 공유해 유저스페이스·셸·설치 경로만 격리 검증한다.
+
+"""Pre-publish release verification gates for kray (ELF hardening, multi-distro install, live eBPF kernel)."""
+
+from __future__ import annotations
+
+import argparse
+import functools
+import http.server
+import json
+import os
+import platform
+import shutil
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+EX_OK = 0
+EX_NOPERM = 77
+PINNED_CONFIG_MAP = "/sys/fs/bpf/kray_runtime_config_map"
+
+_UPROBE_TARGET_C = r"""
+#include <stdio.h>
+#include <unistd.h>
+
+__attribute__((noinline)) int kray_probe_target(int x) {
+    usleep(1000);
+    return x * 2 + 1;
+}
+
+int main(void) {
+    int acc = 0;
+    for (int i = 0; i < 80; i++) {
+        acc += kray_probe_target(i);
+        usleep(20000);
+    }
+    printf("%d\n", acc);
+    return 0;
+}
+"""
+
+
+class _QuietHTTPHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+
+class _OkHTTPHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        body = b"kray-release-gate-ok"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+
+class _ReusableThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def _run(
+    argv: list[str],
+    *,
+    cwd: str | Path = "/tmp",
+    env: dict[str, str] | None = None,
+    input_text: str | None = None,
+    check: bool = True,
+    timeout: float = 90.0,
+) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        argv,
+        cwd=str(cwd),
+        env=env,
+        input=input_text,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    if check and proc.returncode != 0:
+        raise RuntimeError(
+            f"Command failed (rc={proc.returncode}): {argv}\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    return proc
+
+
+def _check_elf_binary(
+    daemon_path: Path,
+    expected_version: str | None,
+    expected_arch: str | None,
+    require_stripped: bool,
+) -> dict[str, Any]:
+    """Verify static ELF linkage (0 shared libs), NX GNU_STACK, debug stripping, and --version."""  # ---- 1
+    if not daemon_path.is_file() or not os.access(str(daemon_path), os.X_OK):
+        raise RuntimeError(f"Daemon binary missing or non-executable: {daemon_path}")
+
+    magic = daemon_path.read_bytes()[:4]
+    if magic != b"\x7fELF":
+        raise RuntimeError(f"Not an ELF binary: {daemon_path} (magic={magic!r})")
+
+    hdr_out = _run(["readelf", "-h", str(daemon_path)]).stdout
+    if "ELF64" not in hdr_out:
+        raise RuntimeError(f"Expected ELF64 header:\n{hdr_out}")
+    if expected_arch == "amd64" and "X86-64" not in hdr_out.upper():
+        raise RuntimeError(f"Expected x86-64 ELF machine for amd64:\n{hdr_out}")
+    if expected_arch == "arm64" and "AARCH64" not in hdr_out.upper():
+        raise RuntimeError(f"Expected AArch64 ELF machine for arm64:\n{hdr_out}")
+
+    dyn_out = _run(["readelf", "-d", str(daemon_path)]).stdout
+    if "no dynamic section" not in dyn_out.lower():
+        raise RuntimeError(f"Expected fully static binary with no dynamic section:\n{dyn_out}")
+
+    phdr_out = _run(["readelf", "-lW", str(daemon_path)]).stdout
+    stack_lines = [line.strip() for line in phdr_out.splitlines() if "GNU_STACK" in line]
+    if not stack_lines:
+        raise RuntimeError(f"Missing GNU_STACK program header (cannot prove NX):\n{phdr_out}")
+    for line in stack_lines:
+        if "RWE" in line or " E " in f" {line} ":
+            raise RuntimeError(f"Executable stack detected (NX violation): {line}")
+        if "RW" not in line:
+            raise RuntimeError(f"Unexpected GNU_STACK flags (expected RW): {line}")
+
+    sec_out = _run(["readelf", "-SW", str(daemon_path)]).stdout
+    has_debug_info = ".debug_info" in sec_out
+    if require_stripped and has_debug_info:
+        raise RuntimeError("Found .debug_info section despite --require-stripped")
+
+    ver_out = _run([str(daemon_path), "--version"]).stdout.strip()
+    if expected_version:
+        clean_ver = expected_version.lstrip("v")
+        if f"tracer_daemon v{clean_ver}" not in ver_out:
+            raise RuntimeError(f"Expected 'tracer_daemon v{clean_ver}' in --version, got: {ver_out!r}")
+    if expected_arch and f"({expected_arch})" not in ver_out and f" {expected_arch})" not in ver_out:
+        raise RuntimeError(f"Expected arch '{expected_arch}' in --version, got: {ver_out!r}")
+
+    size_bytes = daemon_path.stat().st_size
+    report = {
+        "daemon": str(daemon_path),
+        "size_bytes": size_bytes,
+        "static_no_dynamic_section": True,
+        "nx_gnu_stack": stack_lines[0],
+        "has_debug_info": has_debug_info,
+        "version_output": ver_out,
+    }
+    print(f"[PASS] ELF hardening gate: {json.dumps(report, ensure_ascii=False)}")
+    return report
+
+
+def _start_static_http_server(directory: Path) -> tuple[_ReusableThreadingHTTPServer, int]:
+    handler = functools.partial(_QuietHTTPHandler, directory=str(directory))
+    server = _ReusableThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, port
+
+
+def _verify_installed_cli(prefix: Path, version: str, with_daemon: bool) -> None:
+    clean_ver = version.lstrip("v")
+    kray_bin = prefix / "bin" / "kray"
+    krayctl_bin = prefix / "bin" / "krayctl"
+    daemon_bin = prefix / "bin" / "kray-daemon"
+    alias_bin = prefix / "bin" / "tracer_daemon"
+
+    if not kray_bin.is_file() or not krayctl_bin.is_file():
+        raise RuntimeError(f"Missing installed CLI wrappers under {prefix / 'bin'}")
+    if with_daemon and (not daemon_bin.is_file() or not alias_bin.is_symlink()):
+        raise RuntimeError(f"Missing installed daemon or tracer_daemon symlink under {prefix / 'bin'}")
+
+    # Run from /tmp WITHOUT prefix/bin in PATH to prove standalone + sibling bin/ resolution
+    no_path_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(prefix.parent),
+        "NO_COLOR": "1",
+    }
+    ver_out = _run([str(kray_bin), "--version"], cwd="/tmp", env=no_path_env).stdout
+    if f"kray {clean_ver}" not in ver_out:
+        raise RuntimeError(f"Expected 'kray {clean_ver}', got: {ver_out!r}")
+
+    proto_out = _run([str(kray_bin), "proto", "test"], cwd="/tmp", env=no_path_env).stdout
+    if "22/22 PASSED" not in proto_out:
+        raise RuntimeError(f"Expected 22/22 PASSED from kray proto test:\n{proto_out}")
+
+    ctl_out = _run([str(krayctl_bin), "proto", "list"], cwd="/tmp", env=no_path_env).stdout
+    if "22 Communication Protocols" not in ctl_out:
+        raise RuntimeError(f"krayctl backward compatibility failed:\n{ctl_out}")
+
+    for shell, needle in (
+        ("zsh", "#compdef kray"),
+        ("bash", "_kray_completions"),
+        ("fish", "complete -c kray"),
+    ):
+        comp_out = _run([str(kray_bin), "completion", shell], cwd="/tmp", env=no_path_env).stdout
+        if needle not in comp_out:
+            raise RuntimeError(f"Completion check failed for {shell}")
+
+    doc_proc = _run([str(kray_bin), "doctor", "--json"], cwd="/tmp", env=no_path_env, check=False)
+    doc = json.loads(doc_proc.stdout)
+    if doc.get("repo_checkout") is not False:
+        raise RuntimeError(f"Expected repo_checkout=False, got: {doc}")
+    if doc.get("kray_version") != clean_ver:
+        raise RuntimeError(f"Expected doctor kray_version={clean_ver}, got: {doc.get('kray_version')}")
+    if with_daemon:
+        checks = {item["name"]: item for item in doc.get("checks", [])}
+        d_chk = checks.get("kray_daemon", {})
+        if not d_chk.get("ok") or d_chk.get("detail") != str(daemon_bin):
+            raise RuntimeError(f"Sibling kray-daemon not resolved without PATH: {d_chk}")
+
+
+def _cmd_install_e2e(args: argparse.Namespace) -> int:
+    dist_dir = Path(args.dist_dir).resolve()
+    install_script = Path(args.install_script).resolve()
+    install_text = install_script.read_text(encoding="utf-8")
+    version = args.version if args.version.startswith("v") else f"v{args.version}"
+
+    if args.expect_downloader == "wget":
+        if shutil.which("curl"):
+            raise RuntimeError("--expect-downloader wget requested, but curl is installed in PATH")
+        if not shutil.which("wget"):
+            raise RuntimeError("--expect-downloader wget requested, but wget is missing")
+
+    with tempfile.TemporaryDirectory(prefix="kray_gate_inst_") as td:
+        td_path = Path(td)
+        prefix = td_path / "prefix"
+        good_dir = td_path / "good_dist"
+        tamper_dir = td_path / "tamper_dist"
+        shutil.copytree(dist_dir, good_dir)
+        shutil.copytree(dist_dir, tamper_dir)
+
+        server: _ReusableThreadingHTTPServer | None = None
+        if args.transport == "http":
+            server, port = _start_static_http_server(good_dir)
+            base_url = f"http://127.0.0.1:{port}"
+        else:
+            base_url = f"file://{good_dir}"
+
+        base_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(td_path),
+            "KRAY_RELEASE_BASE_URL": base_url,
+        }
+        try:
+            # 1) Fresh piped install
+            res1 = _run(
+                ["/bin/sh", "-s", "--", "--version", version, "--prefix", str(prefix)],
+                cwd="/tmp",
+                env=base_env,
+                input_text=install_text,
+            )
+            if "Verified SHA-256 checksum" not in res1.stdout:
+                raise RuntimeError(f"Missing SHA-256 verification log:\n{res1.stdout}")
+            _verify_installed_cli(prefix, version, args.with_daemon)
+            print(f"[PASS] 1/5 Fresh piped {args.transport.upper()} install & no-PATH standalone verification")
+
+            # 2) In-place upgrade / idempotent reinstall
+            res2 = _run(
+                ["/bin/sh", "-s", "--", "--version", version, "--prefix", str(prefix)],
+                cwd="/tmp",
+                env=base_env,
+                input_text=install_text,
+            )
+            if "Verified SHA-256 checksum" not in res2.stdout:
+                raise RuntimeError(f"Reinstall missing SHA-256 log:\n{res2.stdout}")
+            _verify_installed_cli(prefix, version, args.with_daemon)
+            print("[PASS] 2/5 Idempotent in-place upgrade / reinstall")
+
+            # 3) Optional ELF hardening check on installed daemon
+            if args.with_daemon and shutil.which("readelf"):
+                _check_elf_binary(
+                    prefix / "bin" / "kray-daemon",
+                    expected_version=version,
+                    expected_arch=args.expected_arch,
+                    require_stripped=args.require_stripped,
+                )
+
+            # 4) Non-existent version fails closed
+            bad_ver = _run(
+                ["/bin/sh", "-s", "--", "--version", "v9.9.9", "--prefix", str(td_path / "bad_ver")],
+                cwd="/tmp",
+                env=base_env,
+                input_text=install_text,
+                check=False,
+            )
+            if bad_ver.returncode == 0 or (td_path / "bad_ver" / "bin" / "kray").exists():
+                raise RuntimeError("Non-existent version v9.9.9 unexpectedly succeeded")
+            print("[PASS] 3/5 Non-existent version rejected cleanly")
+
+            # 5) Clean piped uninstall
+            _run(
+                ["/bin/sh", "-s", "--", "--uninstall", "--prefix", str(prefix)],
+                cwd="/tmp",
+                env=base_env,
+                input_text=install_text,
+            )
+            for leftover in (
+                prefix / "bin" / "kray",
+                prefix / "bin" / "krayctl",
+                prefix / "bin" / "kray-daemon",
+                prefix / "bin" / "tracer_daemon",
+                prefix / "lib" / "kray",
+            ):
+                if leftover.exists() or leftover.is_symlink():
+                    raise RuntimeError(f"Leftover artifact after uninstall: {leftover}")
+            print("[PASS] 4/5 Clean piped uninstall (0 leftover artifacts)")
+        finally:
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+
+        # 6) Tampered archive must fail closed on SHA-256 mismatch
+        for tar_file in tamper_dir.glob("kray-*.tar.gz"):
+            raw = tar_file.read_bytes()
+            tar_file.write_bytes(raw[:-1] + bytes([raw[-1] ^ 0xFF]))
+        t_server: _ReusableThreadingHTTPServer | None = None
+        if args.transport == "http":
+            t_server, t_port = _start_static_http_server(tamper_dir)
+            tamper_url = f"http://127.0.0.1:{t_port}"
+        else:
+            tamper_url = f"file://{tamper_dir}"
+        tamper_env = {**base_env, "KRAY_RELEASE_BASE_URL": tamper_url}
+        tamper_prefix = td_path / "tamper_prefix"
+        try:
+            res_t = _run(
+                ["/bin/sh", "-s", "--", "--version", version, "--prefix", str(tamper_prefix)],
+                cwd="/tmp",
+                env=tamper_env,
+                input_text=install_text,
+                check=False,
+            )
+            if res_t.returncode == 0 or "SHA-256 checksum mismatch" not in res_t.stderr:
+                raise RuntimeError(
+                    f"Tampered archive was not rejected properly (rc={res_t.returncode}):\n{res_t.stderr}"
+                )
+            if (tamper_prefix / "bin" / "kray").exists():
+                raise RuntimeError("Tampered install created kray binary before checksum gate")
+            print(f"[PASS] 5/5 Tampered archive rejected over {args.transport.upper()} (SHA-256 fail-closed)")
+        finally:
+            if t_server is not None:
+                t_server.shutdown()
+                t_server.server_close()
+    return EX_OK
+
+
+def _sudo_cmd(*argv: str) -> list[str]:
+    if os.geteuid() == 0:
+        return list(argv)
+    return ["/usr/bin/sudo", "-n", *argv]
+
+
+def _wait_bpf_ready(proc: subprocess.Popen[str], timeout_sec: float = 15.0) -> float:
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout_sec:
+        if proc.poll() is not None:
+            out_s, err_s = proc.communicate(timeout=5)
+            raise RuntimeError(
+                f"kray trace exited early (rc={proc.returncode}) before BPF ready.\n"
+                f"STDOUT:\n{out_s}\nSTDERR:\n{err_s}"
+            )
+        chk = subprocess.run(_sudo_cmd("test", "-e", PINNED_CONFIG_MAP), capture_output=True, check=False)
+        if chk.returncode == 0:
+            return time.monotonic() - t0
+        time.sleep(0.1)
+    raise RuntimeError(f"Timed out waiting for {PINNED_CONFIG_MAP} after {timeout_sec}s")
+
+
+def _parse_json_lines(stdout: str) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            records.append(obj)
+    return records
+
+
+def _assert_zero_kernel_leaks() -> None:
+    procs = _run(["sh", "-c", "pgrep -x 'kray-daemon|tracer_daemon' | wc -l"], check=False).stdout.strip()
+    pinned = _run(_sudo_cmd("sh", "-c", "ls /sys/fs/bpf/kray_* 2>/dev/null | wc -l"), check=False).stdout.strip()
+    kprobes = _run(
+        _sudo_cmd("sh", "-c", "grep -c 'kray' /sys/kernel/tracing/kprobe_events 2>/dev/null || echo 0"),
+        check=False,
+    ).stdout.strip()
+    uprobes = _run(
+        _sudo_cmd("sh", "-c", "grep -c 'kray' /sys/kernel/tracing/uprobe_events 2>/dev/null || echo 0"),
+        check=False,
+    ).stdout.strip()
+    bpf_stats = _run(_sudo_cmd("cat", "/proc/sys/kernel/bpf_stats_enabled"), check=False).stdout.strip()
+    summary = f"PROCS={procs} PINNED_MAPS={pinned} KPROBES={kprobes} UPROBES={uprobes} BPF_STATS={bpf_stats}"
+    if procs != "0" or pinned != "0" or kprobes != "0" or uprobes != "0" or bpf_stats != "0":
+        raise RuntimeError(f"Kernel resource leak detected: {summary}")
+    print(f"[PASS] Zero kernel leaks verified: {summary}")
+
+
+def _test_unprivileged_noperm(daemon_path: Path, port: int) -> None:
+    if os.geteuid() == 0:
+        if shutil.which("su"):
+            res = _run(
+                ["su", "-s", "/bin/sh", "nobody", "-c", f"'{daemon_path}' -p {port} -d 1"],
+                check=False,
+                timeout=15.0,
+            )
+        else:
+            print("[SKIP] Unprivileged EX_NOPERM check (running as root without su)")
+            return
+    else:
+        res = _run([str(daemon_path), "-p", str(port), "-d", "1"], check=False, timeout=15.0)
+    if res.returncode != EX_NOPERM:
+        raise RuntimeError(
+            f"Expected EX_NOPERM (77) for unprivileged daemon, got rc={res.returncode}\n"
+            f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        )
+    print(f"[PASS] 1/5 Unprivileged fail-closed exit code verified (rc={res.returncode} EX_NOPERM)")
+
+
+def _send_http_burst(port: int, count: int = 5) -> None:
+    for idx in range(count):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/gate-{idx}", timeout=5) as resp:
+            body = resp.read().decode("utf-8")
+            if resp.status != 200 or body != "kray-release-gate-ok":
+                raise RuntimeError(f"Unexpected HTTP response: status={resp.status} body={body!r}")
+        time.sleep(0.05)
+
+
+def _test_live_always_on_sudo(cli_path: Path, port: int, minimal_env: dict[str, str]) -> None:
+    proc = subprocess.Popen(
+        _sudo_cmd(str(cli_path), "trace", "--always-on", "-m", "10000", "-p", str(port), "-d", "3", "-j"),
+        cwd="/tmp",
+        env=minimal_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        attach_sec = _wait_bpf_ready(proc)
+        _send_http_burst(port, count=5)
+        stdout, stderr = proc.communicate(timeout=25)
+    finally:
+        if proc.poll() is None:
+            subprocess.run(_sudo_cmd("pkill", "-TERM", "-x", "kray-daemon"), check=False)
+            proc.wait(timeout=5)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Always-on sudo trace failed (rc={proc.returncode}):\n{stderr}")
+    hists = [ev for ev in _parse_json_lines(stdout) if ev.get("type") == "kernel_histogram"]
+    if not hists:
+        raise RuntimeError(f"No kernel_histogram emitted:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}")
+    stats = hists[-1].get("stats", {})
+    if not hists[-1].get("always_on") or int(stats.get("total_observed", 0)) <= 0:
+        raise RuntimeError(f"Invalid always-on histogram stats: {hists[-1]}")
+    print(
+        f"[PASS] 2/5 Direct sudo Always-On trace (attach={attach_sec:.2f}s, "
+        f"observed={stats['total_observed']}, suppression={stats.get('suppression_pct')}%)"
+    )
+
+
+def _test_live_standard_ringbuf(cli_path: Path, port: int, minimal_env: dict[str, str]) -> None:
+    proc = subprocess.Popen(
+        _sudo_cmd(str(cli_path), "trace", "-i", "lo", "-p", str(port), "-d", "3", "-j"),
+        cwd="/tmp",
+        env=minimal_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        attach_sec = _wait_bpf_ready(proc)
+        _send_http_burst(port, count=5)
+        stdout, stderr = proc.communicate(timeout=25)
+    finally:
+        if proc.poll() is None:
+            subprocess.run(_sudo_cmd("pkill", "-TERM", "-x", "kray-daemon"), check=False)
+            proc.wait(timeout=5)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Standard ringbuf trace failed (rc={proc.returncode}):\n{stderr}")
+    events = [ev for ev in _parse_json_lines(stdout) if ev.get("type") != "kernel_histogram" and "layer" in ev]
+    layers = sorted({str(ev["layer"]) for ev in events})
+    if len(events) < 5 or len(layers) < 2:
+        raise RuntimeError(f"Expected >=5 multi-layer standard events, got {len(events)} across {layers}")
+    print(f"[PASS] 3/5 Standard ringbuf L2-L6 stream (attach={attach_sec:.2f}s, events={len(events)}, layers={len(layers)})")
+
+
+def _test_live_uprobe_l7(cli_path: Path, minimal_env: dict[str, str]) -> None:
+    compiler = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
+    if not compiler:
+        raise RuntimeError("No C compiler (gcc/cc/clang) available to compile L7 Uprobe verification target")
+
+    with tempfile.TemporaryDirectory(prefix="kray_uprobe_gate_") as td:
+        src_path = Path(td) / "uprobe_target.c"
+        bin_path = Path(td) / "uprobe_target"
+        src_path.write_text(_UPROBE_TARGET_C, encoding="utf-8")
+        _run([compiler, "-O0", "-g", str(src_path), "-o", str(bin_path)])
+
+        trace_proc = subprocess.Popen(
+            _sudo_cmd(
+                str(cli_path),
+                "trace",
+                "-b",
+                str(bin_path),
+                "-s",
+                "kray_probe_target",
+                "-L",
+                "7",
+                "-d",
+                "4",
+                "-j",
+            ),
+            cwd="/tmp",
+            env=minimal_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        target_proc: subprocess.Popen[str] | None = None
+        try:
+            attach_sec = _wait_bpf_ready(trace_proc)
+            time.sleep(0.3)
+            target_proc = subprocess.Popen(
+                [str(bin_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            )
+            stdout, stderr = trace_proc.communicate(timeout=25)
+        finally:
+            if target_proc is not None and target_proc.poll() is None:
+                target_proc.terminate()
+                target_proc.wait(timeout=5)
+            if trace_proc.poll() is None:
+                subprocess.run(_sudo_cmd("pkill", "-TERM", "-x", "kray-daemon"), check=False)
+                trace_proc.wait(timeout=5)
+
+        if trace_proc.returncode != 0:
+            raise RuntimeError(f"L7 Uprobe trace failed (rc={trace_proc.returncode}):\n{stderr}")
+        events = _parse_json_lines(stdout)
+        l7_events = [ev for ev in events if str(ev.get("layer", "")).startswith("L7:")]
+        if not l7_events:
+            raise RuntimeError(f"No L7 Uprobe events captured:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}")
+        print(f"[PASS] 4/5 Real L7 Uprobe capture (attach={attach_sec:.2f}s, l7_events={len(l7_events)})")
+
+
+def _test_sigint_clean_shutdown(cli_path: Path, port: int, minimal_env: dict[str, str]) -> None:
+    proc = subprocess.Popen(
+        _sudo_cmd(str(cli_path), "trace", "--always-on", "-p", str(port), "-d", "30", "-j"),
+        cwd="/tmp",
+        env=minimal_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        attach_sec = _wait_bpf_ready(proc)
+        time.sleep(0.2)
+        _run(_sudo_cmd("pkill", "-INT", "-x", "kray-daemon"), check=False)
+        t_sig = time.monotonic()
+        stdout, stderr = proc.communicate(timeout=10)
+        shutdown_sec = time.monotonic() - t_sig
+    finally:
+        if proc.poll() is None:
+            subprocess.run(_sudo_cmd("pkill", "-KILL", "-x", "kray-daemon"), check=False)
+            proc.wait(timeout=5)
+    if proc.returncode not in (0, 130):
+        raise RuntimeError(f"SIGINT shutdown returned unexpected rc={proc.returncode}:\n{stderr}")
+    hists = [ev for ev in _parse_json_lines(stdout) if ev.get("type") == "kernel_histogram"]
+    if not hists:
+        raise RuntimeError(f"SIGINT graceful exit did not flush final kernel_histogram:\n{stderr}")
+    print(f"[PASS] 5/5 SIGINT graceful shutdown & flush (attach={attach_sec:.2f}s, shutdown={shutdown_sec:.2f}s)")
+
+
+def _cmd_kernel_live(args: argparse.Namespace) -> int:
+    if not sys.platform.startswith("linux"):
+        raise RuntimeError("kernel-live gate requires a Linux host")
+    prefix = Path(args.prefix).resolve()
+    cli_path = prefix / "bin" / "kray"
+    daemon_path = prefix / "bin" / "kray-daemon"
+    if not cli_path.is_file() or not daemon_path.is_file():
+        raise RuntimeError(f"Missing installed kray or kray-daemon under {prefix / 'bin'}")
+
+    print(f"[*] Kernel-live gate on {platform.platform()} ({platform.machine()})")
+    _test_unprivileged_noperm(daemon_path, args.port)
+
+    minimal_env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "NO_COLOR": "1"}
+    httpd = _ReusableThreadingHTTPServer(("127.0.0.1", args.port), _OkHTTPHandler)
+    srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        _test_live_always_on_sudo(cli_path, args.port, minimal_env)
+        _test_live_standard_ringbuf(cli_path, args.port, minimal_env)
+        _test_live_uprobe_l7(cli_path, minimal_env)
+        _test_sigint_clean_shutdown(cli_path, args.port, minimal_env)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        _assert_zero_kernel_leaks()
+    return EX_OK
+
+
+def _cmd_macos_remote_ssh(args: argparse.Namespace) -> int:
+    """Verify real published macOS darwin-universal archive + remote Linux SSH tracing."""
+    version = args.version if args.version.startswith("v") else f"v{args.version}"
+    clean_ver = version.lstrip("v")
+    install_url = f"https://raw.githubusercontent.com/{args.repo}/{version}/install.sh"
+
+    with tempfile.TemporaryDirectory(prefix="kray_macos_ssh_gate_") as td:
+        prefix = Path(td) / "prefix"
+        inst = _run(
+            ["sh", "-c", f"curl -fsSL '{install_url}' | sh -s -- --version '{version}' --prefix '{prefix}'"],
+            cwd="/tmp",
+            timeout=90.0,
+        )
+        if "Verified SHA-256 checksum" not in inst.stdout:
+            raise RuntimeError(f"Missing SHA-256 checksum confirmation:\n{inst.stdout}")
+
+        kray_bin = prefix / "bin" / "kray"
+        no_path_env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.environ.get("HOME", td), "NO_COLOR": "1"}
+        ver_out = _run([str(kray_bin), "--version"], cwd="/tmp", env=no_path_env).stdout
+        if f"kray {clean_ver}" not in ver_out:
+            raise RuntimeError(f"Expected 'kray {clean_ver}', got: {ver_out!r}")
+
+        doc_out = _run(
+            [str(kray_bin), "doctor", "--host", args.host, "--json"],
+            cwd="/tmp",
+            env=no_path_env,
+            timeout=30.0,
+        ).stdout
+        doc = json.loads(doc_out)
+        if doc.get("mode") != "remote-linux" or not doc.get("ready"):
+            raise RuntimeError(f"Remote doctor check not ready: {doc}")
+
+        trace_res = _run(
+            [str(kray_bin), "--host", args.host, "trace", "--always-on", "-d", "2", "-j"],
+            cwd="/tmp",
+            env=no_path_env,
+            timeout=45.0,
+        )
+        hists = [ev for ev in _parse_json_lines(trace_res.stdout) if ev.get("type") == "kernel_histogram"]
+        if not hists or not hists[-1].get("always_on"):
+            raise RuntimeError(f"Remote SSH always-on trace missing histogram:\n{trace_res.stdout}\n{trace_res.stderr}")
+
+        _run(
+            ["sh", "-c", f"curl -fsSL '{install_url}' | sh -s -- --uninstall --prefix '{prefix}'"],
+            cwd="/tmp",
+            timeout=60.0,
+        )
+        if kray_bin.exists():
+            raise RuntimeError("macOS uninstall left kray binary behind")
+
+        print(
+            f"[PASS] macOS {version} darwin-universal -> SSH '{args.host}' live trace verified "
+            f"(remote_ready={doc['ready']}, observed={hists[-1].get('stats', {}).get('total_observed')})"
+        )
+    return EX_OK
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Pre-publish release verification gates for kray.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_elf = sub.add_parser("elf", help="Verify static ELF linkage, NX stack, debug strip, and --version.")
+    p_elf.add_argument("daemon_path", help="Path to kray-daemon or tracer_daemon binary")
+    p_elf.add_argument("--expected-version", default=None)
+    p_elf.add_argument("--expected-arch", choices=("amd64", "arm64"), default=None)
+    p_elf.add_argument("--require-stripped", action="store_true")
+
+    p_inst = sub.add_parser("install-e2e", help="Verify piped install.sh E2E over local HTTP server.")
+    p_inst.add_argument("--dist-dir", required=True)
+    p_inst.add_argument("--install-script", required=True)
+    p_inst.add_argument("--version", required=True)
+    p_inst.add_argument("--with-daemon", action="store_true")
+    p_inst.add_argument("--expected-arch", choices=("amd64", "arm64"), default=None)
+    p_inst.add_argument("--require-stripped", action="store_true")
+    p_inst.add_argument("--expect-downloader", choices=("curl", "wget"), default=None)
+    p_inst.add_argument("--transport", choices=("http", "file"), default="http")
+
+    p_kern = sub.add_parser("kernel-live", help="Verify real Linux kernel eBPF tracing, Uprobe, SIGINT, and EX_NOPERM.")
+    p_kern.add_argument("--prefix", required=True)
+    p_kern.add_argument("--port", type=int, default=18095)
+
+    p_mac = sub.add_parser("macos-remote-ssh", help="Verify published macOS archive + remote Linux SSH tracing.")
+    p_mac.add_argument("--version", required=True)
+    p_mac.add_argument("--host", default="ebpf-vm")
+    p_mac.add_argument("--repo", default="coralstay/ebpf-wire-to-code-tracer")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    if args.cmd == "elf":
+        _check_elf_binary(
+            Path(args.daemon_path).resolve(),
+            expected_version=args.expected_version,
+            expected_arch=args.expected_arch,
+            require_stripped=args.require_stripped,
+        )
+        return EX_OK
+    if args.cmd == "install-e2e":
+        return _cmd_install_e2e(args)
+    if args.cmd == "kernel-live":
+        return _cmd_kernel_live(args)
+    if args.cmd == "macos-remote-ssh":
+        return _cmd_macos_remote_ssh(args)
+    raise RuntimeError(f"Unknown subcommand: {args.cmd}")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (RuntimeError, OSError, ValueError, json.JSONDecodeError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(f"[FAIL] Release verification gate failed: {exc}\n")
+        sys.exit(1)
+
+
+# ======== 노트 ========
+# 1 ELF 하드닝 및 정적 링크 검증 기준
+#   설명: 공유 라이브러리 0개(no dynamic section), 비실행 스택(GNU_STACK RW, RWE 금지), --strip-debug 적용 시
+#   .debug_info 부재, 그리고 아키텍처·버전 출력 일치를 단일 게이트로 강제한다.
+#   관련: .github/workflows/release.yml, daemon/daemon_types.h, tracer_daemon.c
+#   개념: ELF64/System V ABI, Non-Executable Stack(NX), musl 정적 링크

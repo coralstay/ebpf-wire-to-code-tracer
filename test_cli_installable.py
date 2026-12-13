@@ -856,7 +856,23 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
         wf_path = ROOT_DIR / ".github" / "workflows" / "release.yml"
         self.assertTrue(wf_path.is_file())
         wf_text = wf_path.read_text(encoding="utf-8")
-        for needle in ("tags:", "alpine:3.21", "-static", "no dynamic section", "package_release.py", "SHA256SUMS", "KRAY_RELEASE_BASE_URL"):
+        for needle in (
+            "tags:",
+            "alpine:3.21",
+            "debian:12-slim",
+            "rockylinux:9",
+            "-static",
+            "-Wl,-z,noexecstack",
+            "strip --strip-debug",
+            "verify_release_gate.py",
+            "verify-linux-kernel",
+            "verify-linux-distros",
+            "verify-macos",
+            "actions/attest-build-provenance",
+            "package_release.py",
+            "SHA256SUMS",
+            "KRAY_RELEASE_BASE_URL",
+        ):
             self.assertIn(needle, wf_text)
 
         target_os, target_arch = detect_default_target()
@@ -967,6 +983,104 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             )
             self.assertNotEqual(res_slip.returncode, 0)
             self.assertIn("unsafe path traversal", res_slip.stderr)
+
+    def test_16_verify_release_gate_elf_hardening_and_install_e2e(self) -> None:
+        """verify_release_gate.py enforces ELF static/NX/strip guards and runs real HTTP install-e2e gate."""
+        from scripts import verify_release_gate
+        from scripts.package_release import build_release_archive, detect_default_target
+
+        with tempfile.TemporaryDirectory(prefix="kray_gate_unit_") as td:
+            td_path = Path(td)
+            fake_elf = td_path / "kray-daemon"
+            fake_elf.write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 56)
+            os.chmod(fake_elf, stat.S_IRWXU)
+
+            def _make_run_stub(
+                *,
+                dyn: str = "There is no dynamic section in this file.\n",
+                phdr: str = "  GNU_STACK      0x000000 0x000000 0x000000 0x000000 0x000000 RW  0x10\n",
+                sec: str = "  [ 1] .text PROGBITS\n",
+                ver: str = f"tracer_daemon v{VERSION} (Linux CO-RE amd64)\n",
+            ):
+                def _stub(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                    if argv[:2] == ["readelf", "-h"]:
+                        out = "  Class: ELF64\n  Machine: Advanced Micro Devices X86-64\n"
+                    elif argv[:2] == ["readelf", "-d"]:
+                        out = dyn
+                    elif argv[:2] == ["readelf", "-lW"]:
+                        out = phdr
+                    elif argv[:2] == ["readelf", "-SW"]:
+                        out = sec
+                    else:
+                        out = ver
+                    return subprocess.CompletedProcess(argv, 0, out, "")
+
+                return _stub
+
+            with mock.patch.object(verify_release_gate, "_run", side_effect=_make_run_stub()):
+                rep = verify_release_gate._check_elf_binary(
+                    fake_elf, expected_version=f"v{VERSION}", expected_arch="amd64", require_stripped=True
+                )
+                self.assertTrue(rep["static_no_dynamic_section"])
+                self.assertFalse(rep["has_debug_info"])
+
+            with (
+                mock.patch.object(verify_release_gate, "_run", side_effect=_make_run_stub(dyn="NEEDED libc.so.6\n")),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            with (
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(phdr="  GNU_STACK 0x0 0x0 0x0 0x0 0x0 RWE 0x10\n"),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            with (
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(sec="  [28] .debug_info PROGBITS\n"),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            # Run the real install-e2e gate over local HTTP server on current host OS
+            target_os, target_arch = detect_default_target()
+            dist_dir = td_path / "dist"
+            stub_daemon: Path | None = None
+            if target_os == "linux":
+                stub_daemon = td_path / "stub_daemon"
+                stub_daemon.write_text(f"#!/bin/sh\necho 'tracer_daemon v{VERSION} (Linux CO-RE {target_arch})'\n", encoding="utf-8")
+                os.chmod(stub_daemon, stat.S_IRWXU)
+            build_release_archive(
+                version=f"v{VERSION}",
+                target_os=target_os,
+                target_arch=target_arch,
+                out_dir=dist_dir,
+                daemon_bin=stub_daemon,
+            )
+            gate_cmd = [
+                sys.executable,
+                str(ROOT_DIR / "scripts" / "verify_release_gate.py"),
+                "install-e2e",
+                "--dist-dir",
+                str(dist_dir),
+                "--install-script",
+                str(INSTALL_SH),
+                "--version",
+                f"v{VERSION}",
+                "--transport",
+                "file",
+            ]
+            res_gate = subprocess.run(gate_cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(res_gate.returncode, 0, f"stdout={res_gate.stdout}\nstderr={res_gate.stderr}")
+            self.assertIn("5/5 Tampered archive rejected over FILE", res_gate.stdout)
 
 
 if __name__ == "__main__":
