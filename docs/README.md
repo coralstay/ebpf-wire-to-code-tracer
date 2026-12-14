@@ -9,6 +9,7 @@ This directory contains our **internal project specifications, kernel subsystem 
 ```
 docs/
 ├── README.md                                    # This Master Catalog Index
+├── COMPLETE_LEARNING_REFERENCE.md               # Full archived 10-Book Master Reference (Books I–X, 11,167 lines)
 ├── samples/                                     # Curated baseline demo artifacts (JSON/DOT/SVG/HTML)
 │
 ├── specifications/                              # [Pillar 1] Protocols & Telemetry Standards
