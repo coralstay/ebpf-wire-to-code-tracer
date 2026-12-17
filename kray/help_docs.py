@@ -68,7 +68,7 @@ def usage(exit_code: int = EX_OK) -> int:
     print("krayctl — eBPF-powered wire-to-code network latency and protocol tracer")
     print(f"Target: Rocky Linux 9.8 aarch64 ({TARGET_HOST} -> {REMOTE_DIR})\n")
     print(f"{bold}Usage (SYNOPSIS):{reset}")
-    print("  krayctl [GLOBAL-OPTIONS] <COMMAND> [OPTIONS] [ARGUMENTS]\n")
+    print("  krayctl <COMMAND> [OPTIONS] [ARGUMENTS]\n")
     print(f"{bold}Examples:{reset}")
     print("  krayctl proto list --json")
     print("  krayctl proto list --format ndjson | jq .")

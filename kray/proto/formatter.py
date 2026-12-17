@@ -419,7 +419,33 @@ def _run_ieee_command(output_format: str) -> int:
 
 def _run_ports_command(output_format: str) -> int:
     if output_format in ("json", "ndjson"):
-        return _print_protocol_list(output_format)
+        groups: list[dict[str, object]] = [
+            {
+                "category": category_key,
+                "title": category_title,
+                "protocols": [
+                    {
+                        "id": spec.proto_id,
+                        "name": spec.name,
+                        "osi": spec.port_osi_label or spec.osi,
+                        "default_ports": list(spec.default_ports),
+                        "details": spec.port_summary or spec.description,
+                    }
+                    for spec in REGISTRY.specs_by_port_category(category_key)
+                ],
+            }
+            for category_key, category_title in _PORT_CATEGORY_HEADERS
+        ]
+        groups.append({
+            "category": "ephemeral",
+            "title": "GROUP 4: Dynamic & Ephemeral Ports (49152 ~ 65535) — Client Ephemeral Sessions",
+            "protocols": [
+                {"range": port_range, "label": label, "details": details}
+                for port_range, label, details in _EPHEMERAL_RANGE_NOTES
+            ],
+        })
+        _emit_proto_pipe_output("ports", "PASS", {"groups": len(groups)}, groups, output_format)
+        return 0
     print_ports_registry()
     return 0
 
