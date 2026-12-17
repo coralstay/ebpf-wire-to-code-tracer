@@ -5,7 +5,7 @@
 # license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
-# updated_date: '2026-12-12'
+# updated_date: '2026-12-17'
 # ---
 # [왜] 기존 formatter.py의 _PORT_CATEGORIES는 websocket 핵심 프로토콜을 누락하고 비등록 가짜 키
 #   (client_ephem, p2p_data)를 하드코딩했으며, run_all_protocols_test()가 proto_hint=proto_key만
@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 
 from kray.abi.constants import VERSION
@@ -241,7 +242,55 @@ def run_all_protocols_test() -> bool:
 run_all_15_protocols_test = run_all_protocols_test
 
 
-def _print_protocol_list() -> int:
+def _emit_proto_pipe_output(
+    command: str,
+    verdict: str,
+    summary: dict[str, object],
+    items: list[dict[str, object]],
+    output_format: str,
+) -> None:
+    if output_format == "ndjson":
+        for item in items:
+            record = {
+                "schema_version": 1,
+                "tool": "krayctl",
+                "command": f"proto.{command}",
+                "verdict": verdict,
+                **item,
+            }
+            print(json.dumps(record, ensure_ascii=False))
+        return
+    payload = {
+        "schema_version": 1,
+        "tool": "krayctl",
+        "command": f"proto.{command}",
+        "verdict": verdict,
+        "summary": summary,
+        "items": items,
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _print_protocol_list(output_format: str = "text") -> int:
+    if output_format in ("json", "ndjson"):
+        protocol_items = [
+            {
+                "id": protocol_key,
+                "name": meta["name"],
+                "osi": meta["osi"],
+                "default_ports": list(meta["default_ports"]),
+                "description": meta["description"],
+            }
+            for protocol_key, meta in PROTOCOLS_CATALOG.items()
+        ]
+        _emit_proto_pipe_output(
+            "list",
+            "PASS",
+            {"total": len(protocol_items)},
+            protocol_items,
+            output_format,
+        )
+        return 0
     print("================================================================================")
     print(" Supported 22 Communication Protocols in eBPF-WireToCode-Tracer")
     print("================================================================================")
@@ -256,6 +305,11 @@ def _print_protocol_list() -> int:
     return 0
 
 
+def _add_proto_format_flags(target_parser: argparse.ArgumentParser) -> None:
+    target_parser.add_argument("--format", choices=("text", "json", "ndjson"), default=argparse.SUPPRESS)
+    target_parser.add_argument("--json", dest="json_output", action="store_true", default=argparse.SUPPRESS)
+
+
 def _build_proto_cli_parser() -> argparse.ArgumentParser:
     color_kwargs = ColorPolicy.argparse_color_kwargs(sys.stdout)
     parser = argparse.ArgumentParser(
@@ -264,16 +318,23 @@ def _build_proto_cli_parser() -> argparse.ArgumentParser:
         **color_kwargs,
     )
     parser.add_argument("-V", "--version", action="version", version=f"kray_proto_dissector {VERSION}")
+    parser.add_argument("--format", choices=("text", "json", "ndjson"), default="text")
+    parser.add_argument("--json", dest="json_output", action="store_true", default=False)
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
-    subparsers.add_parser("list", help="List all 22 core communication protocols.", **color_kwargs)
-    subparsers.add_parser("ports", help="Display protocol registry grouped by port tier.", **color_kwargs)
-    subparsers.add_parser(
+    for sub_name, help_text in (
+        ("list", "List all 22 core communication protocols."),
+        ("ports", "Display protocol registry grouped by port tier."),
+        ("test", "Run bit-exact 22-protocol decode verification."),
+    ):
+        sub_parser = subparsers.add_parser(sub_name, help=help_text, **color_kwargs)
+        _add_proto_format_flags(sub_parser)
+    ieee_parser = subparsers.add_parser(
         "ieee",
         aliases=["standards"],
         help="Print IEEE 802 standards family and Linux kernel guide.",
         **color_kwargs,
     )
-    subparsers.add_parser("test", help="Run bit-exact 22-protocol decode verification.", **color_kwargs)
+    _add_proto_format_flags(ieee_parser)
     inspect_parser = subparsers.add_parser(
         "inspect",
         aliases=["show", "dump", "frame"],
@@ -286,10 +347,11 @@ def _build_proto_cli_parser() -> argparse.ArgumentParser:
         default="http1",
         help="Protocol name or alias to inspect (default: http1).",
     )
+    _add_proto_format_flags(inspect_parser)
     return parser
 
 
-def _run_inspect_command(target: str) -> int:
+def _run_inspect_command(target: str, output_format: str = "text") -> int:
     if REGISTRY.lookup(target) is None:
         sys.stderr.write(
             f"Error: Unsupported protocol '{target}'. "
@@ -298,7 +360,67 @@ def _run_inspect_command(target: str) -> int:
         return 2
     sample_bytes = build_sample_frame(target)
     dissected = dissect_frame(sample_bytes, proto_hint=target)
+    if output_format in ("json", "ndjson"):
+        item = {
+            "id": dissected.proto_id,
+            "summary": escape_control_chars(dissected.summary),
+            "field_count": len(dissected.fields),
+            "byte_length": len(dissected.raw_data),
+        }
+        _emit_proto_pipe_output("inspect", "PASS", {"protocol": dissected.proto_id}, [item], output_format)
+        return 0
     print(format_frame_tree(dissected))
+    return 0
+
+
+def _run_protocols_test_pipe(output_format: str) -> int:
+    results: list[dict[str, object]] = []
+    all_passed = True
+    for proto_key, meta in PROTOCOLS_CATALOG.items():
+        sample_bytes = build_sample_frame(proto_key)
+        hint_port = meta["default_ports"][0] if meta["default_ports"] else 0
+        detected_id = detect_protocol(sample_bytes, port_hint=hint_port)
+        dissected = dissect_frame(sample_bytes, port_hint=hint_port, proto_hint=proto_key)
+        is_ok = (
+            detected_id == proto_key
+            and dissected.proto_id == proto_key
+            and len(dissected.fields) >= 2
+            and len(dissected.raw_data) > 0
+        )
+        if not is_ok:
+            all_passed = False
+        results.append(
+            {
+                "id": proto_key,
+                "name": meta["name"],
+                "passed": is_ok,
+                "summary": escape_control_chars(dissected.summary),
+            }
+        )
+    passed_count = sum(1 for item in results if item["passed"])
+    _emit_proto_pipe_output(
+        "test",
+        "PASS" if all_passed else "FAIL",
+        {"total": len(results), "passed": passed_count, "failed": len(results) - passed_count},
+        results,
+        output_format,
+    )
+    return 0 if all_passed else 1
+
+
+def _run_ieee_command(output_format: str) -> int:
+    if output_format in ("json", "ndjson"):
+        sections = [{"section": title, "entries": list(entries)} for title, entries in _IEEE_SECTIONS]
+        _emit_proto_pipe_output("ieee", "PASS", {"sections": len(sections)}, sections, output_format)
+        return 0
+    print_ieee_standards()
+    return 0
+
+
+def _run_ports_command(output_format: str) -> int:
+    if output_format in ("json", "ndjson"):
+        return _print_protocol_list(output_format)
+    print_ports_registry()
     return 0
 
 
@@ -308,17 +430,18 @@ def run_cli(argv: list[str] | None = None) -> int:
     def _dispatch() -> int:
         raw_args = sys.argv[1:] if argv is None else list(argv)
         parsed = parse_args_posix(_build_proto_cli_parser(), raw_args)
+        output_format = "json" if getattr(parsed, "json_output", False) else str(getattr(parsed, "format", "text"))
         command = parsed.command or "test"
         if command == "list":
-            return _print_protocol_list()
+            return _print_protocol_list(output_format)
         if command == "ports":
-            print_ports_registry()
-            return 0
+            return _run_ports_command(output_format)
         if command in ("ieee", "standards"):
-            print_ieee_standards()
-            return 0
+            return _run_ieee_command(output_format)
         if command in ("inspect", "show", "dump", "frame"):
-            return _run_inspect_command(parsed.protocol)
+            return _run_inspect_command(parsed.protocol, output_format)
+        if output_format in ("json", "ndjson"):
+            return _run_protocols_test_pipe(output_format)
         return 0 if run_all_protocols_test() else 1
 
     return run_with_clean_sigpipe(_dispatch)

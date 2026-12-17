@@ -296,6 +296,18 @@ def cmd_trace(args: list[str]) -> int:
     return run_remote("trace", ["--custom-url", custom_url, *daemon_args])
 
 
+def _args_request_pipe_output(args: list[str]) -> bool:
+    return any(
+        token in ("--json", "json", "ndjson") or token.startswith(("--format=json", "--format=ndjson"))
+        for token in args
+    )
+
+
+def _maybe_print_proto_banner(show_banner: bool, first: str, args: list[str]) -> None:
+    if show_banner and not first.startswith("-") and not _args_request_pipe_output(args):
+        print_banner(sys.stderr)
+
+
 def dispatch_proto_cli(args: list[str], *, show_banner: bool = False) -> int:
     """Normalize `proto`/`frame` subcommand arguments and invoke kray.proto.run_cli."""
     from kray.proto import REGISTRY, run_cli
@@ -309,8 +321,7 @@ def dispatch_proto_cli(args: list[str], *, show_banner: bool = False) -> int:
     if first in ("-h", "--help", "help") and len(args) == 1:
         return help_proto()
 
-    if show_banner and not first.startswith("-"):
-        print_banner(sys.stderr)
+    _maybe_print_proto_banner(show_banner, first, args)
 
     normalized = ["ports", *args[1:]] if first == "port" else list(args)
     known_cmds = frozenset(_PROTO_ACTION_MAP) | _PROTO_INSPECT_ALIASES
