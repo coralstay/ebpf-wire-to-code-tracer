@@ -363,7 +363,7 @@ class TestTransportCliPolicySafeRegexAndSsh(unittest.TestCase):
         self.assertEqual(err_buf.getvalue(), "fatal msg\n")
 
         with mock.patch.object(cp, "_silence_stdout_fd") as mock_bp_sil:
-            self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(BrokenPipeError())), 0)
+            self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(BrokenPipeError())), 141)
         mock_bp_sil.assert_called_once()
         self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(KeyboardInterrupt())), 130)
 
@@ -375,11 +375,11 @@ class TestTransportCliPolicySafeRegexAndSsh(unittest.TestCase):
         mock_dup2.assert_called_once()
         mock_close.assert_called_once_with(99)
 
-        # BrokenPipeError on stdout flush: preserve non-zero exit codes (normal & SystemExit), zero for exit 0
+        # BrokenPipeError on stdout flush: preserve non-zero exit codes (normal & SystemExit), POSIX 141 for exit 0
         with mock.patch.object(cp, "_flush_stdout_safely", return_value=False) as mock_fl:
-            self.assertEqual(cp.run_with_clean_sigpipe(lambda: 0), 0)
+            self.assertEqual(cp.run_with_clean_sigpipe(lambda: 0), 141)
             self.assertEqual(cp.run_with_clean_sigpipe(lambda: 7), 7)
-            self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(SystemExit(0))), 0)
+            self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(SystemExit(0))), 141)
             self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(SystemExit(1))), 1)
             self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(SystemExit(2))), 2)
             self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(SystemExit(143))), 143)
@@ -391,7 +391,7 @@ class TestTransportCliPolicySafeRegexAndSsh(unittest.TestCase):
         with mock.patch.object(cp.sys, "stdout", fake_stdout), mock.patch.object(cp, "_silence_stdout_fd") as mock_sil:
             self.assertFalse(cp._flush_stdout_safely())
             self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(SystemExit(1))), 1)
-            self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(SystemExit(0))), 0)
+            self.assertEqual(cp.run_with_clean_sigpipe(lambda: _raise(SystemExit(0))), 141)
         self.assertEqual(mock_sil.call_count, 3)
 
         # Worker thread skips SIGTERM registration safely

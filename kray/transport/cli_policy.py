@@ -167,19 +167,21 @@ def _install_sigterm_handler() -> Any:
 
 
 def run_with_clean_sigpipe(main_callable: Callable[[], int]) -> int:
-    """Execute CLI entrypoint with SIGPIPE suppression, SystemExit flush, and SIGTERM=143."""  # ---- 3
+    """Execute CLI entrypoint with SIGPIPE=141 suppression, SystemExit flush, and SIGTERM=143."""  # ---- 3
     prev_sigterm = _install_sigterm_handler()
     try:
         exit_code = int(main_callable())
-        _flush_stdout_safely()
+        if not _flush_stdout_safely() and exit_code == 0:
+            return 141
         return exit_code
     except SystemExit as exc:
         exit_code = _normalize_system_exit(exc)
-        _flush_stdout_safely()
+        if not _flush_stdout_safely() and exit_code == 0:
+            return 141
         return exit_code
     except BrokenPipeError:
         _silence_stdout_fd()
-        return 0
+        return 141
     except KeyboardInterrupt:
         return 130
     finally:
