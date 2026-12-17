@@ -68,14 +68,14 @@ def cmd_version() -> int:
 def usage(exit_code: int = EX_OK) -> int:
     pal = ColorPolicy.palette_for(sys.stdout)
     bold, green, reset = pal.bold, pal.green, pal.reset
-    print_banner(sys.stdout)
-    print(f"{bold}NAME{reset}")
-    print("  krayctl — eBPF-powered wire-to-code network latency and protocol tracer\n")
-    print(f"{bold}SYNOPSIS{reset}")
+    print("krayctl — eBPF-powered wire-to-code network latency and protocol tracer")
+    print(f"Target: Rocky Linux 9.8 aarch64 ({TARGET_HOST} -> {REMOTE_DIR})\n")
+    print(f"{bold}Usage (SYNOPSIS):{reset}")
     print("  krayctl [GLOBAL-OPTIONS] <COMMAND> [OPTIONS] [ARGUMENTS]\n")
-    print(f"{bold}GLOBAL OPTIONS{reset}")
-    print("  -h, --help                 Display top-level help and exit")
-    print("  -V, --version              Display version information and exit (legacy alias: -v)\n")
+    print(f"{bold}Examples:{reset}")
+    print("  krayctl proto list --json")
+    print("  krayctl proto list --format ndjson | jq .")
+    print("  krayctl trace -L 4\n")
     print(f"{bold}AVAILABLE COMMANDS{reset}")
     commands = (
         ("status", "Check target VM connectivity, kernel release, BTF & BPF JIT status"),
@@ -96,20 +96,15 @@ def usage(exit_code: int = EX_OK) -> int:
     )
     for name, desc in commands:
         print(f"  {green}{name:18s}{reset} {desc}")
-    print(f"\n{bold}QUICK EXAMPLES{reset}")
-    print("  krayctl verify list                # View 5 Real-World Verification Scenarios (vs Java/Go I/O APIs)")
-    print("  krayctl verify 1                   # Verify Scenario 1: Socket Receive Buffer (sk_rcvbuf) Dwell Time")
-    print("  krayctl verify 2                   # Verify Scenario 2: Epoll -> Worker Pool Futex & Runqueue Handoff")
-    print("  krayctl trace                      # View ALL 7 layers end-to-end")
-    print("  krayctl trace -L 4                 # Isolate L4 TCP transport & drop layer only")
-    print("  krayctl trace -L 6                 # Isolate L6 scheduler handoff & futex layer")
-    print("  krayctl trace -j                   # Output raw JSON lines for downstream tooling / jq")
-    print("  krayctl proto ports                # View 4 port categories (Non-IP, 0..1023, 1024..49151, Ephem)")
-    print("  krayctl proto ieee                 # Display comprehensive IEEE 802 standards guide")
-    print("  krayctl proto inspect wifi         # Inspect Wi-Fi IEEE 802.11 MAC frame")
-    print("  krayctl proto test                 # Run 22/22 protocol decode bit-exact test\n")
-    print(f"{bold}HELP ON SPECIFIC COMMANDS{reset}")
-    print("  krayctl help <command>      (e.g. 'krayctl help trace' or 'krayctl trace --help')\n")
+    print(f"\n{bold}Options:{reset}")
+    print("  -h, --help                 Display top-level help and exit")
+    print("  -V, --version              Display version information and exit (legacy alias: -v)")
+    print("  --format text|json|ndjson  Select output format on supported subcommands (e.g. proto)")
+    print("  --json                     Emit RFC 8259 JSON pipe envelope (--format json shortcut)\n")
+    print(f"{bold}Exit Codes:{reset}")
+    print("  0  Success  |  1  Runtime error  |  2/64  Usage error  |  130  SIGINT  |  141  SIGPIPE\n")
+    print(f"{bold}Environment:{reset}")
+    print("  NO_COLOR   Disable ANSI escape sequences when non-empty\n")
     return exit_code
 
 
