@@ -258,7 +258,7 @@ def _emit_proto_pipe_output(
                 "verdict": verdict,
                 **item,
             }
-            print(json.dumps(record, ensure_ascii=False))
+            print(json.dumps(record, ensure_ascii=False), flush=True)
         return
     payload = {
         "schema_version": 1,

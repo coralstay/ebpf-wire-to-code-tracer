@@ -304,7 +304,12 @@ def _args_request_pipe_output(args: list[str]) -> bool:
 
 
 def _maybe_print_proto_banner(show_banner: bool, first: str, args: list[str]) -> None:
-    if show_banner and not first.startswith("-") and not _args_request_pipe_output(args):
+    if (
+        show_banner
+        and sys.stderr.isatty()
+        and not first.startswith("-")
+        and not _args_request_pipe_output(args)
+    ):
         print_banner(sys.stderr)
 
 

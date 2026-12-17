@@ -58,10 +58,7 @@ def print_banner(stream: TextIO | None = None) -> None:
 
 
 def cmd_version() -> int:
-    print(f"krayctl version {VERSION} (eBPF-WireToCode-Tracer)")
-    print("Copyright (C) 2026 Antigravity Kernel Performance Engineering")
-    print("License GPLv2: GNU GPL version 2 <https://gnu.org/licenses/gpl-2.0.html>")
-    print("Target Kernel: Rocky Linux 9.8 aarch64 (5.14.0-687.10.1.el9_8.0.1.aarch64)")
+    print(f"krayctl version {VERSION}")
     return EX_OK
 
 
