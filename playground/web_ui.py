@@ -139,7 +139,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <option value="offline">로컬 즉시 실행 (Proto/CLI 라이브 + L2~L7 시뮬)</option>
       <option value="remote">원격 Linux 실커널 SSH (--host)</option>
     </select>
-    <input id="remote-host" type="text" value="__DEFAULT_HOST__" placeholder="ebpf-vm" style="width:110px;" />
+    <input id="remote-host" type="text" value="__DEFAULT_HOST__" placeholder="ebpf-wire-to-code-tracer" style="width:180px;" />
     <button onclick="pickRandom()">🎲 랜덤 뽑기</button>
     <button class="secondary" id="btn-batch" onclick="runBatchSample()">⚡ 현재 트랙 10개 검증</button>
   </div>
@@ -315,7 +315,7 @@ function copyCmd() {
 function currentLiveHost() {
   const mode = document.getElementById("target-mode").value;
   if (mode !== "remote") return null;
-  return document.getElementById("remote-host").value.trim() || "ebpf-vm";
+  return document.getElementById("remote-host").value.trim() || "ebpf-wire-to-code-tracer";
 }
 
 function recordResult(res) {
@@ -460,7 +460,7 @@ init();
 """
 
 
-def render_playground_html(csrf_token: str, default_host: str = "ebpf-vm") -> str:
+def render_playground_html(csrf_token: str, default_host: str = "ebpf-wire-to-code-tracer") -> str:
     """Render the self-contained interactive playground HTML page."""
     return (
         _HTML_TEMPLATE.replace("__CSRF_TOKEN__", csrf_token).replace("__DEFAULT_HOST__", default_host)
@@ -473,7 +473,7 @@ class PlaygroundHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, server_address: tuple[str, int], default_host: str = "ebpf-vm") -> None:
+    def __init__(self, server_address: tuple[str, int], default_host: str = "ebpf-wire-to-code-tracer") -> None:
         self.csrf_token = secrets.token_hex(24)  # ---- 1
         self.default_host = default_host
         self.index_html_bytes = render_playground_html(self.csrf_token, default_host).encode("utf-8")
@@ -492,7 +492,7 @@ def handle_playground_request(
     *,
     csrf_token: str,
     index_html_bytes: bytes,
-    default_host: str = "ebpf-vm",
+    default_host: str = "ebpf-wire-to-code-tracer",
 ) -> tuple[int, str, bytes]:
     """Pure in-process HTTP request processor (Functional Core) for the playground web UI."""
     parsed = urlparse(raw_path)
@@ -640,7 +640,7 @@ def create_playground_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     *,
-    default_host: str = "ebpf-vm",
+    default_host: str = "ebpf-wire-to-code-tracer",
 ) -> PlaygroundHTTPServer:
     """Create a configured loopback PlaygroundHTTPServer instance."""
     if host not in ("127.0.0.1", "localhost", "::1"):
@@ -652,7 +652,7 @@ def serve_playground_ui(
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
-    default_host: str = "ebpf-vm",
+    default_host: str = "ebpf-wire-to-code-tracer",
     open_browser: bool = True,
 ) -> int:
     """Start the interactive local web playground and block until Ctrl-C."""

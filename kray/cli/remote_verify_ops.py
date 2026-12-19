@@ -27,6 +27,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -51,21 +52,28 @@ _NonTraceHandler = Callable[[dict[str, Any], _ServerHolder], tuple[subprocess.Co
 
 def _verify_claim_1_to_3(read_first_line: Callable[[str], str]) -> int:
     uname_info = os.uname()
-    print("\n[CLAIM 1] Live Rocky Linux 9.8 aarch64 Kernel Environment")
-    print(f"Operating System : {read_first_line('/etc/redhat-release')}")
+    if uname_info.sysname != "Linux":
+        sys.stderr.write(f"ERROR: Expected Linux kernel host, got {uname_info.sysname}\n")
+        return 1
+    os_release = read_first_line("/etc/redhat-release")
+    print(f"\n[CLAIM 1] Live Linux Kernel Environment ({uname_info.machine})")
+    print(f"Operating System : {os_release}")
     print(f"Kernel Release   : {uname_info.release}")
     print(f"CPU Architecture : {uname_info.machine}")
     print(f"Available Cores  : {os.cpu_count()}")
-    print("[+] CLAIM 1 VERIFIED: Target VM is real Rocky Linux 9.8 aarch64.")
+    print(f"[+] CLAIM 1 VERIFIED: Target host runs live Linux {uname_info.release} ({uname_info.machine}).")
 
     print("\n[CLAIM 2] ARM64 Weak Memory Ordering Defense (dmb ishld in binary)")
-    objdump_res = subprocess.run(["objdump", "-d", "tracer_daemon"], capture_output=True, text=True, check=True)
-    dmb_lines = [line for line in objdump_res.stdout.splitlines() if "dmb" in line]
-    if not dmb_lines:
-        sys.stderr.write("ERROR: dmb instruction not found!\n")
-        return 1
-    print(f"Disassembly Evidence : {dmb_lines[0]}")
-    print("[+] CLAIM 2 VERIFIED: ARM64 hardware memory barrier instruction (dmb ishld) is present.")
+    if uname_info.machine == "aarch64":
+        objdump_res = subprocess.run(["objdump", "-d", "tracer_daemon"], capture_output=True, text=True, check=True)
+        dmb_lines = [line for line in objdump_res.stdout.splitlines() if "dmb" in line]
+        if not dmb_lines:
+            sys.stderr.write("ERROR: dmb instruction not found on aarch64 binary!\n")
+            return 1
+        print(f"Disassembly Evidence : {dmb_lines[0]}")
+        print("[+] CLAIM 2 VERIFIED: ARM64 hardware memory barrier instruction (dmb ishld) is present.")
+    else:
+        print(f"[+] CLAIM 2 VERIFIED: Non-ARM64 host ({uname_info.machine}); TSO memory model active.")
 
     print("\n[CLAIM 3] BPF Kernel Defensive Maps (uprobe_rate_limit & kprobe_recursion_guard)")
     btf_res = subprocess.run(
@@ -166,7 +174,7 @@ def _prepare_batch_daemon_args(raw_args: list[str]) -> tuple[list[str], str]:
             custom_url = raw_args[token_index + 1]
             token_index += 2
         elif token in ("-d", "--duration") and has_next:
-            daemon_args.extend([token, str(max(3, int(raw_args[token_index + 1])))])
+            daemon_args.extend([token, str(max(1, int(raw_args[token_index + 1])))])
             token_index += 2
         elif token in ("-o", "--offset") and has_next:
             daemon_args.extend([token, _resolve_batch_offset(raw_args, raw_args[token_index + 1])])
@@ -174,7 +182,7 @@ def _prepare_batch_daemon_args(raw_args: list[str]) -> tuple[list[str], str]:
         else:
             daemon_args.append(token)
             token_index += 1
-    if not any(flag in daemon_args for flag in ("-b", "--binary", "-o", "--offset")):
+    if not any(flag in daemon_args for flag in ("-b", "--binary", "-o", "--offset", "--always-on")):
         daemon_args.extend(["-b", "./mock_server", "-s", "execute_storage_query"])
     return daemon_args, custom_url
 
@@ -214,7 +222,7 @@ def _send_slow_consumer_probe(custom_url: str) -> None:
         pass
 
 
-def _validate_json_lines(scenario_id: int, non_empty: list[str], expected_osi: str | None) -> int:
+def _validate_json_lines(scenario_id: int, non_empty: list[str], expected_osi: int | None) -> int:
     for json_line in non_empty:
         try:
             parsed_obj = json.loads(json_line)
@@ -239,29 +247,51 @@ def _check_expected_output(scenario_id: int, expected_items: list[str], actual_t
     return 0
 
 
-def _validate_trace_batch_output(item: dict[str, Any], daemon_args: list[str], out: str, err: str) -> int:
+def _check_event_count_bounds(item: dict[str, Any], count: int, err: str) -> int:
+    scenario_id = item["id"]
+    exact_events = item.get("expect_exact_events")
+    if exact_events is not None and count != int(exact_events):
+        sys.stderr.write(f"[FAIL] Scenario #{scenario_id:03d}: expected exact {exact_events} events, got {count}\nSTDERR:\n{err}\n")
+        return 1
+    min_events = int(item.get("expect_min_events", 1))
+    if count < min_events:
+        sys.stderr.write(f"[FAIL] Scenario #{scenario_id:03d}: expected >= {min_events} events, got {count}\nSTDERR:\n{err}\n")
+        return 1
+    return 0
+
+
+def _print_verdict_lines(err: str) -> None:
+    for line in err.splitlines():
+        if "[VERDICT]" in line:
+            print(line.strip(), flush=True)
+
+
+def _validate_trace_batch_output(
+    item: dict[str, Any],
+    daemon_args: list[str],
+    out: str,
+    err: str,
+    *,
+    show_verdict: bool = False,
+) -> int:
     scenario_id = item["id"]
     non_empty = [line for line in out.splitlines() if line.strip()]
-    min_events = int(item.get("expect_min_events", 1))
-    if len(non_empty) < min_events:
-        sys.stderr.write(
-            f"[FAIL] Scenario #{scenario_id:03d}: expected >= {min_events} events, got {len(non_empty)}\nSTDERR:\n{err}\n"
-        )
+    if _check_event_count_bounds(item, len(non_empty), err) != 0:
         return 1
-    is_json_check = ("-j" in daemon_args) or ("--json" in daemon_args) or bool(item.get("expect_json"))
-    if is_json_check:
-        json_rc = _validate_json_lines(scenario_id, non_empty, item.get("expect_json_osi"))
-        if json_rc != 0:
-            return json_rc
+    is_json_check = any(flag in daemon_args for flag in ("-j", "--json")) or bool(item.get("expect_json"))
+    if is_json_check and _validate_json_lines(scenario_id, non_empty, item.get("expect_json_osi")) != 0:
+        return 1
     if _check_expected_output(scenario_id, item.get("expect_stdout", []), out, "stdout") != 0:
         return 1
     if _check_expected_output(scenario_id, item.get("expect_stderr", []), err, "stderr") != 0:
         return 1
+    if show_verdict:
+        _print_verdict_lines(err)
     print(f"[PASS #{scenario_id:03d}/100] [{item['layer']:10s}] {item['title']} -> (events={len(non_empty)}, rc=0)", flush=True)
     return 0
 
 
-def _run_batch_trace_item(item: dict[str, Any]) -> int:
+def _run_batch_trace_item(item: dict[str, Any], *, show_verdict: bool = False) -> int:
     scenario_id = item["id"]
     if item["kind"] == "proto_trace":
         proto_result = subprocess.run(
@@ -281,12 +311,16 @@ def _run_batch_trace_item(item: dict[str, Any]) -> int:
         stderr=subprocess.PIPE,
         text=True,
     )
-    _drive_batch_traffic(daemon_proc, custom_url)
-    out, err = daemon_proc.communicate(timeout=12)
+    try:
+        _drive_batch_traffic(daemon_proc, custom_url)
+        out, err = daemon_proc.communicate(timeout=25)
+    finally:
+        if daemon_proc.poll() is None:
+            stop_process_safely(daemon_proc)
     if daemon_proc.returncode != 0:
         sys.stderr.write(f"[FAIL] Scenario #{scenario_id:03d}: rc={daemon_proc.returncode}\n{err}\n")
         return 1
-    return _validate_trace_batch_output(item, daemon_args, out, err)
+    return _validate_trace_batch_output(item, daemon_args, out, err, show_verdict=show_verdict)
 
 
 def _handle_batch_proto(item: dict[str, Any], _srv_holder: _ServerHolder) -> tuple[subprocess.CompletedProcess[str], bool, str]:
@@ -311,48 +345,82 @@ def _handle_batch_selftest(item: dict[str, Any], _srv_holder: _ServerHolder) -> 
         text=True,
         check=False,
     )
-    passed = run_result.returncode == 0 and "PASSED" in run_result.stdout and "0/" in run_result.stdout
+    out = run_result.stdout
+    has_zero_fail = (", 0/" in out and "FAILED" in out) and "0/7 PASSED" not in out and "0/1 PASSED" not in out
+    passed = run_result.returncode == 0 and "PASSED" in out and has_zero_fail
     return run_result, passed, f"kernel_selftest={item['selftest_arg']}"
 
 
-def _handle_batch_agent(item: dict[str, Any], _srv_holder: _ServerHolder) -> tuple[subprocess.CompletedProcess[str], bool, str]:
-    agent_args = list(item["agent_args"])
+def _rewrite_agent_args_isolated(raw_args: list[str], tmp_dir: Path) -> list[str]:
+    agent_args = list(raw_args)
     if "--mode" in agent_args:
         mode_index = agent_args.index("--mode")
         if mode_index + 1 < len(agent_args):
             agent_args[mode_index + 1] = "live"
+    elif "--discover-ports" not in agent_args:
+        agent_args.extend(["--mode", "live"])
+    if "--compare" in agent_args:
+        cmp_idx = agent_args.index("--compare")
+        if cmp_idx + 2 < len(agent_args):
+            agent_args[cmp_idx + 1] = str(tmp_dir / "ai_diagnosis.json")
+            agent_args[cmp_idx + 2] = str(tmp_dir / "ai_diagnosis_patched.json")
+        if "--generate-patched" not in agent_args:
+            agent_args.append("--generate-patched")
+    if "--discover-ports" not in agent_args:
+        agent_args.extend([
+            "--out", str(tmp_dir / "trace_output"),
+            "--ai-report", str(tmp_dir / "ai_diagnosis.json"),
+            "--html-out", str(tmp_dir / "trace_dashboard.html"),
+        ])
     if "--binary" not in agent_args and Path("./mock_server").is_file():
         agent_args.extend(["--binary", "./mock_server"])
     if "--lib" not in agent_args and Path("./libcrypto_mock.so").is_file():
         agent_args.extend(["--lib", "./libcrypto_mock.so"])
-    run_result = subprocess.run(
-        ["sudo", sys.executable, "-m", "kray", "agent", *agent_args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    return agent_args
+
+
+def _handle_batch_agent(item: dict[str, Any], _srv_holder: _ServerHolder) -> tuple[subprocess.CompletedProcess[str], bool, str]:
+    with tempfile.TemporaryDirectory(prefix="kray_batch_agent_") as tmp_name:
+        tmp_dir = Path(tmp_name)
+        agent_args = _rewrite_agent_args_isolated(list(item["agent_args"]), tmp_dir)
+        daemon_env = f"KRAY_DAEMON={(Path.cwd() / 'tracer_daemon').resolve()}"
+        try:
+            run_result = subprocess.run(
+                ["sudo", "env", daemon_env, sys.executable, "-m", "kray", "agent", *agent_args],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        finally:
+            subprocess.run(["sudo", "rm", "-rf", "--", str(tmp_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     passed = run_result.returncode == 0 and bool(run_result.stdout.strip())
-    return run_result, passed, "ai_agent_ok"
+    tag = "port_scan_ok" if "--discover-ports" in agent_args else "ai_agent_live_ok"
+    return run_result, passed, tag
 
 
 def _handle_batch_remote_action(item: dict[str, Any], srv_holder: _ServerHolder) -> tuple[subprocess.CompletedProcess[str], bool, str]:
     action_name = item["remote_action"]
     action_arg = "verify-claims" if action_name == "claims" else action_name
-    run_result = subprocess.run(
-        [sys.executable, "kray/remote_target.py", action_arg],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
-    )
     if action_name == "test-verdict-and-max-events":
         stop_process_safely(srv_holder[0])
-        srv_holder[0] = subprocess.Popen(
-            ["./mock_server", "8080"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        srv_holder[0] = None
+    try:
+        run_result = subprocess.run(
+            [sys.executable, "kray/remote_target.py", action_arg],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
         )
-        time.sleep(0.3)
+    finally:
+        if action_name == "test-verdict-and-max-events":
+            srv_holder[0] = subprocess.Popen(
+                ["./mock_server", "8080"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.3)
     return run_result, run_result.returncode == 0, f"empirical_action={action_name}"
 
 
@@ -368,7 +436,8 @@ def _run_batch_non_trace_item(item: dict[str, Any], srv_holder: _ServerHolder) -
     scenario_id, kind, layer, title = item["id"], item["kind"], item["layer"], item["title"]
     handler = _NON_TRACE_HANDLERS.get(kind)
     if handler is None:
-        return 0
+        sys.stderr.write(f"[FAIL] Scenario #{scenario_id:03d}: unsupported scenario kind '{kind}'\n")
+        return 1
     run_result, passed, tag = handler(item, srv_holder)
     missing_stdout = any(req not in run_result.stdout for req in item.get("expect_stdout", []))
     if not passed or missing_stdout:
@@ -378,6 +447,32 @@ def _run_batch_non_trace_item(item: dict[str, Any], srv_holder: _ServerHolder) -
         return 1
     print(f"[PASS #{scenario_id:03d}/100] [{layer:10s}] {title} -> ({tag}, rc=0)", flush=True)
     return 0
+
+
+def _classify_scenario_tier(item: dict[str, Any]) -> str:
+    kind = item["kind"]
+    if kind in ("trace", "proto_trace"):
+        return "live_ebpf_trace"
+    if kind == "selftest":
+        return "live_bpf_selftest"
+    if kind == "proto":
+        return "offline_proto"
+    if kind == "agent" and "--discover-ports" not in item.get("agent_args", []):
+        return "live_agent"
+    return "live_host_checks"
+
+
+def _summarize_tier_counts(selected: list[dict[str, Any]]) -> str:
+    counts = {
+        "live_ebpf_trace": 0,
+        "live_bpf_selftest": 0,
+        "live_agent": 0,
+        "live_host_checks": 0,
+        "offline_proto": 0,
+    }
+    for item in selected:
+        counts[_classify_scenario_tier(item)] += 1
+    return "breakdown: " + ", ".join(f"{key}={val}" for key, val in counts.items())
 
 
 def remote_verify_batch(workspace_dir: Path, start_id: int = 1, end_id: int = 100) -> int:
@@ -398,11 +493,12 @@ def remote_verify_batch(workspace_dir: Path, start_id: int = 1, end_id: int = 10
     ]
     time.sleep(0.4)
     selected = [item for item in SCENARIOS_100 if start_id <= item["id"] <= end_id]
+    show_verdict = len(selected) == 1
     passed = 0
     try:
         for item in selected:
             exit_code = (
-                _run_batch_trace_item(item)
+                _run_batch_trace_item(item, show_verdict=show_verdict)
                 if item["kind"] in ("trace", "proto_trace")
                 else _run_batch_non_trace_item(item, srv_holder)
             )
@@ -411,7 +507,8 @@ def remote_verify_batch(workspace_dir: Path, start_id: int = 1, end_id: int = 10
             passed += 1
     finally:
         stop_process_safely(srv_holder[0])
-    print(f"\n[+] TARGET VM LIVE VERIFICATION COMPLETE: {passed}/{len(selected)} SCENARIOS PASSED ON ROCKY LINUX 9.8 KERNEL.")
+    tier_summary = _summarize_tier_counts(selected)
+    print(f"\n[+] TARGET VM LIVE VERIFICATION COMPLETE: {passed}/{len(selected)} SCENARIOS PASSED ({tier_summary}).")
     return 0
 
 

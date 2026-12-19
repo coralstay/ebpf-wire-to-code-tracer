@@ -1,4 +1,4 @@
-Output docs/assets/gifs/06-cli-guardrails-and-labs.gif
+Output docs/assets/gifs/08-cli-guardrails-and-doctor-json.gif
 Source tapes/_common.tape
 
 Hide
@@ -13,15 +13,16 @@ Show
 
 Type "# 1. Production fail-closed contract: demo-only flags fail with EX_USAGE(64)"
 Enter
-Sleep 250ms
+Sleep 200ms
 Type `kray trace -p 8080 --proto tcp; printf 'exit_code=%s\n' "$?"`
 Enter
 Wait+Screen@8s /exit_code=64/
-Sleep 1600ms
+Sleep 1400ms
 
-Type "# 2. Inspect Lab #1 (L4.5 sk_rcvbuf dwell hypothesis) from 100-lab catalog"
+Type "# 2. Machine-readable doctor JSON (ready key) & Lab #1 catalog briefing"
 Enter
-Sleep 250ms
-Type "kray verify 1 | head -n 18"
+Sleep 200ms
+Type `kray doctor --host ebpf-wire-to-code-tracer --json | jq '{ready, checks: (.checks | length)}' && kray verify 1 | head -n 14`
 Enter
-Sleep 3400ms
+Wait+Screen@25s /Step 3 \(Raw\)/
+Sleep 3200ms

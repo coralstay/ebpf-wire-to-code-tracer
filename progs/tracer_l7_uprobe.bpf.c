@@ -4,10 +4,10 @@
  * progs/tracer_l7_uprobe.bpf.c — Layer 7 User Function Call Tree & ALU Shadow Stack
  * ==============================================================================
  * Upstream References & Hardware Architecture:
- *   - Libbpf-bootstrap Uprobe Pattern: [uprobe.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_libbpf_bootstrap/examples/c/uprobe.bpf.c)
- *   - BCC Uprobe Helpers: [uprobe_helpers.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_bcc/libbpf-tools/uprobe_helpers.c)
+ *   - Libbpf-bootstrap Uprobe Pattern: ref/oss/oss_libbpf_bootstrap/examples/c/uprobe.bpf.c
+ *   - BCC Uprobe Helpers: ref/oss/oss_bcc/libbpf-tools/uprobe_helpers.c
  *   - Brendan Gregg, "BPF Performance Tools", Chapter 12 (Application Probing & Symbolication)
- *   - ARM64 Hardware Uprobe Execution: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+ *   - ARM64 Hardware Uprobe Execution: README.md
  *     * ARM64 BRK #0x004 trapping vs x86 INT3 (0xCC)
  *     * 16-Slot Per-CPU Shadow Stack (512B BPF stack overflow immunity)
  *     * Uretprobe Trampoline ([uprobes]) Return IP Restoration

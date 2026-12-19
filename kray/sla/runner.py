@@ -78,9 +78,23 @@ __all__ = [
 
 TARGET_HOST = resolve_target_host()
 REMOTE_DIR = resolve_remote_dir()
+_INITIAL_TARGET_HOST = TARGET_HOST
+_INITIAL_REMOTE_DIR = REMOTE_DIR
 _MAX_SLA_JSON_BYTES = 16 * 1024 * 1024
 _REMOTE_JSON_PREFIX = "/tmp/kray_sla_report."
 _REMOTE_JSON_SUFFIX = ".json"
+
+
+def _active_target_host() -> str:
+    if TARGET_HOST != _INITIAL_TARGET_HOST:
+        return TARGET_HOST
+    return resolve_target_host()
+
+
+def _active_remote_dir() -> str:
+    if REMOTE_DIR != _INITIAL_REMOTE_DIR:
+        return REMOTE_DIR
+    return resolve_remote_dir()
 
 
 def _reject_non_rfc8259_constant(token: str) -> Any:
@@ -205,18 +219,20 @@ def _write_sla_outputs(report: SlaReport | dict[str, Any], args: argparse.Namesp
 
 def run_benchmark_remote(args: argparse.Namespace) -> int:
     """Sync workspace to target VM, run SLA benchmark with mktemp cleanup, pull JSON (EC-28)."""  # ---- 2
-    print(f"[*] Syncing workspace to {TARGET_HOST}:{REMOTE_DIR}...", flush=True)
+    target_host = _active_target_host()
+    remote_dir = _active_remote_dir()
+    print(f"[*] Syncing workspace to {target_host}:{remote_dir}...", flush=True)
     sync_exit_code = run_status([sys.executable, "-m", "kray", "sync"])
     if sync_exit_code != 0:
         return sync_exit_code
 
-    ssh_prefix = build_ssh_prefix(TARGET_HOST)
+    ssh_prefix = build_ssh_prefix(target_host)
     remote_json = _validate_remote_json_path(
         run_cmd([*ssh_prefix, "mktemp", "/tmp/kray_sla_report.XXXXXX.json"]).strip()
     )
     quoted_json = quote_remote_arg(remote_json)
     remote_exec = (
-        f"{remote_cd_prefix(REMOTE_DIR)} && python3 -u -m kray bench "
+        f"{remote_cd_prefix(remote_dir)} && python3 -u -m kray bench "
         f"--json-out {quoted_json} --no-md "
         f"--tiers {quote_remote_arg(args.tiers)} "
         f"--blocking-conns {quote_remote_arg(args.blocking_conns)} "
@@ -225,7 +241,7 @@ def run_benchmark_remote(args: argparse.Namespace) -> int:
         f"--ababab-sec {float(args.ababab_sec)}"
     )
     try:
-        print(f"[*] Executing real-kernel SLA benchmark on {TARGET_HOST}...", flush=True)
+        print(f"[*] Executing real-kernel SLA benchmark on {target_host}...", flush=True)
         remote_exit_code = run_status([*ssh_prefix, remote_exec])
         if remote_exit_code != 0:
             return remote_exit_code
@@ -241,6 +257,7 @@ def run_benchmark_remote(args: argparse.Namespace) -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse and validate SLA benchmark CLI flags once with POSIX '--' and ColorPolicy parity."""
     parser = argparse.ArgumentParser(
+        prog="kray bench",
         description=(
             "Linux standard BPF profiling, kretprobe nmissed audit "
             "& Open-Loop Zero-Drop SLA benchmark (DRAFT-2)."

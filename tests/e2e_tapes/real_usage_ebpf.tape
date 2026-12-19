@@ -1,5 +1,5 @@
 # Declarative VHS recording tape for non-mock real-usage eBPF verification.
-# Executed by: python3 scripts/verify_real_usage_e2e.py --host ebpf-vm --record-vhs
+# Executed by: python3 scripts/verify_real_usage_e2e.py --host ebpf-wire-to-code-tracer --record-vhs
 Output "__OUT_BASE__.gif"
 Output "__OUT_BASE__.txt"
 

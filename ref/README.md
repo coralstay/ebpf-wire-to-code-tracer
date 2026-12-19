@@ -82,4 +82,4 @@ python3 ref/sync_ref.py list --group oss-faster-ebpf
 2. **[ASYNC_STACK_AND_ELF_RESEARCH.md](ASYNC_STACK_AND_ELF_RESEARCH.md)** — 커널 eBPF에서 비동기 스레드 컨텍스트·스택을 읽기 위한 `OTEP 4719/4947`, `SFrame`, Linux `unwind_user`, `OTel eBPF Profiler`/`OBI`/`Custom Labels` 실제 소스코드 조사 보고서.
 3. **[FASTER_AND_BETTER_EBPF.md](FASTER_AND_BETTER_EBPF.md)** — `kray`를 만들며 겪은 9가지 시행착오와 더 빠르고 나은 eBPF 개발 플레이북.
 4. **[EXCERPTS.md](EXCERPTS.md)** — `README.md` 30선 + 고도화 원전 12선, 총 42개 공식 원전 문구 발췌(Verbatim Excerpt) 및 로컬 스냅샷 대응표.
-5. **[sources.tsv](sources.tsv)** — 113종 전체 원전 URL·설명 단일 정본.
+5. **[sources.tsv](sources.tsv)** — 116종 전체 원전 URL·설명 단일 정본.

@@ -6,7 +6,7 @@
  * Reference Check:
  * - Pre-flight privilege verification: Michael Kerrisk TLPI Chapter 38 (Capabilities)
  * - sysexits status codes: <sysexits.h> EX_NOPERM (77) & EX_UNAVAILABLE (69)
- * - BTF availability: references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/
+ * - BTF availability: ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/
  * - Cgroups v2 memory limits: README.md#section-5
  * ==============================================================================
  */
@@ -202,8 +202,8 @@ static int check_system_prerequisites(bool json_output)
             fprintf(stderr, " [-] CRITICAL PRE-FLIGHT ERROR: Insufficient Privileges (geteuid=%d)\n", geteuid());
             fprintf(stderr, "     eBPF telemetry collection requires CAP_BPF, CAP_NET_ADMIN, and CAP_PERFMON.\n");
             fprintf(stderr, " [!] Remediation Options:\n");
-            fprintf(stderr, "     1. Run with sudo:       sudo krayctl trace\n");
-            fprintf(stderr, "     2. Grant Capabilities: sudo setcap cap_bpf,cap_net_admin,cap_sys_admin+ep /usr/local/bin/tracer_daemon\n");
+            fprintf(stderr, "     1. Run with sudo:       sudo kray trace\n");
+            fprintf(stderr, "     2. Grant Capabilities: sudo setcap cap_bpf,cap_net_admin,cap_perfmon+ep /usr/local/bin/kray-daemon\n");
             fprintf(stderr, "================================================================================\n");
         }
         return -EPERM;

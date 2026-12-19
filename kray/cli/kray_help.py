@@ -67,17 +67,17 @@ def print_kray_usage(exit_code: int = EX_OK) -> int:
         print(f"  {name:<24} {desc}")
     print(f"\n{bold}LAB & INSTALLATION COMMANDS{reset}")
     lab_cmds = (
-        ("verify [id|list|all-100]", "Run or inspect the 100 real-world I/O & kernel verification labs"),
+        ("verify [id|list|all-100]", "Run or inspect the 100 single-VM kernel & protocol verification labs"),
         ("selftest [layer]", "Run native C BPF verifier & map-sharing selftests (7 layers)"),
-        ("install [--user|--system|--prefix DIR]", "Install kray/krayctl (and kray-daemon on Linux)"),
-        ("uninstall [--user|--system|--prefix DIR]", "Remove installed kray binaries/symlinks"),
+        ("install [--user|--system|--prefix DIR]", "Symlink kray CLI from checkout (use ./install.sh for Linux kray-daemon)"),
+        ("uninstall [--user|--system|--prefix DIR]", "Remove installed kray symlinks"),
     )
     for name, desc in lab_cmds:
         print(f"  {name:<40} {desc}")
     print(f"\n{bold}EXAMPLES{reset}")
     print("  sudo kray trace --always-on -p 8080 -m 10000 -d 10")
-    print("  kray --host prod-node-01 trace --always-on -p 443 -j")
-    print("  kray doctor --json")
+    print("  kray --host ebpf-wire-to-code-tracer trace --always-on -p 8080 -j")
+    print("  kray doctor --host ebpf-wire-to-code-tracer --json")
     print("  kray proto inspect http2")
     print("  eval \"$(kray completion zsh)\"")
     return exit_code
@@ -119,10 +119,11 @@ def print_kray_help_install() -> int:
     """Print `kray install --help` guidance to stdout."""
     print("Usage: kray install [--user | --system | --prefix <DIR>]")
     print("       kray uninstall [--user | --system | --prefix <DIR>]\n")
-    print("Install standalone kray & krayctl executables (plus kray-daemon on Linux).")
+    print("Symlink standalone kray CLI from the local checkout (use ./install.sh or make install")
+    print("on Linux hosts to also install the static kray-daemon binary).")
     print("  --user          Install to ~/.local/bin (default for non-root)")
-    print("  --system        Install to /usr/local/bin (requires root/sudo)")
-    print("  --prefix <DIR>  Install to <DIR>/bin (and <DIR>/lib/kray)")
+    print("  --system        Install to /usr/local/bin (recommended when running 'sudo kray')")
+    print("  --prefix <DIR>  Install to <DIR>/bin")
     print("\nAlternative standard installs:")
-    print("  pip install .   |  pipx install .  |  uv tool install .  |  ./install.sh")
+    print("  ./install.sh --user | ./install.sh --system | make install | pipx install .")
     return EX_OK

@@ -116,7 +116,7 @@ struct kray_tp_tcp_retransmit_skb {
 
 char LICENSE[] SEC("license") __attribute__((weak)) = "GPL";
 
-/* Forward declarations with libbpf SEC() annotations for all 22 kprobe/kretprobe/uprobe/xdp hooks */
+/* Forward declarations with libbpf SEC() annotations for all 31 kprobe/kretprobe/uprobe/xdp hooks */
 SEC("xdp") int xdp_ingress_filter(struct xdp_md *ctx);
 SEC("kprobe/ip_rcv") int kprobe__ip_rcv(struct pt_regs *ctx, struct sk_buff *skb);
 SEC("kprobe/tcp_v4_rcv") int kprobe__tcp_v4_rcv(struct pt_regs *ctx, struct sk_buff *skb);

@@ -125,7 +125,14 @@ def _handle_compare(
                 out_prefix=f"{args.out}_patched",
                 ai_report_path=patch_path,
                 html_out_path=None,
+                focus_symbol=args.focus_symbol,
+                uprobe_offset=args.uprobe_offset,
                 fast_mode=True,
+                net_layer=args.net_layer,
+                proto=args.proto,
+                mode=args.mode,
+                pid=args.pid,
+                iface=args.iface,
             )
         )
     comparison = compare_diagnoses(base_path, patch_path)
@@ -216,7 +223,10 @@ def run_agent_cli(
         default_binary=default_binary,
         default_lib=default_lib,
     )
-    args = parse_args_posix(parser, argv)
+    try:
+        args = parse_args_posix(parser, argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 0
     if args.binary is None:
         args.binary = _default_binary_path("mock_server") if args.mode == "simulate" else ""
     if args.lib is None:

@@ -4,10 +4,10 @@
  * tracer_daemon.c — Production C eBPF Wire-to-Code Telemetry Daemon Entrypoint
  * ==============================================================================
  * Modular Architecture (daemon/<module>.h):
- *   - [daemon/daemon_types.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_types.h): Configuration state, atomic counters & signals
- *   - [daemon/daemon_preflight.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_preflight.h): Privilege, BTF, Cgroups v2 & stripped ELF checks
- *   - [daemon/daemon_sweeper.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_sweeper.h): 30s TTL orphan flow sweeper & XDP pre-flight guardian
- *   - [daemon/daemon_formatter.h](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_formatter.h): ARM64 barrier ringbuffer consumer & JSON/ANSI output
+ *   - daemon/daemon_types.h: Configuration state, atomic counters & signals
+ *   - daemon/daemon_preflight.h: Privilege, BTF, Cgroups v2 & stripped ELF checks
+ *   - daemon/daemon_sweeper.h: 30s TTL orphan flow sweeper & XDP pre-flight guardian
+ *   - daemon/daemon_formatter.h: ARM64 barrier ringbuffer consumer & JSON/ANSI output
  *
  * Authoritative CLI Standards:
  *   - Michael Kerrisk, "The Linux Programming Interface" (TLPI), Appendix B

@@ -154,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui = sub.add_parser("ui", help="Launch zero-dependency interactive local web playground")
     p_ui.add_argument("--bind", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1)")
     p_ui.add_argument("--port", type=int, default=8765, help="Port number (default: 8765)")
-    p_ui.add_argument("--default-host", default="ebpf-vm", help="Default remote SSH host alias in UI")
+    p_ui.add_argument("--default-host", default="ebpf-wire-to-code-tracer", help="Default remote SSH host in UI")
     p_ui.add_argument("--no-open", action="store_true", help="Do not auto-open web browser")
     p_ui.set_defaults(func=cmd_ui)
 
@@ -175,7 +175,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Run one scenario (or 'random') and verify actual vs expected output")
     p_run.add_argument("id", help="Scenario ID (e.g. PLAY-0801, 901, or random)")
-    p_run.add_argument("--host", default=None, help="Optional remote Linux SSH host (e.g. ebpf-vm) for live kernel mode")
+    p_run.add_argument("--host", default=None, help="Optional remote Linux SSH host (e.g. ebpf-wire-to-code-tracer) for live kernel mode")
     p_run.add_argument("--timeout", type=float, default=20.0, help="Command timeout seconds")
     p_run.add_argument("--json", action="store_true", help="Emit structured JSON result")
     p_run.set_defaults(func=cmd_run)

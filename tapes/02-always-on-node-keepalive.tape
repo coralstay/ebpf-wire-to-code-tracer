@@ -8,23 +8,23 @@ Enter
 Type `setopt INTERACTIVE_COMMENTS && PROMPT='kray@coralstay ~ $ '`
 Enter
 Sleep 300ms
-Type `python3 scripts/showcase_workload.py start-node --host ebpf-vm --port 18201 && printf 'WORKLOAD_%s\n' OK`
+Type `python3 scripts/showcase_workload.py start-node --host ebpf-wire-to-code-tracer --port 18201 && printf 'WORKLOAD_%s\n' OK`
 Enter
-Wait+Screen@25s /WORKLOAD_OK/
+Wait+Screen@30s /WORKLOAD_OK/
 Type "clear"
 Enter
 Sleep 400ms
 Show
 
-Type "# Real Node.js HTTP/1.1 Keep-Alive split-write + 35ms slow route on ebpf-vm"
+Type "# Real Node.js v24 Keep-Alive split-write + 35ms /slow on ebpf-wire-to-code-tracer"
 Enter
 Sleep 200ms
-Type "kray --host ebpf-vm trace --always-on -p 18201 -m 10000 -d 4"
+Type "kray --host ebpf-wire-to-code-tracer trace --always-on -p 18201 -m 10000 -d 4"
 Enter
 Wait+Screen@45s /All BPF programs safely detached/
 Sleep 3000ms
 
 Hide
-Type "python3 scripts/showcase_workload.py stop-node --host ebpf-vm --port 18201"
+Type "python3 scripts/showcase_workload.py stop-node --host ebpf-wire-to-code-tracer --port 18201"
 Enter
 Sleep 1500ms

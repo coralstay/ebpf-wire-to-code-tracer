@@ -9,8 +9,8 @@ CC ?= clang
 CXX ?= clang++
 BPFTOOL ?= $(shell command -v bpftool 2>/dev/null || for p in /usr/sbin/bpftool /sbin/bpftool /usr/bin/bpftool /usr/local/sbin/bpftool; do if [ -x "$$p" ]; then echo "$$p"; break; fi; done)
 
-# 원격 테스트 VM: ssh 호스트 별칭과 VM 안의 작업 디렉터리(원격 홈 기준 상대 경로)
-VM_HOST ?= ebpf-vm
+# 원격 테스트 가상 머신: 저장소 이름과 동일한 SSH 호스트명(ebpf-wire-to-code-tracer)과 작업 디렉터리
+VM_HOST ?= ebpf-wire-to-code-tracer
 VM_DIR ?= ebpf-wire-to-code-tracer
 
 # Use LLVM Clang with BPF backend support if available (e.g. Homebrew LLVM on macOS or distro clang on Linux)
@@ -139,10 +139,10 @@ vmtest-progs:
 	./bin/kray selftest
 
 vmtest-trace:
-	./bin/kray trace
+	./bin/kray trace --demo -d 3
 
 vmtest-daemon:
-	./bin/kray trace
+	./bin/kray trace --demo -d 3
 
 install-cli:
 	install -d "$(BINDIR)" "$(LIBDIR)/kray" "$(COMPDIR_ZSH)" "$(COMPDIR_BASH)"

@@ -19,12 +19,12 @@
         <span class="brand-text">coralstay / kray</span>
       </a>
       <nav class="site-nav" aria-label="주요 섹션">
-        <a href="#architecture">아키텍처</a>
-        <a href="#scenarios">실커널 GIF <span id="nav-scenarios">6</span>종</a>
+        <a href="#environment">실행 환경</a>
+        <a href="#scenarios">실커널 GIF <span id="nav-scenarios">8</span>종</a>
         <a href="#layers">L2~L7 커널 훅</a>
-        <a href="#learning">리뉴얼 학습 <span id="nav-learning">6</span>장</a>
-        <a href="#protocols">프로토콜·랩</a>
-        <a href="#standards">검증·한계</a>
+        <a href="#learning">3단계 학습 <span id="nav-learning">9</span>장</a>
+        <a href="#protocols">프로토콜·100랩</a>
+        <a href="#standards">검증·보류 한계</a>
       </nav>
       <div class="header-actions">
         <a class="btn-primary-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -39,14 +39,45 @@
         <p class="eyebrow">Extended Berkeley Packet Filter (eBPF) · CO-RE · Always-On 히스토그램 · 정적 musl 바이너리 · GPL-2.0-only</p>
         <h1>패킷 수신부터 사용자 코드까지<br>단일 <code>req_id</code>로 실측하는 커널 관측 도구</h1>
         <p class="hero-lead">
-          <strong>애플리케이션 로그와 성능 모니터링(APM)이 놓치는 "클라이언트 100ms vs 서버 로그 2ms" 유령 지연의 물리 원인을 리눅스 커널 내부에서 나노초 단위로 규명합니다.</strong>
-          이 페이지는 모의 서버 없이 실제 Rocky Linux 9.8 커널과 실제 Node.js · Python · 네이티브 C 서버로 녹화한 터미널 화면(<code>VHS GIF</code>)과,
-          현재 코드(<code>v<span id="hero-version">2.0.3</span></code>)와 100% 일치하도록 리뉴얼한 학습 커리큘럼을 함께 제공합니다.
+          <strong>애플리케이션 로그와 성능 모니터링(Application Performance Monitoring)이 놓치는 "클라이언트 100ms vs 서버 로그 2ms" 유령 지연의 물리 원인을 리눅스 커널 내부에서 나노초 단위로 규명합니다.</strong>
+          이 페이지는 실제 Rocky Linux 9.8 가상 머신(<code>ebpf-wire-to-code-tracer</code>)에서 구동한
+          <strong>Node.js · 자바 가상 머신(OpenJDK 25.0.5) · 네이티브 C · Python</strong> 실커널 녹화(<code>VHS GIF</code> 8종),
+          <code>100/100</code> 전수 검증 증빙, 그리고 <code>v<span id="hero-version">2.0.3</span></code> 코드와 일치하는
+          <strong>이론 → 사용하기 → 제작하기</strong> 9장 커리큘럼을 제공합니다.
         </p>
 
+        <div id="environment" class="intent-panel env-hero-panel" aria-label="실행 환경 명시">
+          <div class="intent-head">
+            <span class="scenario-badge">Execution Environment</span>
+            <strong>실행 환경 명시 — 어디서 런타임과 커널 추적이 실제로 동작하는가</strong>
+          </div>
+          <p class="intent-lead">
+            Extended Berkeley Packet Filter (eBPF) 커널 계측은 <strong>리눅스 커널 전용</strong>입니다.
+            맥북(<code>macOS</code>)은 제어 평면과 녹화기만 담당하며, 모든 실제 런타임 서버와 커널 추적 데몬(<code>kray-daemon</code>)은 아래 리눅스 가상 머신 내부에서 직접 실행됩니다.
+          </p>
+          <div class="intent-planes">
+            <div class="intent-plane intent-plane-core">
+              <span class="pipe-step">1 · 단일 실측 실행 가상 머신 (UTM 1대 고정)</span>
+              <strong><code>ebpf-wire-to-code-tracer</code> (Rocky Linux 9.8 aarch64)</strong>
+              <p>UTM 가상 머신 <code>ebpf-wire-to-code-tracer-v2.0.0-rocky9.8-5.14.0-687.10.1</code> (커널 <code>5.14.0-687.10.1.el9_8.0.1.aarch64</code>, <code>4 vCPU</code>) 안에서 <strong>Node.js v24.22.1 · 자바 가상 머신 OpenJDK 25.0.5 LTS · Python 3.9.25 · gcc 11.5.0 네이티브 C</strong>, <code>kray-daemon</code>, 100/100 랩, 7/7 셀프테스트를 실행했으며, <strong>이 가상 머신 안에서 실행한 결과만 실험 결과로 수록</strong>합니다.</p>
+            </div>
+            <div class="intent-plane">
+              <span class="pipe-step">2 · 제어 평면 · 녹화 단말 (macOS 호스트)</span>
+              <strong><code>kray --host ebpf-wire-to-code-tracer</code> + <code>vhs</code></strong>
+              <p>macOS 호스트에서는 무의존 <code>Python 3.9+</code> 제어 평면, <code>SSH ControlMaster</code> 스트리밍, 오프라인 22/30 프로토콜 해부(<code>kray proto</code>), <code>vhs</code> 터미널 녹화만 수행합니다(macOS 자체 커널에는 리눅스 eBPF가 없어 직접 적재 불가).</p>
+            </div>
+            <div class="intent-plane">
+              <span class="pipe-step">3 · 필수 커널 요건 및 미검증 환경 경계</span>
+              <strong>Ubuntu 미보유 · 미검증 · M:N 다중화 보류</strong>
+              <p>필수 요건: <code>CONFIG_DEBUG_INFO_BTF=y</code>, <code>skb:kfree_skb rx_sk</code>, <code>root</code> 또는 <code>CAP_BPF+CAP_PERFMON+CAP_NET_ADMIN</code>. <strong>로컬에 Ubuntu 가상 머신이 없으므로 Ubuntu 실커널 동작은 본 실험에서 미검증(결과 제외)</strong>이며, 바닐라 Linux <code>5.8~6.10</code>은 적재 불가, <code>M:N</code> 코루틴 다중화는 보류입니다.</p>
+            </div>
+          </div>
+        </div>
+
         <div class="hero-cta-row">
-          <a class="btn-primary-link" href="#scenarios">실커널 실행 GIF 6종 보기</a>
-          <a class="btn-ghost" href="#learning">리뉴얼 eBPF 학습 커리큘럼 (6장)</a>
+          <a class="btn-primary-link" href="#scenarios">실커널 실행 GIF 8종 보기</a>
+          <a class="btn-ghost" href="#learning">3단계 학습 (이론 → 사용하기 → 제작하기)</a>
+          <a class="btn-ghost" href="#protocols">100/100 전수 검증 증빙 보기</a>
           <a class="btn-ghost" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">docs/README.md 원문</a>
         </div>
 
@@ -61,15 +92,15 @@
           </div>
           <div class="kpi-card kpi-accent">
             <span class="kpi-value" id="kpi-bpf-cpu">-</span>
-            <span class="kpi-label">실커널 1,000 RPS 전체 BPF CPU (잠금 메모리 <span id="kpi-memlock">-</span>)</span>
+            <span class="kpi-label">실커널 1,000 RPS 전체 BPF CPU (18맵 기준선 <span id="kpi-memlock">-</span>)</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-value" id="kpi-protos">-</span>
             <span class="kpi-label">오프라인 프로토콜 해부기 (핵심 / 전체 카탈로그)</span>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card kpi-accent">
             <span class="kpi-value" id="kpi-labs">-</span>
-            <span class="kpi-label">실무 I/O · 커널 검증 랩 (외부 원전 <span id="kpi-refs">-</span>건)</span>
+            <span class="kpi-label">단일 가상 머신 랩 전수 통과 (외부 원전 <span id="kpi-refs">-</span>건)</span>
           </div>
         </div>
 
@@ -77,19 +108,19 @@
           <div class="pipe-node">
             <span class="pipe-step">Stage 1 · Preflight</span>
             <strong>사전 커널 환경 진단</strong>
-            <code>kray doctor --host ebpf-vm</code>
+            <code>kray doctor --host ebpf-wire-to-code-tracer</code>
           </div>
           <span class="pipe-arrow" aria-hidden="true">→</span>
           <div class="pipe-node">
             <span class="pipe-step">Stage 2 · Always-On Trace</span>
             <strong>커널 내 집계 · 꼬리 역추적</strong>
-            <code>kray trace --always-on -p 8080 -m 10000 -j</code>
+            <code>kray --host ebpf-wire-to-code-tracer trace --always-on -p 18204 -m 10000</code>
           </div>
           <span class="pipe-arrow" aria-hidden="true">→</span>
           <div class="pipe-node">
-            <span class="pipe-step">Stage 3 · Diagnosis</span>
-            <strong>병목 계층 판정 · 대시보드</strong>
-            <code>kray agent --mode live · [VERDICT] L7 vs L5</code>
+            <span class="pipe-step">Stage 3 · Verify &amp; Build</span>
+            <strong>비모의 6단계 · 100/100 랩</strong>
+            <code>kray verify all-100 --live · verify_real_usage_e2e.py (6/6)</code>
           </div>
         </div>
       </div>
@@ -320,7 +351,7 @@
 
                 <rect x="34" y="54" width="494" height="92" rx="10" class="svg-box svg-box-accent"/>
                 <text x="50" y="77" class="svg-box-title">macOS / Linux 운영 단말 (Control Plane: kray)</text>
-                <text x="50" y="98" class="svg-code">kray --host prod-01 trace --always-on -p 443 -j</text>
+                <text x="50" y="98" class="svg-code">kray --host ebpf-wire-to-code-tracer trace --always-on -p 18204 -j</text>
                 <text x="50" y="118" class="svg-box-sub">• Python 3.9+ 표준 라이브러리 전용 (pip 의존성 0개 · 오프라인 프로토콜 해부)</text>
                 <text x="50" y="135" class="svg-box-sub">• 원격 저장소 rsync 없이 SSH ControlMaster로 설치된 kray-daemon 직접 스트리밍</text>
 
@@ -329,7 +360,7 @@
 
                 <rect x="34" y="188" width="494" height="98" rx="10" class="svg-box svg-box-pass"/>
                 <text x="50" y="211" class="svg-box-title">대상 Linux 커널 호스트 (Data Plane: kray-daemon)</text>
-                <text x="50" y="232" class="svg-code">Rocky 9.8 (5.14 백포트) · Ubuntu 24.04 (Linux 7.0)</text>
+                <text x="50" y="232" class="svg-code">ebpf-wire-to-code-tracer (Rocky Linux 9.8 · 5.14.0-687.10.1 aarch64)</text>
                 <text x="50" y="252" class="svg-box-sub">• Alpine 3.21 musl -static 정적 바이너리 (~1.9 MiB · ldd 0 · noexecstack)</text>
                 <text x="50" y="269" class="svg-box-sub">• -i 생략 시 트레이스포인트 전용 · -b/-s 지정 시 .symtab/.dynsym 자동 해석</text>
 
@@ -368,20 +399,23 @@
     <section id="scenarios" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>실사용 커널 · 명령줄 실행 시나리오 <span id="heading-scenarios">6</span>종 (실제 터미널 녹화)</h2>
+          <h2>실사용 커널 · 명령줄 실행 시나리오 <span id="heading-scenarios">8</span>종 (실제 터미널 녹화)</h2>
           <p>
-            모든 움직이는 이미지(<code>GIF</code>)와 표준 출력 샘플은 모의 서버(<code>mock_server</code>) 없이
-            선언형 녹화 스크립트(<code>tapes/*.tape</code>)로 실제 Rocky Linux 9.8 커널과 실제 Node.js · Python · 네이티브 C 서버를 구동해 녹화했습니다. 이미지를 누르면 원본 해상도로 확대됩니다.
+            선언형 녹화 스크립트(<code>tapes/*.tape</code>)로 Rocky Linux 9.8 가상 머신(<code>ebpf-wire-to-code-tracer</code>)의 실제 출력을 녹화했습니다.
+            <strong>시나리오 02~05</strong>는 모의 서버(<code>mock_server</code>) 없이 실제 Node.js · 자바 가상 머신(<code>OpenJDK 25.0.5</code>) · 네이티브 C · Python 서버를 실행했으며,
+            <strong>시나리오 01 · 08</strong>은 사전 진단·프로덕션 명령줄 계약을,
+            <strong>시나리오 06~07</strong>은 100대 랩 하네스(<code>mock_server</code> + <code>test_progs</code>)와 오프라인 프로토콜 해부를 실증합니다. 이미지를 누르면 원본 해상도로 확대됩니다.
           </p>
         </div>
 
         <div class="catalog-controls">
           <div class="filter-pills" id="scenario-filter-pills" role="group" aria-label="시나리오 분류 필터">
-            <button type="button" class="pill active" data-scenario-cat="all" aria-pressed="true">전체 (<span id="sc-count-all">6</span>)</button>
-            <button type="button" class="pill" data-scenario-cat="kernel-live" aria-pressed="false">실커널 계측 (<span id="sc-count-kernel">2</span>)</button>
+            <button type="button" class="pill active" data-scenario-cat="all" aria-pressed="true">전체 (<span id="sc-count-all">8</span>)</button>
+            <button type="button" class="pill" data-scenario-cat="kernel-live" aria-pressed="false">실커널 · 비모의 (<span id="sc-count-kernel">3</span>)</button>
             <button type="button" class="pill" data-scenario-cat="ai-diagnosis" aria-pressed="false">진단 · 대시보드 (<span id="sc-count-diag">1</span>)</button>
+            <button type="button" class="pill" data-scenario-cat="verify-100" aria-pressed="false">100/100 검증 (<span id="sc-count-verify">1</span>)</button>
             <button type="button" class="pill" data-scenario-cat="preflight" aria-pressed="false">사전 진단 (<span id="sc-count-preflight">1</span>)</button>
-            <button type="button" class="pill" data-scenario-cat="proto-cli" aria-pressed="false">프로토콜 · CLI (<span id="sc-count-proto">2</span>)</button>
+            <button type="button" class="pill" data-scenario-cat="proto-cli" aria-pressed="false">셀프테스트 · CLI (<span id="sc-count-proto">2</span>)</button>
           </div>
           <span id="scenario-match-status" class="table-footnote" aria-live="polite"></span>
         </div>
@@ -405,21 +439,23 @@
     <section id="learning" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>리뉴얼 eBPF 학습 커리큘럼 (<span id="heading-learning">6</span>장) 및 기술 명세 허브</h2>
+          <h2>3단계 일관 학습 커리큘럼 (<span id="heading-learning">9</span>장: 이론 → 사용하기 → 제작하기) 및 기술 명세 허브</h2>
           <p>
-            이론과 실습 맥락이 섞이지 않도록 <strong>Part 1 · 이론적 토대(01~04장)</strong> 와
-            <strong>Part 2 · 복사해 그대로 실행하는 따라치기 실습(05~06장)</strong> 으로 선형 재편했습니다.
-            모든 문서는 <code>v<span id="learning-version">2.0.3</span></code> 코드와 100% 동기화되어 있으며, <strong>웹에서 바로 읽기</strong>(표·코드 렌더링 지원) 또는 GitHub Markdown 원문으로 이동할 수 있습니다.
+            모든 학습 문서를 <strong>Stage 1 · 이론(01~03장)</strong> → <strong>Stage 2 · 사용하기(04~06장)</strong> → <strong>Stage 3 · 제작하기(07~09장)</strong> 의
+            일관된 3단계 선형 구조로 개편했습니다. 전 장이 <code>v<span id="learning-version">2.0.3</span></code> 코드와 동기화되어 있으며, <strong>웹에서 바로 읽기</strong> 또는 GitHub 원문으로 이동할 수 있습니다.
           </p>
         </div>
 
-        <h3 class="sub-heading">Part 1 · 이론적 토대 (01~04장 — 원리 · 64B ABI · Always-On · ARM64 포스트모템)</h3>
+        <h3 class="sub-heading">Stage 1 · 이론 (01~03장 — 유령 지연 · eBPF 원리 · 64B ABI · Always-On · ARM64 포스트모템)</h3>
         <div id="learning-theory-grid" class="learning-grid"></div>
 
-        <h3 class="sub-heading">Part 2 · 복사해 그대로 실행하는 따라치기 실습 (05~06장 — Track A 리눅스 / Track B macOS 원격 완결형)</h3>
-        <div id="learning-handson-grid" class="learning-grid"></div>
+        <h3 class="sub-heading">Stage 2 · 사용하기 (04~06장 — 환경 구성 · Node.js/자바/C/Python 비모의 추적 · 100/100 랩 · 6단계 E2E)</h3>
+        <div id="learning-use-grid" class="learning-grid"></div>
 
-        <h3 class="sub-heading">엔지니어링 상세 명세 5대 기둥 (일반 원리 · v2.0.3 구현 · 비목표 경계 분리) 및 10권 마스터 아카이브</h3>
+        <h3 class="sub-heading">Stage 3 · 제작하기 (07~09장 — 커널 .bpf.c 프로브 · 정적 musl C 데몬 · 무의존 Python 제어 평면과 검증 게이트)</h3>
+        <div id="learning-build-grid" class="learning-grid"></div>
+
+        <h3 class="sub-heading">엔지니어링 상세 명세 5대 기둥 (일반 원리 · v2.0.3 구현 · M:N 보류 경계 분리) 및 10권 마스터 아카이브</h3>
         <div id="pillars-grid" class="learning-grid"></div>
       </div>
     </section>
@@ -463,11 +499,12 @@
         </div>
         <p id="proto-status" class="table-footnote" aria-live="polite"></p>
 
-        <h3 class="sub-heading">100대 실무 I/O · 커널 검증 랩 탐색기 (<code>kray verify &lt;1..100&gt;</code>)</h3>
+        <h3 class="sub-heading">100대 단일 가상 머신 검증 랩 전수 실행 증빙 (<code>kray --host ebpf-wire-to-code-tracer verify all-100 --live</code>)</h3>
+        <div id="verify-100-banner" class="verify-proof-banner" aria-live="polite"></div>
         <div class="catalog-controls">
           <label class="search-box">
             <span class="sr-only">100대 랩 키워드 검색</span>
-            <input type="search" id="lab-search" placeholder="랩 번호, 계층, 장애 증상 검색 (예: sk_rcvbuf, futex, uprobe, drop)..." autocomplete="off">
+            <input type="search" id="lab-search" placeholder="랩 번호, 계층, 실행 유형, 장애 증상 검색 (예: Always-On, sk_rcvbuf, futex, uprobe, selftest)..." autocomplete="off">
           </label>
           <div class="pager-actions">
             <button type="button" id="lab-prev-page" class="btn-ghost">이전 15건</button>
@@ -477,12 +514,12 @@
         </div>
 
         <div class="table-wrap">
-          <table class="catalog-table" aria-label="100대 실무 검증 랩 목록">
+          <table class="catalog-table" aria-label="100대 단일 가상 머신 검증 랩 목록 및 실커널 실행 결과">
             <thead>
               <tr>
                 <th scope="col">#</th>
                 <th scope="col">계층</th>
-                <th scope="col">도메인</th>
+                <th scope="col">실행 유형 · 실측 판정</th>
                 <th scope="col">시나리오 제목 및 관측 증상</th>
                 <th scope="col">실행 명령</th>
               </tr>
@@ -497,28 +534,28 @@
     <section id="standards" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>실커널 검증 근거, 적용 경계(Limit) 및 정적 웹 보안 게이트</h2>
-          <p>무엇으로 검증했고 어디까지가 정직한 적용 한계인지 코드와 실측 수치를 기준으로 명시합니다.</p>
+          <h2>실커널 검증 근거, 명시적 보류(M:N)·적용 한계(Limit) 및 정적 웹 보안 게이트</h2>
+          <p>무엇을 실제 런타임과 커널로 검증했고, 무엇을 의도적 보류 및 한계로 남겨 두었는지 정직하게 명시합니다.</p>
         </div>
 
         <div class="standards-grid">
           <article class="std-card">
-            <h3>실커널 · 배포판 검증 구분 (Verify)</h3>
+            <h3>실커널 · 4대 실제 런타임 검증 근거 (Verify · 단일 VM 고정)</h3>
             <ul>
-              <li><strong>실커널 검증 완료</strong>: Rocky Linux 9.8 aarch64 (<code>5.14</code> 백포트), Ubuntu 24.04 (<code>Linux 7.0</code>)</li>
-              <li><strong>컨테이너 설치·변조 차단 검증</strong>: Alpine 3.21 (<code>musl</code>), Debian 12, Rocky 9 (호스트 커널 공유)</li>
-              <li><strong>비모의 실사용 5단계 게이트</strong>: <code>scripts/verify_real_usage_e2e.py</code> (Node Keep-Alive · Python live agent · Native C Uprobe · CLI 계약 · 누수 0건)</li>
-              <li><strong>SLA 성적표</strong>: 1,000 RPS <code>2.209%</code> BPF CPU · <code>21.21 MiB</code> 잠금 메모리 · <code>kretprobe nmissed == 0</code></li>
+              <li><strong>유일한 실측 실행 가상 머신 (UTM 1대 고정)</strong>: <code>ebpf-wire-to-code-tracer</code> (Rocky Linux 9.8, <code>5.14.0-687.10.1.el9_8.0.1.aarch64</code>, <code>4 vCPU</code>) — 본 페이지의 모든 실험·녹화·검증 결과는 이 가상 머신 안에서 직접 실행한 실측값입니다.</li>
+              <li><strong>비모의(Non-Mock) 6단계 실사용 E2E</strong>: <code>scripts/verify_real_usage_e2e.py</code> — <code>doctor</code> · <strong>Node.js v24.22.1</strong> · <strong>자바 가상 머신 (OpenJDK 25.0.5 LTS)</strong> · <strong>Python 3.9.25 live agent</strong> · <strong>즉석 컴파일 Native C Uprobe</strong> · CLI 계약 및 누수 0건 (<strong>6/6 PASS</strong>)</li>
+              <li><strong>100대 랩 전수 실행</strong>: <code>kray --host ebpf-wire-to-code-tracer verify all-100 --live</code> <strong>100/100 PASS</strong> (실커널 <code>mock_server</code> 추적 59 · C 셀프테스트 7 · 에이전트 라이브 5 · 호스트 실증 6 · 오프라인 프로토콜 23)</li>
+              <li><strong>SLA 성적표 (동일 가상 머신 실측)</strong>: 1,000 RPS <code>2.209%</code> BPF CPU · 18맵 기준선 <code>21.21 MiB</code> 잠금 메모리 · <code>kretprobe nmissed == 0</code></li>
             </ul>
           </article>
 
           <article class="std-card">
-            <h3>정직한 적용 경계 및 비목표 (Limit &amp; Trade-off)</h3>
+            <h3>미검증 환경 · 명시적 보류 및 적용 경계 (Limit &amp; Deferred)</h3>
             <ul>
-              <li><code>skb:kfree_skb rx_sk</code> 백포트가 없는 바닐라 Linux <code>5.8~6.10</code> 커널에서는 적재 불가</li>
-              <li>컨테이너 내부 비특권 환경은 불가하며 호스트 또는 특권 사이드카(<code>CAP_BPF + CAP_PERFMON + CAP_NET_ADMIN</code>) 필요</li>
+              <li><strong>Ubuntu 및 타 리눅스 배포판 실커널 — 본 실험에서 미검증</strong>: 로컬에 Ubuntu 가상 머신이 없으므로 Ubuntu 커널 동작은 본 실험·검증 결과로 주장하지 않습니다.</li>
+              <li><strong><code>M:N</code> 사용자 공간 다중화 및 코루틴 귀속 — 명시적 보류 (Deferred · <code>ADR-02 Proposed</code>)</strong>: 동일 운영체제 스레드(<code>TID</code>) 위에서 코루틴이 교체되는 Go <code>runtime.g</code> · Rust <code>Tokio</code> · 자바 <code>Virtual Thread</code> 내부 코루틴 귀속과 HTTP/2 단일 소켓 다중 스트림 인터리빙 분리는 현행 <code>v2.0.3</code>에서 보류 상태로 유지합니다(1:1 운영체제 스레드 모델만 정격 지원).</li>
+              <li><code>skb:kfree_skb rx_sk</code> 백포트가 없는 바닐라 Linux <code>5.8~6.10</code> 커널 및 비특권 컨테이너 내부 단독 적재 불가 (호스트 또는 특권 사이드카 필요)</li>
               <li><code>-b/-s</code> 미지정 시 앱 내부 함수 대신 <code>L7 (App Processing Gap: recv-&gt;send)</code> 구간으로 집계</li>
-              <li>HTTP/2 단일 소켓 다중 스트림 인터리빙 및 M:N 사용자 코루틴(Go <code>runtime.g</code> 등) 내부 전환은 의도적 비목표</li>
             </ul>
           </article>
 
@@ -527,8 +564,8 @@
             <ul>
               <li>엄격한 <code>Content-Security-Policy</code> (외부 스크립트·폰트·스타일·이미지 로드 0건)</li>
               <li><code>docs/app.js</code> 내 <code>innerHTML</code> · <code>eval</code> · 인라인 이벤트 핸들러 0건 (순수 DOM API만 사용)</li>
-              <li><code>scripts/build_site.py --check --strict --json</code>: 코드 정본 동기화 · GIF89a 구조 · 로컬 홈 경로 유출 0건 검증</li>
-              <li><code>test_scen_105</code>: 리뉴얼 학습 문서(<code>docs/learning/01..06</code>) 포함 전 문서 코드 줄·심볼 앵커 자동 검증</li>
+              <li><code>scripts/build_site.py --check --strict --json</code>: 코드 정본 동기화 · 8종 GIF89a 구조 · 100/100 증빙 JSON · 로컬 홈 경로 유출 0건 검증</li>
+              <li><code>test_scen_105</code>: 3단계 학습 커리큘럼(<code>docs/learning/01..09</code>) 포함 전 문서 코드 줄·심볼 앵커 자동 검증</li>
             </ul>
           </article>
         </div>

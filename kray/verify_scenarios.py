@@ -19,12 +19,11 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from collections.abc import Callable
 from typing import Any
 
-from kray import EX_CLI_USAGE_ERROR, EX_OK, TARGET_HOST
+from kray import EX_CLI_USAGE_ERROR, EX_OK, EX_SOFTWARE, resolve_target_host
 from kray.catalog_100 import SCENARIOS_100
 from kray.cli.trace_args import has_help_flag
 from kray.help_docs import help_verify, print_banner
@@ -81,7 +80,7 @@ def _print_scenario_detail(item: dict[str, Any]) -> None:
     print(f"  * Step 3 (Raw) : {item['manual_cmd']}")
 
 
-def _execute_agent_scenario(item: dict[str, Any]) -> int:
+def _execute_batch_single(item: dict[str, Any]) -> int:
     sid = str(item["id"])
     sync_rc = sync_workspace(quiet_stdout=True)
     if sync_rc != 0:
@@ -89,39 +88,25 @@ def _execute_agent_scenario(item: dict[str, Any]) -> int:
     return run_remote("verify-batch", [sid, sid])
 
 
-def _execute_proto_trace_scenario(
-    item: dict[str, Any],
-    trace_callback: Callable[[list[str]], int],
-) -> int:
-    dissect_res = subprocess.run(
-        [sys.executable, "-m", "kray", "proto", "inspect", item["proto"]],
-        check=False,
-    )
-    if dissect_res.returncode != 0:  # ---- 1
-        return dissect_res.returncode
-    return trace_callback(list(item["args"]))
-
-
-def _execute_single_scenario(
-    item: dict[str, Any],
-    run_live: bool,
-    trace_callback: Callable[[list[str]], int],
-) -> int:
+def _execute_single_scenario(item: dict[str, Any], run_live: bool) -> int:
     _print_scenario_detail(item)
     if not run_live:
         return EX_OK
 
     kind = item["kind"]
     kind_dispatch: dict[str, Callable[[], int]] = {
-        "trace": lambda: trace_callback(list(item["args"])),
-        "proto_trace": lambda: _execute_proto_trace_scenario(item, trace_callback),
+        "trace": lambda: _execute_batch_single(item),
+        "proto_trace": lambda: _execute_batch_single(item),  # ---- 1
         "proto": lambda: cmd_proto(list(item["proto_args"])),
         "selftest": lambda: cmd_selftest([item["selftest_arg"]]),
-        "agent": lambda: _execute_agent_scenario(item),
+        "agent": lambda: _execute_batch_single(item),
         "remote_action": lambda: _execute_remote_action(str(item["remote_action"])),
     }
     handler = kind_dispatch.get(kind)
-    return handler() if handler is not None else EX_OK
+    if handler is None:
+        sys.stderr.write(f"Error: Unsupported scenario kind '{kind}' for scenario #{item['id']}\n")
+        return EX_SOFTWARE
+    return handler()
 
 
 def _execute_remote_action(remote_action_name: str) -> int:
@@ -137,11 +122,12 @@ def _execute_remote_action(remote_action_name: str) -> int:
 
 def _run_batch(start_id: int, end_id: int, run_live: bool, label: str) -> int:
     palette = ColorPolicy.palette_for(sys.stdout)
+    target_host = resolve_target_host()
     selected = [item for item in SCENARIOS_100 if start_id <= item["id"] <= end_id]
     for item in selected:
         _print_scenario_detail(item)
     if run_live:
-        print(f"\n{palette.cyan}[*] Executing live batch ({start_id}..{end_id}) directly on Target VM ({TARGET_HOST})...{palette.reset}")
+        print(f"\n{palette.cyan}[*] Executing live batch ({start_id}..{end_id}) directly on Target VM ({target_host})...{palette.reset}")
         rc_sync = sync_workspace(quiet_stdout=True)
         if rc_sync != 0:
             return rc_sync
@@ -153,7 +139,7 @@ def _run_batch(start_id: int, end_id: int, run_live: bool, label: str) -> int:
         print(
             f"\n{palette.yellow}[*] CATALOG SPECIFICATION ONLY (NOT EXECUTED): "
             f"Listed {len(selected)}/{len(selected)} {label} "
-            f"(pass '--live' to execute on {TARGET_HOST} kernel).{palette.reset}"
+            f"(pass '--live' to execute on {target_host} kernel).{palette.reset}"
         )
     return EX_OK
 
@@ -168,7 +154,7 @@ def _print_incidents_catalog(run_live: bool) -> int:
         scenario_id = item["id"]
         print(f"  {palette.yellow}[inc{inc_no:02d} / Lab #{scenario_id:02d}]{palette.reset} [{item['layer']:10s}] {palette.bold}{item['title']}{palette.reset}")
         print(f"    - Symptom : {item['symptom']}")
-        print(f"    - Command : ./krayctl verify inc{inc_no} --live   (or ./krayctl verify {scenario_id} --live)")
+        print(f"    - Command : kray verify inc{inc_no} --live   (or kray verify {scenario_id} --live)")
     return _run_batch(12, 31, True, "REAL-WORLD PRODUCTION INCIDENT SCENARIOS") if run_live else EX_OK
 
 
@@ -186,20 +172,20 @@ def _print_full_catalog(scenario: str, run_live: bool) -> int:
     for item in SCENARIOS_100[:5]:
         print(f"  {palette.green}[Scenario {item['id']}] {item['title']}{palette.reset}")
         print(f"    - Inspects: {item['probe']}")
-        print(f"    - Command : ./krayctl verify {item['id']} [--live]   ({item['manual_cmd']})")
+        print(f"    - Command : kray verify {item['id']} [--live]   ({item['manual_cmd']})")
     print(f"\n{palette.bold}6 EXTENDED SINGLE-VM HANDS-ON APPLICATION LABS (6..11):{palette.reset}")
     for item in SCENARIOS_100[5:11]:
-        print(f"  {palette.cyan}[Lab {item['id']:02d}] {item['title']}{palette.reset}  ->  ./krayctl verify {item['id']} [--live]")
+        print(f"  {palette.cyan}[Lab {item['id']:02d}] {item['title']}{palette.reset}  ->  kray verify {item['id']} [--live]")
     print(f"\n{palette.bold}TOP 20 REAL-WORLD PRODUCTION INCIDENT SCENARIOS (12..31 / inc1..inc20):{palette.reset}")
     for item in SCENARIOS_100[11:31]:
-        print(f"  {palette.yellow}[inc{item['inc']:02d} / #{item['id']:02d}]{palette.reset} [{item['layer']:10s}] {item['title']}  ->  ./krayctl verify inc{item['inc']} [--live]")
+        print(f"  {palette.yellow}[inc{item['inc']:02d} / #{item['id']:02d}]{palette.reset} [{item['layer']:10s}] {item['title']}  ->  kray verify inc{item['inc']} [--live]")
     print(f"\n{palette.bold}69 DEEP-DIVE PRODUCTION LAB SCENARIOS (32..100 ACROSS DOMAINS 4..10):{palette.reset}")
     for item in SCENARIOS_100[31:]:
-        print(f"  {palette.cyan}[Lab #{item['id']:03d}]{palette.reset} [{item['layer']:12s}] {item['title']}  ->  ./krayctl verify {item['id']} [--live]")
+        print(f"  {palette.cyan}[Lab #{item['id']:03d}]{palette.reset} [{item['layer']:12s}] {item['title']}  ->  kray verify {item['id']} [--live]")
     print(f"\n{palette.bold}BATCH EXECUTION COMMANDS:{palette.reset}")
-    print("  ./krayctl verify all-11 --live    (Run all 11 core utilization labs live on Target VM)")
-    print("  ./krayctl verify all-20 --live    (Run Top 20 production incident labs live on Target VM)")
-    print("  ./krayctl verify all-100 --live   (Run all 100 real-world production labs live on Target VM)")
+    print("  kray verify all-11 --live    (Run all 11 core utilization labs live on Target VM)")
+    print("  kray verify all-20 --live    (Run Top 20 production incident labs live on Target VM)")
+    print("  kray verify all-100 --live   (Run all 100 single-VM kernel & protocol labs live)")
     if scenario == "all" and run_live:
         return _run_batch(1, 100, True, "REAL-WORLD SINGLE-VM PRODUCTION LAB SCENARIOS (1..100)")
     return EX_OK
@@ -216,13 +202,14 @@ def _parse_verify_args(args: list[str]) -> tuple[str, bool] | None:
         else:
             err_palette = ColorPolicy.palette_for(sys.stderr)
             sys.stderr.write(f"{err_palette.red}Error: Unknown verification scenario '{arg}'{err_palette.reset}\n")
-            sys.stderr.write("Try 'krayctl verify --help' or 'krayctl verify list'.\n")
+            sys.stderr.write("Try 'kray verify --help' or 'kray verify list'.\n")
             return None
     return scenario, run_live
 
 
-def run_verify(args: list[str], trace_callback: Callable[[list[str]], int]) -> int:
-    """Parse krayctl verify arguments and list or execute scenarios."""
+def run_verify(args: list[str], trace_callback: Callable[[list[str]], int] | None = None) -> int:
+    """Parse kray verify arguments and list or execute scenarios."""
+    del trace_callback
     if has_help_flag(args) or (args and args[0] == "help"):
         return help_verify()
     parsed = _parse_verify_args(args)
@@ -239,11 +226,11 @@ def run_verify(args: list[str], trace_callback: Callable[[list[str]], int]) -> i
         return _print_incidents_catalog(run_live)
     matched = _lookup_scenario(scenario)
     if matched is not None:
-        return _execute_single_scenario(matched, run_live, trace_callback)
+        return _execute_single_scenario(matched, run_live)
     return _print_full_catalog(scenario, run_live)
 
 
 # ======== 노트 ========
 # 1 proto_trace 디섹터 실패 즉시 전파
-#   설명: 프로토콜 디섹터(kray_proto_dissector.py)가 비정상 종료하면 라이브 트레이스를 이어서 실행하지 않고 실패 반환코드를 즉시 반환한다.
+#   설명: 원격 verify-batch가 proto inspect 실패 시 라이브 트레이스를 이어서 실행하지 않고 즉시 실패 반환코드를 반환한다.
 #   개념: 굳코드 배드코드(빠른 실패) · EC-31

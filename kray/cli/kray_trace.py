@@ -14,7 +14,7 @@
 #   OWASP ASVS v5.0, CWE-78/CWE-88, 굳코드 배드코드).
 # [동작] 입력: trace CLI 인자 및 선택적 host/daemon 오버라이드 → 처리: --demo 분리,
 #   로컬 Linux 데몬 직접 실행 또는 원격 SSH 데몬 실행 → 출력: 데몬 종료 코드(0/64/69/77).
-# [확인] test_cli_installable.py 및 ebpf-vm 격리 PREFIX 실설치 추적 테스트로 검증.
+# [확인] test_cli_installable.py 및 ebpf-wire-to-code-tracer 격리 PREFIX 실설치 추적 테스트로 검증.
 # [한계] 실제 커널 훅 부착은 Linux 호스트의 CAP_BPF 또는 sudo 권한을 필요로 한다.
 
 """Production-first `kray trace` executor (standalone local daemon or direct remote SSH)."""

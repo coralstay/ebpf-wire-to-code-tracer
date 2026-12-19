@@ -1,7 +1,7 @@
 # BPF 링버퍼(`BPF_MAP_TYPE_RINGBUF`)와 맵 동시성 모델 (`kray` 정본)
 
 > **대상 커널 소스**: `kernel/bpf/ringbuf.c`, `kernel/bpf/hashtab.c`  
-> **`kray v2.0.3` 구현 위치**: [`progs/kray_maps.h`](../../progs/kray_maps.h#L34), [`progs/kray_always_on.h`](../../progs/kray_always_on.h#L68), [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h#L274)
+> **`kray v2.0.3` 구현 위치**: [`progs/kray_maps.h`](../../progs/kray_maps.h#L34), [`progs/kray_always_on.h`](../../progs/kray_always_on.h#L68), [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h#L417)
 
 ---
 
@@ -21,21 +21,21 @@
 
 ```c
 /* progs/kray_always_on.h — 실제 struct kray_event_t 무복사 방출 패턴 */
-struct kray_event_t *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
+struct kray_event_t *ev = events.ringbuf_reserve(sizeof(*ev));
 if (!ev) {
-    /* 링버퍼 포화 시 drop_cnt_map[0] 원자적 증가 */
+    /* 링버퍼 포화 시 drop_cnt_map[0] 원자적 증가 후 0 반환 */
     __sync_fetch_and_add(drop_cnt, 1);
-    return -1;
+    return 0;
 }
 ev->req_id      = req_id;
 ev->timestamp   = bpf_ktime_get_ns();
 ev->duration_ns = duration_ns;
 ev->layer_type  = LAYER_KERNEL_NET; /* 2: 커널 네트워크 (L4 TCP는 call_depth = OSI_L4_TCP = 4) */
 ev->call_depth  = OSI_L4_TCP;
-bpf_ringbuf_submit(ev, 0);          /* 커널 측 smp_store_release 보장 */
+events.ringbuf_submit(ev, 0);       /* 커널 측 smp_store_release 보장 */
 ```
 
-- **AArch64 약한 메모리 순서 하드닝**: 사용자 공간 링버퍼 소비 측([`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h#L274))에는 `__atomic_thread_fence(__ATOMIC_ACQUIRE)` (`dmb ishld` 기계어)를 배치해 ARM64에서도 메타데이터 맵 조회와 링버퍼 읽기 순서를 보장합니다.
+- **AArch64 약한 메모리 순서 하드닝**: 사용자 공간 링버퍼 소비 측([`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h#L417))에는 `__atomic_thread_fence(__ATOMIC_ACQUIRE)` (`dmb ishld` 기계어)를 배치해 ARM64에서도 메타데이터 맵 조회와 링버퍼 읽기 순서를 보장합니다.
 - **메모리 상한 가드**: 기본 링버퍼 크기는 `4 MiB`([`KRAY_RINGBUF_DEFAULT_MB`](../../daemon/daemon_types.h#L100))이며, `cgroup v2` 가용 메모리 `< 64 MiB` 감지 시 `1 MiB`로 자동 축소합니다.
 
 ---

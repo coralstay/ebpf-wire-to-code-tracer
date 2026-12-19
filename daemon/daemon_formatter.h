@@ -3,7 +3,7 @@
  * ==============================================================================
  * daemon/daemon_formatter.h — RingBuffer Consumer, ARM64 Barriers & Output Stream
  * ==============================================================================
- * Reference: references/libbpf-bootstrap/examples/c/bootstrap.c#L115-L165
+ * Reference: ref/oss/oss_libbpf_bootstrap/examples/c/bootstrap.c#L115-L165
  * Hardening: README.md
  *   - Incident 1: Boundary check & null pointer prevention
  *   - Section 4: ARM64 weakly ordered memory barrier (__atomic_thread_fence)

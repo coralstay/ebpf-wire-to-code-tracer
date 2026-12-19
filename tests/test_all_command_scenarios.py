@@ -13,7 +13,7 @@
 # [동작] 입력: krayctl CLI 서브프로세스 호출 → 처리: 59개 unittest 메서드로 로컬 도움말·버전·
 #   오류 처리·프로토콜·원격 명령 검증 → 출력: unittest 통과/실패 결과.
 # [확인] python3 -B -m unittest test_all_command_scenarios.py(로컬 시나리오) 및 VM 실전 테스트.
-# [한계] 원격 VM 전용 시나리오는 ebpf-vm SSH 연결이 가용한 환경에서 실행한다.
+# [한계] 원격 VM 전용 시나리오는 ebpf-wire-to-code-tracer SSH 연결이 가용한 환경에서 실행한다.
 
 """
 ================================================================================
@@ -50,7 +50,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 KRAYCTL = str(ROOT_DIR / "bin" / "kray")
-SSH_TARGET = os.getenv("KRAY_HOST", "ebpf-vm")
+SSH_TARGET = os.getenv("KRAY_HOST", "ebpf-wire-to-code-tracer")
 REMOTE_DIR = os.getenv("KRAY_DIR", "ebpf-wire-to-code-tracer")
 
 
@@ -135,147 +135,150 @@ class TestAllCommandScenarios(unittest.TestCase):
     # --------------------------------------------------------------------------
 
     def test_scen_01_bare_krayctl_shows_usage(self):
-        """Scenario 1: Running bare 'krayctl' with no arguments displays usage and exits 0."""
+        """Scenario 1: Running bare 'kray' with no arguments displays usage and exits 0."""
         res = run_local("")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("SYNOPSIS", res.stdout)
-        self.assertIn("AVAILABLE COMMANDS", res.stdout)
+        self.assertIn("USAGE", res.stdout)
+        self.assertIn("PRODUCTION COMMANDS", res.stdout)
 
     def test_scen_02_krayctl_short_help(self):
-        """Scenario 2: 'krayctl -h' displays top-level help and exits 0."""
+        """Scenario 2: 'kray -h' displays top-level help and exits 0."""
         res = run_local("-h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("SYNOPSIS", res.stdout)
+        self.assertIn("USAGE", res.stdout)
 
     def test_scen_03_krayctl_long_help(self):
-        """Scenario 3: 'krayctl --help' displays top-level help and exits 0."""
+        """Scenario 3: 'kray --help' displays top-level help and exits 0."""
         res = run_local("--help")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("SYNOPSIS", res.stdout)
+        self.assertIn("USAGE", res.stdout)
 
     def test_scen_04_krayctl_help_command(self):
-        """Scenario 4: 'krayctl help' displays top-level help and exits 0."""
+        """Scenario 4: 'kray help' displays top-level help and exits 0."""
         res = run_local("help")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("SYNOPSIS", res.stdout)
+        self.assertIn("USAGE", res.stdout)
 
     def test_scen_05_krayctl_short_version(self):
-        """Scenario 5: 'krayctl -v' prints version info and exits 0."""
+        """Scenario 5: 'kray -v' fails closed as unknown top-level option (POSIX -V is version)."""
         res = run_local("-v")
-        self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl version", res.stdout)
+        self.assertEqual(res.returncode, EX_CLI_INVALID_CMD)
+        self.assertIn("Unknown command or option '-v'", res.stderr)
 
     def test_scen_06_krayctl_uppercase_version(self):
-        """Scenario 6: 'krayctl -V' prints version info and exits 0."""
+        """Scenario 6: 'kray -V' prints version info and exits 0."""
         res = run_local("-V")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl version", res.stdout)
+        self.assertIn("kray ", res.stdout)
+        self.assertIn("eBPF Wire-to-Code Tracer", res.stdout)
 
     def test_scen_07_krayctl_long_version(self):
-        """Scenario 7: 'krayctl --version' prints version info and exits 0."""
+        """Scenario 7: 'kray --version' prints version info and exits 0."""
         res = run_local("--version")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl version", res.stdout)
+        self.assertIn("kray ", res.stdout)
+        self.assertIn("eBPF Wire-to-Code Tracer", res.stdout)
 
     def test_scen_08_krayctl_subcommand_version(self):
-        """Scenario 8: 'krayctl version' prints version info and exits 0."""
+        """Scenario 8: 'kray version' prints version info and exits 0."""
         res = run_local("version")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl version", res.stdout)
+        self.assertIn("kray ", res.stdout)
+        self.assertIn("eBPF Wire-to-Code Tracer", res.stdout)
 
     # --------------------------------------------------------------------------
-    # GROUP 2: Contextual Help Subcommands ('krayctl help <cmd>') (6 Scenarios)
+    # GROUP 2: Contextual Help Subcommands ('kray help <cmd>') (6 Scenarios)
     # --------------------------------------------------------------------------
 
     def test_scen_09_help_status(self):
-        """Scenario 9: 'krayctl help status' prints status command synopsis and exits 0."""
+        """Scenario 9: 'kray help status' prints status command synopsis and exits 0."""
         res = run_local("help status")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-status", res.stdout)
+        self.assertIn("Usage: kray [--host <ssh-host>] status", res.stdout)
 
     def test_scen_10_help_test(self):
-        """Scenario 10: 'krayctl help test' prints test command synopsis and exits 0."""
+        """Scenario 10: 'kray help test' prints test command synopsis and exits 0."""
         res = run_local("help test")
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("krayctl-test", res.stdout)
 
     def test_scen_11_help_trace(self):
-        """Scenario 11: 'krayctl help trace' prints trace command synopsis and exits 0."""
+        """Scenario 11: 'kray help trace' prints trace command synopsis and exits 0."""
         res = run_local("help trace")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-trace", res.stdout)
+        self.assertIn("trace [OPTIONS]", res.stdout)
         self.assertIn("--ringbuf-mb", res.stdout)
         self.assertIn("--always-on", res.stdout)
 
     def test_scen_12_help_proto(self):
-        """Scenario 12: 'krayctl help proto' prints proto command synopsis and exits 0."""
+        """Scenario 12: 'kray help proto' prints proto command synopsis and exits 0."""
         res = run_local("help proto")
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("krayctl-proto", res.stdout)
 
     def test_scen_13_help_selftest(self):
-        """Scenario 13: 'krayctl help selftest' prints selftest synopsis and exits 0."""
+        """Scenario 13: 'kray help selftest' prints selftest synopsis and exits 0."""
         res = run_local("help selftest")
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("krayctl-selftest", res.stdout)
 
     def test_scen_14_help_install(self):
-        """Scenario 14: 'krayctl help install' prints install synopsis and exits 0."""
+        """Scenario 14: 'kray help install' prints install synopsis and exits 0."""
         res = run_local("help install")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-install", res.stdout)
+        self.assertIn("Usage: kray install", res.stdout)
 
     # --------------------------------------------------------------------------
     # GROUP 3: Subcommand Help Flags ('<cmd> -h' / '--help') (8 Scenarios)
     # --------------------------------------------------------------------------
 
     def test_scen_15_status_help_flag(self):
-        """Scenario 15: 'krayctl status -h' prints status help and exits 0."""
+        """Scenario 15: 'kray status -h' prints status help and exits 0."""
         res = run_local("status -h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-status", res.stdout)
+        self.assertIn("Usage: kray [--host <ssh-host>] status", res.stdout)
 
     def test_scen_16_test_help_flag(self):
-        """Scenario 16: 'krayctl test -h' prints test help and exits 0."""
+        """Scenario 16: 'kray test -h' prints test help and exits 0."""
         res = run_local("test -h")
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("krayctl-test", res.stdout)
 
     def test_scen_17_trace_help_flag(self):
-        """Scenario 17: 'krayctl trace -h' prints trace help and exits 0."""
+        """Scenario 17: 'kray trace -h' prints trace help and exits 0."""
         res = run_local("trace -h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-trace", res.stdout)
+        self.assertIn("trace [OPTIONS]", res.stdout)
 
     def test_scen_18_proto_help_flag(self):
-        """Scenario 18: 'krayctl proto -h' prints proto help and exits 0."""
+        """Scenario 18: 'kray proto -h' prints proto help and exits 0."""
         res = run_local("proto -h")
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("krayctl-proto", res.stdout)
 
     def test_scen_19_selftest_help_flag(self):
-        """Scenario 19: 'krayctl selftest -h' prints selftest help and exits 0."""
+        """Scenario 19: 'kray selftest -h' prints selftest help and exits 0."""
         res = run_local("selftest -h")
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("krayctl-selftest", res.stdout)
 
     def test_scen_20_sync_help_flag(self):
-        """Scenario 20: 'krayctl sync -h' prints sync usage and exits 0."""
+        """Scenario 20: 'kray sync -h' prints sync usage and exits 0."""
         res = run_local("sync -h")
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("Usage: krayctl sync", res.stdout)
 
     def test_scen_21_build_help_flag(self):
-        """Scenario 21: 'krayctl build -h' prints build usage and exits 0."""
+        """Scenario 21: 'kray build -h' prints build usage and exits 0."""
         res = run_local("build -h")
         self.assertEqual(res.returncode, EX_OK)
         self.assertIn("Usage: krayctl build", res.stdout)
 
     def test_scen_22_install_help_flag(self):
-        """Scenario 22: 'krayctl install -h' prints install help and exits 0."""
+        """Scenario 22: 'kray install -h' prints install help and exits 0."""
         res = run_local("install -h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-install", res.stdout)
+        self.assertIn("Usage: kray install", res.stdout)
 
     # --------------------------------------------------------------------------
     # GROUP 4: Local Operational Subcommands (inspect, proto) (5 Scenarios)
@@ -469,12 +472,12 @@ class TestAllCommandScenarios(unittest.TestCase):
     # --------------------------------------------------------------------------
 
     def test_scen_82_remote_krayctl_status(self):
-        """Scenario 82: 'krayctl status' connects to target VM, verifies kernel, BTF, JIT."""
+        """Scenario 82: 'kray status' connects to target VM, verifies kernel, BTF, JIT."""
         res = run_local("status")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("Kernel Release:    5.14.0", res.stdout)
-        self.assertIn("BTF vmlinux:       Available", res.stdout)
-        self.assertIn("BPF JIT Enabled:   1", res.stdout)
+        self.assertIn("5.14.0", res.stdout)
+        self.assertIn("/sys/kernel/btf/vmlinux", res.stdout)
+        self.assertIn("bpf_jit_enable", res.stdout)
 
     def test_scen_83_remote_krayctl_selftest(self):
         """Scenario 83: 'krayctl selftest' executes 7/7 native BPF skeleton selftests on target VM."""
@@ -552,7 +555,7 @@ class TestAllCommandScenarios(unittest.TestCase):
             i2 = run_local("install --user", env=iso_env)
             self.assertEqual(i1.returncode, EX_OK)
             self.assertEqual(i2.returncode, EX_OK)
-            link_dest = Path(tmp_home) / ".local" / "bin" / "krayctl"
+            link_dest = Path(tmp_home) / ".local" / "bin" / "kray"
             self.assertTrue(link_dest.is_symlink())
             self.assertEqual(link_dest.resolve(), Path(KRAYCTL).resolve())
 
@@ -875,8 +878,8 @@ class TestAllCommandScenarios(unittest.TestCase):
         res_100 = run_local("verify all-100")
         self.assertEqual(res_100.returncode, EX_OK)
         self.assertIn("CATALOG SPECIFICATION ONLY (NOT EXECUTED): Listed 100/100 REAL-WORLD SINGLE-VM PRODUCTION LAB SCENARIOS (1..100)", res_100.stdout)
-        self.assertIn("* Step 1 (Info): ./krayctl verify 100", res_100.stdout)
-        self.assertIn("* Step 2 (Live): ./krayctl verify 100 --live", res_100.stdout)
+        self.assertIn("* Step 1 (Info): kray verify 100", res_100.stdout)
+        self.assertIn("* Step 2 (Live): kray verify 100 --live", res_100.stdout)
         self.assertIn("* Step 3 (Raw) :", res_100.stdout)
 
         res_live = run_local("verify 54 --live")

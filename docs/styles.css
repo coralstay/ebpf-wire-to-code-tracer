@@ -52,7 +52,8 @@ html {
   scroll-behavior: smooth;
 }
 
-section[id] {
+section[id],
+div[id] {
   scroll-margin-top: 96px;
 }
 
@@ -1183,6 +1184,30 @@ button:disabled {
     transform: rotate(90deg);
     justify-self: center;
   }
+}
+
+.env-hero-panel {
+  margin: 22px 0 24px;
+}
+
+.verify-proof-banner {
+  background: var(--surface);
+  border: 1px solid var(--pass);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.9rem;
+}
+
+.verify-proof-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {

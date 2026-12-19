@@ -1,30 +1,38 @@
 # 프로젝트 학습 커리큘럼 및 기술 명세 허브 (`docs/`)
 
-> **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 실커널 터미널 녹화(`VHS GIF` 6종), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`대 랩 탐색기, 웹 내 학습 문서 뷰어를 제공합니다.
+> **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · 자바 가상 머신 `OpenJDK 25` · 네이티브 C · Python · 100대 검증 · 7계층 셀프테스트), 최상단 실행 환경 명시, `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`대 랩(`100/100 PASS` 증빙) 탐색기, 3단계(`이론 → 사용하기 → 제작하기`) 학습 문서 뷰어를 제공합니다.
 >
-> **정본 코드 기준 (`v2.0.3` · `GPL-2.0-only`)**: `6`개 커널 마이크로 모듈(`54`개 BPF 프로그램) · `24`개 BPF 맵 · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `100`대 실무 검증 랩 · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
+> **정본 코드 기준 (`v2.0.3` · `GPL-2.0-only`)**: `6`개 커널 마이크로 모듈(`54`개 BPF 프로그램) · `24`개 BPF 맵 · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `100`대 실무 검증 랩(`100/100` 실커널 전수 통과) · `6`단계 비모의 실사용 E2E(Node.js · `OpenJDK 25` 자바 가상 머신 · Python · 네이티브 C) · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
 
 ---
 
-## 1. 리뉴얼 eBPF 학습 커리큘럼 (`docs/learning/` — 2부 선형 구조)
+## 1. 리뉴얼 eBPF 학습 커리큘럼 (`docs/learning/` — 3단계 `이론 → 사용하기 → 제작하기` 9장)
 
-이론 설명과 명령줄 실습이 뒤섞이지 않도록 **Part 1(이론적 토대 01~04장)** 과 **Part 2(복사해 바로 실행하는 따라치기 실습 05~06장)** 로 분리했습니다.
+이론 설명, 실전 사용, 내부 제작이 뒤섞이지 않도록 **Stage 1 · 이론 (`01`~`03`) → Stage 2 · 사용하기 (`04`~`06`) → Stage 3 · 제작하기 (`07`~`09`)** 의 일관된 3단계 선형 구조로 편성했습니다.
 
-### Part 1 · 이론적 토대 (`01` ➔ `04`)
+### Stage 1 · 이론 (`01` ➔ `03`)
 
 | 장 | 문서 | 핵심 내용 |
 | :-: | :--- | :--- |
-| **01** | [[이론 01] 왜 유령 지연이 생기는가: eBPF 원리와 설계 경계](learning/01_theory_why_and_ebpf_primitives.md) | 유령 지연 4대 사각지대, eBPF 핵심 7선, 이원화 경량 아키텍처, `v2.0.3` 현재 구현 vs 의도적 비목표 경계 |
-| **02** | [[이론 02] L2~L7 커널 물리 경로, 문맥 인계 및 64B ABI](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `24`맵, SoftIRQ➔프로세스 문맥 인계, `progs/kray_abi.h` 64바이트 정본 규격, `L5` vs `L7 App Processing Gap` 분리 |
-| **03** | [[이론 03] Always-On 히스토그램, Tail Exemplar 및 SLA](learning/03_theory_always_on_and_sla.md) | 7계층×32버킷 무잠금 `log2` 히스토그램, 6계층 인과 역추적, Keep-Alive 분할 쓰기, `cgroup v2` 자동 축소, 실커널 SLA 성적표 |
-| **04** | [[이론 04] Verifier · ARM64 하드닝 및 실커널 8대 포스트모템](learning/04_theory_verifier_arm64_and_postmortems.md) | `320`B 스택 회피·경계 증명, `AArch64` `dmb ishld`·`.eh_frame` 예외 안전 Uprobe, 실사용에서 수정한 8대 핵심 버그 |
+| **01** | [[이론 01] 왜 유령 지연이 생기는가: eBPF 핵심 원리와 설계 경계](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 4대 사각지대, eBPF 핵심 7선, 이원화 경량 아키텍처, `v2.0.3` 구현 범위 vs **`M:N` 다중화 보류(`ADR-02`)** 경계 |
+| **02** | [[이론 02] L2~L7 커널 물리 경로, 문맥 인계 및 64B ABI 정본](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `24`맵, SoftIRQ➔프로세스 문맥 인계, `progs/kray_abi.h` 64바이트 정본 규격, `L5` vs `L7 App Processing Gap` 분리 |
+| **03** | [[이론 03] Always-On 히스토그램, ARM64 하드닝, SLA 및 8대 포스트모템](learning/03_theory_always_on_arm64_and_postmortems.md) | `7×32` 무잠금 `log2` 히스토그램, 6계층 역추적, Keep-Alive 분할 쓰기, `cgroup v2`, ARM64 `dmb ishld`/`.eh_frame`, 실사용 8대 포스트모템 |
 
-### Part 2 · 복사해 그대로 실행하는 따라치기 실습 (`05` ➔ `06`)
+### Stage 2 · 사용하기 (`04` ➔ `06`)
 
 | 장 | 문서 | 핵심 실습 |
 | :-: | :--- | :--- |
-| **05** | [[따라치기 05] 환경 준비, 설치, `doctor` 및 오프라인 해부](learning/05_handson_setup_doctor_and_offline.md) | Track A(리눅스 직접) vs Track B(macOS + UTM `ebpf-vm`), 설치, `kray doctor`, 오프라인 `kray proto`, `EX_USAGE(64)` 가드레일 |
-| **06** | [[따라치기 06] 비모의 실커널 3대 추적 실습 및 100대 랩](learning/06_handson_live_kernel_and_labs.md) | 실제 Node.js Keep-Alive · 즉석 컴파일 C Uprobe · 실제 Python `agent --mode live` (서버 기동→추적→요청→해석→정리 완결형) + 5단계 E2E + 100대 랩 |
+| **04** | [[사용하기 04] 실행 환경 구성, 설치, `doctor` 및 오프라인 해부](learning/04_use_setup_doctor_and_offline.md) | Track A(리눅스 직접) vs Track B(macOS 제어 + UTM 가상 머신 `ebpf-wire-to-code-tracer`), 설치(`--system`/`--user`), `kray doctor`, 오프라인 `kray proto`, `EX_USAGE(64)` |
+| **05** | [[사용하기 05] 4대 비모의 실제 런타임 추적 (Node.js · 자바 가상 머신 · C · Python)](learning/05_use_live_runtimes_node_jvm_py_c.md) | **모의 서버 없이** 실제 Node.js `v24`, **자바 가상 머신(`OpenJDK 25.0.5`)**, 즉석 컴파일 네이티브 C Uprobe, Python `agent --mode live` 완결 추적 + 해석표 + `M:N` 보류 경계 |
+| **06** | [[사용하기 06] 100대 랩 전수 검증, 6단계 비모의 E2E, 셀프테스트 및 SLA](learning/06_use_verify_100_selftest_and_e2e.md) | `kray verify all-100 --live` **100/100** 실커널 전수 검증(계층별 정직 분류) vs 비모의 **6단계 E2E**, `sudo ./test_progs all` `7/7`, `kray bench --remote` |
+
+### Stage 3 · 제작하기 (`07` ➔ `09`)
+
+| 장 | 문서 | 핵심 제작 실습 |
+| :-: | :--- | :--- |
+| **07** | [[제작하기 07] 커널 eBPF 프로브와 맵 직접 설계·빌드하기](learning/07_build_kernel_bpf_probe_and_maps.md) | `vmlinux.h` BTF 덤프, `64`B ABI · `320`B 스택 회피 맵, SoftIRQ➔프로세스 인계, CO-RE `QUEUE_PURGE`, `clang -target bpf` 및 `bpftool gen skeleton` |
+| **08** | [[제작하기 08] 정적 C 데몬(`musl -static`)과 ARM64 안전 Uprobe 제작](learning/08_build_static_daemon_and_uprobe.md) | `autoload` 프루닝, `cgroup v2` 축소, AArch64 `dmb ishld`·`.eh_frame` `RET` Uprobe, `musl -static -Wl,-z,noexecstack` 빌드, `test_progs` C 검증기 |
+| **09** | [[제작하기 09] 무의존 Python 제어 평면과 4중 검증 게이트 제작](learning/09_build_python_cli_and_verification_gates.md) | `Python 3.9+` 표준 라이브러리 계층 분리(`FF-01..09`), `EX_USAGE(64)` 실패 닫힘, `ctypes` 64B ABI, 4중 검증 게이트(`E2E` · `vhs` · `build_site` · `test_scen_105`) |
 
 ---
 
@@ -35,7 +43,7 @@ docs/
 ├── index.html · styles.css · app.js · data.json · data.js   # cli-showcase 스타일 GitHub Pages 정적 사이트 (scripts/build_site.py 생성)
 ├── assets/gifs/                                             # 실커널·실CLI 선언형 VHS 터미널 녹화 GIF (tapes/*.tape 원본)
 ├── README.md                                                # 현재 문서: 학습 커리큘럼 및 기술 명세 허브
-├── learning/                                                # [리뉴얼 커리큘럼] Part 1 이론(01~04) + Part 2 따라치기(05~06)
+├── learning/                                                # [리뉴얼 3단계 커리큘럼] Stage 1 이론(01~03) -> Stage 2 사용하기(04~06) -> Stage 3 제작하기(07~09)
 ├── samples/                                                 # 기준선 데모 산출물 (JSON/DOT/SVG/HTML)
 │
 ├── specifications/                                          # [Pillar 1] 프로토콜 · 텔레메트리 규격 · ADR (현재 구현 vs 비목표 명시)
@@ -78,7 +86,7 @@ docs/
 
 ## 3. 반드시 유지해야 하는 4대 커널 공학 불변식
 
-1. **고정 포트 가정 금지 · 프로토콜 프레이밍 우선**: 포트 `80`/`8080`을 무조건 HTTP/1.1로 단정하지 않고 페이로드 매직 바이트와 RFC 프레이밍 규칙으로 판별합니다.
+1. **오프라인 디섹터 프레이밍 우선 · 커널 경계 정직 표기**: 오프라인 프로토콜 해부기(`kray proto` / [`kray/proto/detector.py`](../kray/proto/detector.py))는 포트 번호가 아니라 페이로드 매직 바이트와 RFC 프레이밍 규칙으로 판별합니다(반면 커널 전용 라이브 `kray-daemon`은 L7 페이로드를 복호화하지 않으므로 `80`/`8080` 포트만 휴리스틱 `HTTP`로 표기합니다).
 2. **엄격한 3계층 생명주기 분리**: 연결 상태(SYN/FIN), 요청 생명주기(단일 `req_id`), 커널 미세 사건(`64`B `kray_event_t`)을 분리합니다.
 3. **물리 커널 인과 순서 준수**: 송신 경로에서 `net_dev_xmit`은 `tcp_sendmsg` 내부에서 실행되어 항상 `kretprobe__tcp_sendmsg`보다 먼저 발생합니다.
 4. **실행 문맥 안전성**: `SoftIRQ` 수신 경로에서는 `bpf_get_current_pid_tgid()`를 신뢰하지 않고 4-튜플 맵(`ingress_flow_map`)으로 인계한 뒤 `tcp_recvmsg`에서 프로세스 문맥에 바인딩합니다.

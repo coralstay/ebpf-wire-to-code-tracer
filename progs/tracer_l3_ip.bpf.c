@@ -4,7 +4,7 @@
  * Grounded in Rocky Linux 9.8 aarch64 (5.14.0-687.10.1.el9_8.0.1.aarch64)
  * References:
  *   - tools/testing/selftests/bpf/progs/test_tc_tunnel.c
- *   - references/bcc-libbpf-tools/libbpf-tools/tcptracer.bpf.c
+ *   - ref/oss/oss_bcc/libbpf-tools/tcptracer.bpf.c
  */
 
 #include "kray_common.h"

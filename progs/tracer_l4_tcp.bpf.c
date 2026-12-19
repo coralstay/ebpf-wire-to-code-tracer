@@ -4,10 +4,10 @@
  * progs/tracer_l4_tcp.bpf.c — Layer 4 TCP/UDP/AF_UNIX Transport & Forensics
  * ==============================================================================
  * Upstream References & RFC Standards:
- *   - BCC Libbpf Tools: [tcpconnect.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_bcc/libbpf-tools/tcpconnect.bpf.c), [tcpstates.bpf.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_bcc/libbpf-tools/tcpstates.bpf.c)
- *   - Kernel TCP State Machine: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/net/ipv4/tcp.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
+ *   - BCC Libbpf Tools: ref/oss/oss_bcc/libbpf-tools/tcpconnect.bpf.c, ref/oss/oss_bcc/libbpf-tools/tcpstates.bpf.c
+ *   - Kernel TCP State Machine: ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/
  *   - RFC 793 (Transmission Control Protocol), RFC 768 (User Datagram Protocol)
- *   - Defensive Hardening: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+ *   - Defensive Hardening: README.md
  *     * SYN Epoch Rollover (Dynamic Ephemeral Port Reuse)
  *     * RST Immediate Eviction (Lingering State Elimination)
  *     * kfree_skb Drop Reason Code Interception

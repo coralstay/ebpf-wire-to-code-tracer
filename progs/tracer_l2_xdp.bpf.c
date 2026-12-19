@@ -4,11 +4,11 @@
  * progs/tracer_l2_xdp.bpf.c — Layer 2 NIC DMA / XDP & Netif Ingress Telemetry
  * ==============================================================================
  * Upstream References & RFC Standards:
- *   - Upstream XDP Parser Pattern: [references/xdp-tutorial/packet01-parsing](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_xdp_tutorial/packet01-parsing/)
- *   - Upstream Selftest VLAN: [test_xdp_vlan.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/local/upstream-kernel-bpf-docs/selftests/)
- *   - Kernel Netif Ingress: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/net/core/dev.c](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
+ *   - Upstream XDP Parser Pattern: ref/oss/oss_xdp_tutorial/packet01-parsing/
+ *   - Upstream Selftest VLAN: ref/local/upstream-kernel-bpf-docs/selftests/
+ *   - Kernel Netif Ingress: ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/
  *   - IEEE 802.3 (Ethernet MAC) & IEEE 802.1Q / 802.1ad (VLAN Tagging 0x8100, 0x88A8, 0x9100)
- *   - Defensive Hardening: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md) (Incident 1 & 3)
+ *   - Defensive Hardening: README.md (Incident 1 & 3)
  * ==============================================================================
  */
 

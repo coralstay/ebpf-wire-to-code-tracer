@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import shutil
 import subprocess
 import sys
@@ -96,6 +97,14 @@ def _cmd_proto_inprocess(args: list[str]) -> int:
     return int(_load_attr("kray.host_ops", "dispatch_proto_cli")(args, show_banner=False))
 
 
+def _cmd_frame_inprocess(args: list[str]) -> int:
+    if not args:
+        return _cmd_proto_inprocess(["list"])
+    if args[0] in ("-h", "--help", "help") and len(args) == 1:
+        return _cmd_proto_inprocess(args)
+    return _cmd_proto_inprocess(["frame", *args])
+
+
 def _extract_html_out_path(agent_args: list[str]) -> str:
     html_out = "trace_dashboard.html"
     for idx, tok in enumerate(agent_args):
@@ -143,6 +152,30 @@ def _cmd_install_unified(args: list[str], uninstall: bool) -> int:
     return int(_load_attr("kray.host_ops", fn_name)(args))
 
 
+def _run_with_global_host(opts: GlobalCliOptions, fn: Callable[[list[str]], int], rest: list[str]) -> int:
+    if not opts.host and not opts.daemon:
+        return int(fn(rest))
+    prev_host = os.environ.get("KRAY_HOST")
+    prev_daemon = os.environ.get("KRAY_DAEMON")
+    if opts.host:
+        os.environ["KRAY_HOST"] = opts.host
+    if opts.daemon:
+        os.environ["KRAY_DAEMON"] = opts.daemon
+    try:
+        return int(fn(rest))
+    finally:
+        if opts.host:
+            if prev_host is None:
+                os.environ.pop("KRAY_HOST", None)
+            else:
+                os.environ["KRAY_HOST"] = prev_host
+        if opts.daemon:
+            if prev_daemon is None:
+                os.environ.pop("KRAY_DAEMON", None)
+            else:
+                os.environ["KRAY_DAEMON"] = prev_daemon
+
+
 def _dispatch_help(rest: list[str]) -> int:
     if not rest:
         return print_kray_usage(EX_OK)
@@ -153,6 +186,10 @@ def _dispatch_help(rest: list[str]) -> int:
         "uninstall": print_kray_help_install,
         "completion": lambda: int(_load_attr("kray.cli.completion", "run_completion")(["--help"])),
         "doctor": lambda: int(_load_attr("kray.cli.doctor", "run_doctor")(["--help"])),
+        "status": lambda: _cmd_status_unified(["--help"], GlobalCliOptions()),
+        "dashboard": lambda: _cmd_dashboard_inprocess(["--help"]),
+        "agent": lambda: int(_load_attr("kray.cli.agent_cli", "run_agent_cli")(["--help"], prog_name="kray agent")),
+        "bench": lambda: int(_load_attr("kray.sla.runner", "main")(["--help"])),
         "version": print_kray_version,
         "help": lambda: print_kray_usage(EX_OK),
     }
@@ -169,20 +206,20 @@ def _build_command_dispatch(opts: GlobalCliOptions) -> dict[str, Callable[[list[
         "doctor": lambda rest: int(_load_attr("kray.cli.doctor", "run_doctor")(rest, host=opts.host, explicit_daemon=opts.daemon)),
         "status": lambda rest: _cmd_status_unified(rest, opts),
         "proto": _cmd_proto_inprocess,
-        "frame": _cmd_proto_inprocess,
-        "agent": lambda rest: int(_load_attr("kray.cli.agent_cli", "run_agent_cli")(rest, prog_name="kray agent")),
-        "bench": lambda rest: int(_load_attr("kray.sla.runner", "main")(rest)),
-        "dashboard": _cmd_dashboard_inprocess,
-        "inspect": lambda rest: int(_load_attr("kray.help_docs", "cmd_inspect")(rest)),
+        "frame": _cmd_frame_inprocess,
+        "agent": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.cli.agent_cli", "run_agent_cli")(r, prog_name="kray agent")), rest),
+        "bench": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.sla.runner", "main")(r)), rest),
+        "dashboard": lambda rest: _run_with_global_host(opts, _cmd_dashboard_inprocess, rest),
+        "inspect": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.help_docs", "cmd_inspect")(r)), rest),
         "completion": lambda rest: int(_load_attr("kray.cli.completion", "run_completion")(rest)),
-        "verify": lambda rest: int(_load_attr("kray.verify_scenarios", "run_verify")(rest, _load_attr("kray.host_ops", "cmd_trace"))),
-        "selftest": lambda rest: int(_load_attr("kray.host_ops", "cmd_selftest")(rest)),
-        "build": lambda rest: int(_load_attr("kray.host_ops", "cmd_build")(rest)),
-        "sync": lambda rest: int(_load_attr("kray.host_ops", "cmd_sync")(rest)),
-        "test": lambda rest: int(_load_attr("kray.host_ops", "cmd_test")(rest)),
-        "chaos": lambda rest: int(_load_attr("kray.host_ops", "cmd_chaos")(rest)),
-        "claims": lambda rest: int(_load_attr("kray.host_ops", "cmd_claims")(rest)),
-        "run-all": lambda rest: int(_load_attr("kray.host_ops", "cmd_run_all")(rest)),
+        "verify": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.verify_scenarios", "run_verify")(r, _load_attr("kray.host_ops", "cmd_trace"))), rest),
+        "selftest": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.host_ops", "cmd_selftest")(r)), rest),
+        "build": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.host_ops", "cmd_build")(r)), rest),
+        "sync": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.host_ops", "cmd_sync")(r)), rest),
+        "test": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.host_ops", "cmd_test")(r)), rest),
+        "chaos": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.host_ops", "cmd_chaos")(r)), rest),
+        "claims": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.host_ops", "cmd_claims")(r)), rest),
+        "run-all": lambda rest: _run_with_global_host(opts, lambda r: int(_load_attr("kray.host_ops", "cmd_run_all")(r)), rest),
         "install": lambda rest: _cmd_install_unified(rest, uninstall=False),
         "uninstall": lambda rest: _cmd_install_unified(rest, uninstall=True),
     }

@@ -1,7 +1,7 @@
 # eBPF 검증기(Verifier) 규칙, 안전성 불변식 및 리소스 상한
 
 > **대상 커널 소스**: `kernel/bpf/verifier.c`, `include/linux/filter.h` (`MAX_BPF_STACK = 512`)  
-> **`kray v2.0.3` 컴파일 게이트**: `-Wframe-larger-than=320 -Wall -Werror` 0경고, Rocky Linux 9.8(`5.14` 백포트) 및 Ubuntu 24.04(`Linux 7.0`) 실커널 검증기 통과.
+> **`kray v2.0.3` 컴파일 게이트**: `-Wframe-larger-than=320 -Wall -Werror` 0경고, Rocky Linux 9.8 가상 머신 `ebpf-wire-to-code-tracer` (`5.14.0-687.10.1.el9_8.0.1.aarch64` 백포트 커널) 실커널 검증기 통과 *(Ubuntu는 로컬 가상 머신 미보유로 본 실험 미검증)*.
 
 ---
 

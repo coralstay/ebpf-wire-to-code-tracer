@@ -8,19 +8,19 @@
 # created_date: '2026-12-19'
 # updated_date: '2026-12-19'
 # ---
-# [왜] 기존 단위·모의(mock_server) 테스트만으로는 실제 Node.js/Python/C 서비스 대상
+# [왜] 기존 단위·모의(mock_server) 테스트만으로는 실제 Node.js/JVM/Python/C 서비스 대상
 #   실사용 CLI 옵션 충돌(rc=64), Always-On 인그레스 튜플 역전, Keep-Alive 분할 쓰기 백필 누락,
 #   정상 종료 SKB_DROP_REASON_QUEUE_PURGE 오탐, 애플리케이션 지연의 L5 오판 결함을 놓쳤다.
-#   mock_server를 일절 쓰지 않고 실서비스(Node.js·Python·네이티브 C) 대상 실커널 E2E와
+#   mock_server를 일절 쓰지 않고 실서비스(Node.js·JVM OpenJDK·Python·네이티브 C) 대상 실커널 E2E와
 #   vhs + script 터미널 녹화를 자동 검증한다(dev-toolchain decision-26, POSIX.1-2024, BSD <sysexits.h>).
 # [동작] 입력: 대상 Linux SSH 호스트(--host), 출력 디렉터리(--out-dir), 녹화 옵션(--record-vhs) →
-#   처리: Gate 1(doctor)·Gate 2(Node.js Keep-Alive 분할 쓰기 Always-On)·Gate 3(Python HTTP + kray agent live)·
-#   Gate 4(컴파일된 C 네이티브 L7 Uprobe 상관)·Gate 5(프로덕션 CLI 규약 및 커널 누수 0건) 및
-#   선택적 VHS 녹화(.gif/.txt) 실행 → 출력: JSON 검증 리포트 및 종료 코드(0=전량 통과).
-# [확인] Rocky Linux 9.8 aarch64(ebpf-vm) 대상 실커널 실행, script PTY 트랜스크립트, VHS 녹화,
+#   처리: Gate 1(doctor)·Gate 2(Node.js Keep-Alive 분할 쓰기 Always-On)·Gate 3(JVM OpenJDK HttpServer Always-On)·
+#   Gate 4(Python HTTP + kray agent live)·Gate 5(컴파일된 C 네이티브 L7 Uprobe 상관)·
+#   Gate 6(프로덕션 CLI 규약 및 커널 누수 0건) 및 선택적 VHS 녹화(.gif/.txt) 실행 → 출력: JSON 검증 리포트 및 종료 코드(0=전량 통과).
+# [확인] Rocky Linux 9.8 aarch64(ebpf-wire-to-code-tracer 가상 머신) 대상 실커널 실행, script PTY 트랜스크립트, VHS 녹화,
 #   ruff check 및 source-header lint로 검증.
-# [한계] 대상 Linux 호스트에 passwordless sudo, BTF(/sys/kernel/btf/vmlinux), node, python3, gcc가 필요하며
-#   시각적 GIF 녹화에는 로컬 호스트의 vhs(Charmbracelet VHS) 바이너리가 필요하다.
+# [한계] 대상 Linux 호스트에 passwordless sudo, BTF(/sys/kernel/btf/vmlinux), node, java/javac, python3, gcc가 필요하며
+#   시각적 GIF 녹화에는 로컬 호스트의 vhs(Charmbracelet VHS) 바이너리가 필요하다. M:N 유저 코루틴 다중화는 보류 경계로 유지한다.
 
 """Zero-mock real-usage eBPF E2E verification and VHS/script terminal recording gate."""
 
@@ -50,6 +50,33 @@ EX_USAGE = 64
 NODE_PORT = 18189
 PY_PORT = 18190
 C_PORT = 18191
+JVM_PORT = 18192
+
+_JVM_HTTP_SERVER = r"""
+import com.sun.net.httpserver.HttpServer;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executors;
+
+public class KrayE2eJvmSrv {
+    public static void main(String[] args) throws Exception {
+        int port = (args.length > 0) ? Integer.parseInt(args[0]) : 18192;
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 32);
+        srv.createContext("/", ex -> {
+            if (ex.getRequestURI().getPath().contains("slow")) {
+                try { Thread.sleep(35); } catch (InterruptedException ignored) {}
+            }
+            byte[] b = "kray-jvm-real-ok\n".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "text/plain");
+            ex.sendResponseHeaders(200, b.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+        });
+        srv.setExecutor(Executors.newFixedThreadPool(4));
+        srv.start();
+    }
+}
+"""
 
 _NATIVE_C_SERVER = r"""
 #include <arpa/inet.h>
@@ -196,10 +223,11 @@ def _gate_1_doctor(host: str, out_dir: Path) -> dict[str, Any]:
 
 def _gate_2_node_keepalive_splitwrite(host: str, out_dir: Path) -> dict[str, Any]:
     js_src = _NODE_KEEPALIVE_JS.replace("__PORT__", str(NODE_PORT))
-    srv_cmd = f"exec /usr/local/bin/node -e {json.dumps(js_src)}"
+    srv_cmd = f"NODE_BIN=$(command -v node || echo /usr/local/bin/node); exec \"$NODE_BIN\" -e {json.dumps(js_src)}"
     srv = _start_remote_bg(host, srv_cmd)
     try:
         time.sleep(0.7)
+        _run_ssh(host, f"curl -s --max-time 3 http://127.0.0.1:{NODE_PORT}/warmup >/dev/null 2>&1 || true", timeout=10.0)
         driver = threading.Thread(
             target=_drive_remote_curl,
             args=(host, [f"http://127.0.0.1:{NODE_PORT}/a", f"http://127.0.0.1:{NODE_PORT}/b"], 1.8),
@@ -213,7 +241,7 @@ def _gate_2_node_keepalive_splitwrite(host: str, out_dir: Path) -> dict[str, Any
         )
         driver.join(timeout=15.0)
     finally:
-        _run_ssh(host, f"pkill -f 'listen\\({NODE_PORT}' 2>/dev/null || true", timeout=10.0)
+        _run_ssh(host, f"pkill -f '[l]isten\\({NODE_PORT}' 2>/dev/null || true", timeout=10.0)
         _stop_proc(srv)
 
     if rc != 0:
@@ -242,6 +270,65 @@ def _gate_2_node_keepalive_splitwrite(host: str, out_dir: Path) -> dict[str, Any
         "ingress_events": len(ingress_lines),
         "skb_drops": 0,
     }
+
+
+def _wait_remote_http_ready(host: str, port: int, attempts: int = 16) -> None:
+    for _ in range(attempts):
+        chk = _run_ssh(host, f"curl -s --max-time 2 http://127.0.0.1:{port}/fast >/dev/null", timeout=10.0)
+        if chk.returncode == 0:
+            return
+        time.sleep(0.35)
+    raise RuntimeError(f"Remote HTTP server on port {port} did not become ready in time")
+
+
+def _assert_always_on_transcript(label: str, text: str, port: int) -> int:
+    for token in (
+        "SKB Drops: 0",
+        "[VERDICT] Primary Bottleneck: L7 (App Processing Gap: recv->send)",
+        "KERNEL IN-BAND LOG2 LATENCY HISTOGRAM",
+    ):
+        if token not in text:
+            raise RuntimeError(f"{label} transcript missing {token!r}:\n{text}")
+    ingress_lines = [
+        ln for ln in text.splitlines()
+        if any(tag in ln for tag in ("L2:NIC_INGRESS", "L3:KERNEL_IP", "L4:KERNEL_TCP", "L5:SOCKET_RECV"))
+    ]
+    bad_dir = [ln for ln in ingress_lines if f"127.0.0.1:{port} ->" in ln]
+    if not ingress_lines or bad_dir:
+        raise RuntimeError(f"{label} reversed ingress tuple detected: {bad_dir}")
+    return len(ingress_lines)
+
+
+def _gate_jvm_http_always_on(host: str, out_dir: Path) -> dict[str, Any]:
+    remote_java = "/tmp/KrayE2eJvmSrv.java"
+    ver_res = _run_ssh(host, "java -version 2>&1 | head -n 1", timeout=10.0)
+    jvm_version = (ver_res.stdout or ver_res.stderr).strip() or "OpenJDK"
+    comp = _run_ssh(host, f"cat <<'EOF' > {remote_java}\n{_JVM_HTTP_SERVER}\nEOF\njavac -d /tmp {remote_java}", timeout=40.0)
+    if comp.returncode != 0:
+        raise RuntimeError(f"Gate JVM javac compile failed: {comp.stderr}")
+    srv = _start_remote_bg(host, f"exec java -cp /tmp KrayE2eJvmSrv {JVM_PORT}")
+    try:
+        _wait_remote_http_ready(host, JVM_PORT)
+        driver = threading.Thread(
+            target=_drive_remote_curl,
+            args=(host, [f"http://127.0.0.1:{JVM_PORT}/fast", f"http://127.0.0.1:{JVM_PORT}/slow"], 1.8),
+            daemon=True,
+        )
+        driver.start()
+        rc, text = _run_script_recorded(
+            [*_kray_argv(), "--host", host, "trace", "--always-on", "-p", str(JVM_PORT), "-m", "10000", "-d", "4"],
+            out_dir / "02b_jvm_always_on.transcript.txt",
+            timeout=45.0,
+        )
+        driver.join(timeout=15.0)
+    finally:
+        _run_ssh(host, f"pkill -f '[K]rayE2eJvmSrv {JVM_PORT}' 2>/dev/null || true; rm -f {remote_java} /tmp/KrayE2eJvmSrv.class", timeout=10.0)
+        _stop_proc(srv)
+
+    if rc != 0:
+        raise RuntimeError(f"Gate JVM Always-On failed (rc={rc}):\n{text}")
+    ingress_cnt = _assert_always_on_transcript("Gate JVM", text, JVM_PORT)
+    return {"gate": "jvm_openjdk_http_always_on", "passed": True, "jvm": jvm_version, "ingress_events": ingress_cnt, "skb_drops": 0}
 
 
 def _gate_3_python_http_agent_live(host: str, out_dir: Path) -> dict[str, Any]:
@@ -282,7 +369,7 @@ def _gate_3_python_http_agent_live(host: str, out_dir: Path) -> dict[str, Any]:
         )
         driver.join(timeout=15.0)
     finally:
-        _run_ssh(host, f"pkill -f '127.0.0.1.*{PY_PORT}' 2>/dev/null || true", timeout=10.0)
+        _run_ssh(host, f"pkill -f '[1]27.0.0.1.*{PY_PORT}' 2>/dev/null || true", timeout=10.0)
         _stop_proc(srv)
 
     if rc != 0 or not ai_json.is_file() or not html_out.is_file():
@@ -300,6 +387,31 @@ def _gate_3_python_http_agent_live(host: str, out_dir: Path) -> dict[str, Any]:
         "total_rtt_ms": diag["total_rtt_ms"],
         "hops": len(diag["hop_timeline"]),
     }
+
+
+def _verify_native_uprobe_jsonl(stdout_text: str) -> tuple[int, list[str]]:
+    records = [json.loads(line) for line in stdout_text.splitlines() if line.strip()]
+    uprobe_entries = [r for r in records if r.get("layer_type") == 4 and r.get("is_ret") == 0]
+    uprobe_exits = [
+        r for r in records if r.get("layer_type") == 4 and r.get("is_ret") == 1 and int(r.get("duration_ns", 0)) > 0
+    ]
+    if not uprobe_entries or not uprobe_exits:
+        raise RuntimeError(f"Gate 4 missing L7 Uprobe entry/exit events (records={len(records)})")
+    valid_id = lambda r: r.get("req_id") not in (None, "0x0")
+    uprobe_ids = {r["req_id"] for r in uprobe_exits if valid_id(r)}
+    net_ids = {r["req_id"] for r in records if r.get("layer_type") in (2, 3) and valid_id(r)}
+    off_cpu_ids = {
+        r["req_id"]
+        for r in records
+        if r.get("osi") == 6 and int(r.get("duration_ns", 0)) >= 8_000_000 and valid_id(r)
+    }
+    shared_ids = sorted(uprobe_ids & net_ids & off_cpu_ids)
+    if not shared_ids:
+        raise RuntimeError(
+            f"Gate 4 L7 Uprobe On-CPU/Off-CPU separation or net correlation missing: "
+            f"uprobe={uprobe_ids}, net={net_ids}, off_cpu={off_cpu_ids}"
+        )
+    return len(records), shared_ids
 
 
 def _gate_4_native_c_uprobe(host: str, out_dir: Path) -> dict[str, Any]:
@@ -323,21 +435,7 @@ def _gate_4_native_c_uprobe(host: str, out_dir: Path) -> dict[str, Any]:
         )
         driver.start()
         proc = subprocess.run(
-            [
-                *_kray_argv(),
-                "--host",
-                host,
-                "trace",
-                "-p",
-                str(C_PORT),
-                "-b",
-                remote_bin,
-                "-s",
-                "real_app_compute",
-                "-j",
-                "-d",
-                "4",
-            ],
+            [*_kray_argv(), "--host", host, "trace", "-p", str(C_PORT), "-b", remote_bin, "-s", "real_app_compute", "-j", "-d", "4"],
             capture_output=True,
             text=True,
             timeout=35.0,
@@ -345,35 +443,19 @@ def _gate_4_native_c_uprobe(host: str, out_dir: Path) -> dict[str, Any]:
         )
         driver.join(timeout=15.0)
     finally:
-        _run_ssh(host, f"pkill -f {remote_bin} 2>/dev/null || true; rm -f {remote_c} {remote_bin}", timeout=10.0)
+        _run_ssh(host, f"pkill -f '[k]ray_e2e_native_srv {C_PORT}' 2>/dev/null || true", timeout=10.0)
+        _run_ssh(host, f"rm -f {remote_c} {remote_bin}", timeout=10.0)
         _stop_proc(srv)
 
     (out_dir / "04_native_uprobe.jsonl").write_text(proc.stdout, encoding="utf-8")
     if proc.returncode != 0:
         raise RuntimeError(f"Gate 4 native Uprobe trace failed (rc={proc.returncode}): {proc.stderr}")
-    records = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-    uprobe_entries = [r for r in records if r.get("layer_type") == 4 and r.get("is_ret") == 0]
-    uprobe_exits = [r for r in records if r.get("layer_type") == 4 and r.get("is_ret") == 1 and int(r.get("duration_ns", 0)) > 0]
-    if not uprobe_entries or not uprobe_exits:
-        raise RuntimeError(f"Gate 4 missing L7 Uprobe entry/exit events (records={len(records)})")
-    uprobe_req_ids = {r["req_id"] for r in uprobe_exits if r.get("req_id") not in (None, "0x0")}
-    net_req_ids = {r["req_id"] for r in records if r.get("layer_type") in (2, 3) and r.get("req_id") not in (None, "0x0")}
-    off_cpu_req_ids = {
-        r["req_id"]
-        for r in records
-        if r.get("osi") == 6 and int(r.get("duration_ns", 0)) >= 8_000_000 and r.get("req_id") not in (None, "0x0")
-    }
-    shared_req_ids = uprobe_req_ids & net_req_ids & off_cpu_req_ids
-    if not shared_req_ids:
-        raise RuntimeError(
-            f"Gate 4 L7 Uprobe On-CPU/Off-CPU separation or net correlation missing: "
-            f"uprobe={uprobe_req_ids}, net={net_req_ids}, off_cpu={off_cpu_req_ids}"
-        )
+    event_count, shared_req_ids = _verify_native_uprobe_jsonl(proc.stdout)
     return {
         "gate": "native_c_uprobe",
         "passed": True,
-        "jsonl_events": len(records),
-        "correlated_req_ids": sorted(shared_req_ids),
+        "jsonl_events": event_count,
+        "correlated_req_ids": shared_req_ids,
     }
 
 
@@ -431,7 +513,7 @@ def _run_vhs_recording(host: str, out_dir: Path) -> dict[str, Any]:
     rendered_tape.write_text(tape_src, encoding="utf-8")
 
     js_src = _NODE_KEEPALIVE_JS.replace("__PORT__", str(NODE_PORT))
-    srv = _start_remote_bg(host, f"exec /usr/local/bin/node -e {json.dumps(js_src)}")
+    srv = _start_remote_bg(host, f"NODE_BIN=$(command -v node || echo /usr/local/bin/node); exec \"$NODE_BIN\" -e {json.dumps(js_src)}")
     env = {
         **os.environ,
         "PATH": f"{ROOT_DIR / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
@@ -479,9 +561,9 @@ def _run_vhs_recording(host: str, out_dir: Path) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Execute all 5 non-mock real-usage eBPF gates and optional VHS terminal recording."""
+    """Execute all 6 non-mock real-usage eBPF gates and optional VHS terminal recording."""
     parser = argparse.ArgumentParser(description="Zero-mock real-usage eBPF E2E and VHS recording gate for kray")
-    parser.add_argument("--host", default=os.environ.get("KRAY_HOST", "ebpf-vm"), help="Target Linux SSH host")
+    parser.add_argument("--host", default=os.environ.get("KRAY_HOST", "ebpf-wire-to-code-tracer"), help="Target Linux SSH host")
     parser.add_argument("--out-dir", default=None, help="Output directory for transcripts, JSON report, and VHS GIF")
     parser.add_argument("--record-vhs", action="store_true", help="Record declarative VHS terminal GIF + TXT session")
     args = parser.parse_args(argv)
@@ -492,11 +574,12 @@ def main(argv: list[str] | None = None) -> int:
 
     gates: list[dict[str, Any]] = []
     for label, fn in (
-        ("Gate 1/5: kray doctor --host", _gate_1_doctor),
-        ("Gate 2/5: Node.js Keep-Alive split-write Always-On", _gate_2_node_keepalive_splitwrite),
-        ("Gate 3/5: Python HTTP server + kray agent --mode live", _gate_3_python_http_agent_live),
-        ("Gate 4/5: Native C target + L7 Uprobe correlation", _gate_4_native_c_uprobe),
-        ("Gate 5/5: Production CLI contract + zero kernel leaks", _gate_5_cli_contract_and_zero_leaks),
+        ("Gate 1/6: kray doctor --host", _gate_1_doctor),
+        ("Gate 2/6: Node.js Keep-Alive split-write Always-On", _gate_2_node_keepalive_splitwrite),
+        ("Gate 3/6: JVM (OpenJDK) HttpServer Thread-Pool Always-On", _gate_jvm_http_always_on),
+        ("Gate 4/6: Python HTTP server + kray agent --mode live", _gate_3_python_http_agent_live),
+        ("Gate 5/6: Native C target + L7 Uprobe correlation", _gate_4_native_c_uprobe),
+        ("Gate 6/6: Production CLI contract + zero kernel leaks", _gate_5_cli_contract_and_zero_leaks),
     ):
         print(f"[*] {label} ...", flush=True)
         res = fn(host, out_dir)

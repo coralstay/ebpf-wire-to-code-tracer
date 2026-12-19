@@ -9,7 +9,7 @@
 
 ## 1. Executive SLA Verdict (실커널 판정 요약)
 
-| SLA Dimension | Standard / Metric | Target / Gate | Measured Result (`ebpf-vm`) | Status |
+| SLA Dimension | Standard / Metric | Target / Gate | Measured Result (`ebpf-wire-to-code-tracer`) | Status |
 | :--- | :--- | :---: | :--- | :---: |
 | **BPF Runtime CPU (Rated SLA)** | `kernel.bpf_stats_enabled=1` (`54` progs @ `1000 RPS`) | `< 3.0%` | **`2.209%`** (4-core total) / `8.835%` (1-core equiv.) | PASS |
 | **BPF Runtime CPU (Full 7L `mock_server`)** | `kernel.bpf_stats_enabled=1` (`54` progs @ `150.1 RPS`) | `< 3.0%` | **`0.886%`** (4-core total) / `3.546%` (1-core equiv.) | PASS |
@@ -25,7 +25,7 @@
 
 ## 2. Pillar 1 — Linux Standard BPF Runtime, Memory & Verifier Profiling
 
-- **Collector**: [`run_pillar1_bpf_profiling`](../../kray/sla/pillars.py#L124-L200) driving `mock_server --fast-storage (/compute?input=normal, Connection: close)` with full 7-layer attachment (`-i lo -b ./mock_server -s execute_storage_query`, `54` loaded BPF programs, `35` active during the `5.02s` window, `750` HTTP requests, `ringbuf_drops = 0`).
+- **Collector**: [`run_pillar1_bpf_profiling`](../../kray/sla/pillars.py#L131-L205) driving `mock_server --fast-storage (/compute?input=normal, Connection: close)` with full 7-layer attachment (`-i lo -b ./mock_server -s execute_storage_query`, `54` loaded BPF programs, `35` active during the `5.02s` window, `750` HTTP requests, `ringbuf_drops = 0`).
 - **Verifier & JIT Footprint**: Rocky Linux 9.8 default repositories do not ship `veristat` (`veristat_available=False`); exact kernel Verifier post-rewrite instruction counts (`bytes_xlated / 8`) and ARM64 JIT machine-code sizes (`bytes_jited`) are extracted directly from `bpftool -j prog show` across all `54` live-verified programs: **`33,560` total xlated BPF insns** (`268,480 B`), **`179,984 B` ARM64 JIT**, **`413,696 B` prog memlock**.
 
 ### 2.1 Per-Hook Runtime Cost — Full 7-Layer `mock_server` Workload (Sorted by `Δrun_time_ns`)
@@ -75,7 +75,7 @@
 
 ### 2.3 Kernel BPF Map Locked Memory Breakdown (`bpftool -j map show`, `DRAFT-1` `4 MiB` Default RingBuf)
 
-Compared to the pre-`DRAFT-1` fixed `256 MiB` RingBuf (`1 << 16` pages), [`BPF_RINGBUF_OUTPUT`](../../progs/kray_maps.h#L34-L46) now defaults to `4 MiB` (`1 << 10` pages, dynamically scaled down to `<= 2 MiB` under [`s_cgroup_low_headroom`](../../daemon/tracer_daemon.c#L384-L426)), bringing total locked kernel map memory across all `18` baseline BPF maps (`24` maps including `DRAFT-3` Always-On maps) to **`20.82 MiB`** (`21,831,816 B`).
+Compared to the pre-`DRAFT-1` fixed `256 MiB` RingBuf (`1 << 16` pages), [`BPF_RINGBUF_OUTPUT`](../../progs/kray_maps.h#L34-L46) now defaults to `4 MiB` (`1 << 10` pages, dynamically scaled down to `<= 2 MiB` under [`s_cgroup_low_headroom`](../../daemon/tracer_daemon.c#L448-L490)), bringing total locked kernel map memory across the `18` baseline BPF maps measured in `DRAFT-2` (`24` maps total after `DRAFT-3` added 6 Always-On maps) to **`20.82 MiB`** (`21,831,816 B`).
 
 | Kernel Map Name (`15`-char truncated) | Type | `max_entries` | `bytes_memlock` (B) | `bytes_memlock` (MiB) |
 | :--- | :--- | ---: | ---: | ---: |
@@ -105,8 +105,8 @@ Compared to the pre-`DRAFT-1` fixed `256 MiB` RingBuf (`1 << 16` pages), [`BPF_R
 ### 3.1 Root-Cause Discovery on Rocky Linux 9.8 (`5.14.0-687.10.1.el9_8`)
 
 - When `libbpf` attaches `SEC("kretprobe/tcp_recvmsg")` via default perf-event mode (`bpf_program__attach`), Linux 5.14's `create_local_trace_kprobe()` passes `maxactive = 0`, causing `register_kretprobe()` (`kernel/kprobes.c:2191`) to allocate only **`max(10, 2 * NR_CPUS) = 10` instances** on a 4-vCPU VM.
-- Under our [`run_pillar2_kretprobe_nmissed_audit`](../../kray/sla/pillars.py#L375-L450) `64`-socket blocking `tcp_recvmsg` burst (all `64` server threads blocked inside `sk_wait_data()` simultaneously), the pre-fix daemon recorded `kprobe__tcp_recvmsg Δrun_cnt = 128` vs `kretprobe__tcp_recvmsg Δrun_cnt = 74` — proving **`54` silent return drops** (`64 - 10 = 54`).
-- **Remediation Implemented**: [`kray_attach_kernel_program`](../../daemon/daemon_sweeper.h#L159-L171) (invoked from [`tracer_daemon.c`](../../daemon/tracer_daemon.c#L500-L530)) registers every `kretprobe/*` through tracefs `kprobe_events` with explicit **`r2048:`** (`r256:` under `s_cgroup_low_headroom`), attaches via `perf_event_open(PERF_TYPE_TRACEPOINT, id)` + `bpf_program__attach_perf_event()`, prunes any dead-PID stale events on startup, and removes all `kray_rp_<pid>_*` entries cleanly on detach (falling back transparently to `bpf_program__attach()` if tracefs is unavailable).
+- Under our [`run_pillar2_kretprobe_nmissed_audit`](../../kray/sla/pillars.py#L382-L455) `64`-socket blocking `tcp_recvmsg` burst (all `64` server threads blocked inside `sk_wait_data()` simultaneously), the pre-fix daemon recorded `kprobe__tcp_recvmsg Δrun_cnt = 128` vs `kretprobe__tcp_recvmsg Δrun_cnt = 74` — proving **`54` silent return drops** (`64 - 10 = 54`).
+- **Remediation Implemented**: [`kray_attach_kernel_program`](../../daemon/daemon_sweeper.h#L159-L171) (invoked from [`tracer_daemon.c`](../../daemon/tracer_daemon.c#L598-L626)) registers every `kretprobe/*` through tracefs `kprobe_events` with explicit **`r2048:`** (`r256:` under `s_cgroup_low_headroom`), attaches via `perf_event_open(PERF_TYPE_TRACEPOINT, id)` + `bpf_program__attach_perf_event()`, prunes any dead-PID stale events on startup, and removes all `kray_rp_<pid>_*` entries cleanly on detach (falling back transparently to `bpf_program__attach()` if tracefs is unavailable).
 
 ### 3.2 Post-Fix Empirical Verification (`kprobe_profile` + `bpftool` Entry/Return Parity)
 
@@ -119,7 +119,7 @@ Compared to the pre-`DRAFT-1` fixed `256 MiB` RingBuf (`1 << 16` pages), [`BPF_R
 
 ## 4. Pillar 3 — Open-Loop (Coordinated Omission Corrected) Zero-Drop RPS & ABABAB `Δp99.9`
 
-- **Methodology ([`run_pillar3_openloop_sla`](../../kray/sla/pillars.py#L543-L595))**: Zero-sleep C HTTP/1.1 keep-alive target (`kray_bench_handle_request` L7 Uprobe) driven by a C open-loop pacer (`clock_nanosleep(TIMER_ABSTIME)`) computing `intended_latency = done_ns - scheduled_arrival_ns` (eliminating Coordinated Omission) alongside `service_latency = done_ns - actual_send_ns`. RingBuf drops are read directly from the kernel atomic counter [`drop_cnt_map`](../../progs/kray_maps.h#L35-L47) via `bpftool map dump`.
+- **Methodology ([`run_pillar3_openloop_sla`](../../kray/sla/pillars.py#L550-L600))**: Zero-sleep C HTTP/1.1 keep-alive target (`kray_bench_handle_request` L7 Uprobe) driven by a C open-loop pacer (`clock_nanosleep(TIMER_ABSTIME)`) computing `intended_latency = done_ns - scheduled_arrival_ns` (eliminating Coordinated Omission) alongside `service_latency = done_ns - actual_send_ns`. RingBuf drops are read directly from the kernel atomic counter [`drop_cnt_map`](../../progs/kray_maps.h#L35-L47) via `bpftool map dump`.
 
 ### 4.1 Stepped Open-Loop Zero-Drop RPS Sweep (`4 MiB` Default RingBuf, All 54 BPF Hooks Attached)
 
@@ -175,7 +175,7 @@ Compared to the pre-`DRAFT-1` fixed `256 MiB` RingBuf (`1 << 16` pages), [`BPF_R
 
 ## 5. Reproducibility, Cleanup Guarantee & Scope Boundaries
 
-1. **Reproduce on `ebpf-vm` from macOS host**:
+1. **Reproduce on `ebpf-wire-to-code-tracer` virtual machine from macOS host**:
    ```bash
    kray bench --remote
    # or directly via module: python3 -m kray.sla.runner --remote
@@ -185,4 +185,4 @@ Compared to the pre-`DRAFT-1` fixed `256 MiB` RingBuf (`1 << 16` pages), [`BPF_R
    - Temporary C benchmark binaries live exclusively inside `tempfile.TemporaryDirectory` and are deleted automatically on exit; all `kray_rp_<pid>_*` tracefs kretprobes are removed cleanly on daemon detach.
 3. **Explicit Limits & Interpretation**:
    - Measurements are captured on a 4-vCPU ARM64 VM loopback interface (`XDP_FLAGS_SKB_MODE`, generic SKB path) where client, server, and `tracer_daemon` share the same 4 vCPUs; multi-core bare-metal hosts with native driver XDP exhibit higher absolute Zero-Drop RPS.
-   - Even at Zero-Drop RPS, full per-event RingBuf streaming consumes userspace formatting CPU on every normal request — motivating `DRAFT-3` (in-kernel `BPF_PERCPU_ARRAY` `log2` latency histograms + Tail Exemplar RingBuf emission) as the next architectural step.
+   - Even at Zero-Drop RPS, full per-event RingBuf streaming consumes userspace formatting CPU on every normal request — which `DRAFT-3` (`--always-on` in-kernel `BPF_PERCPU_ARRAY` `log2` latency histograms + Tail Exemplar backfill, shipped in `v2.0.3`) directly solves with `95.49%` normal-path RingBuf suppression.

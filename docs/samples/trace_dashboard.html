@@ -326,7 +326,7 @@
       <h4>1. DWARF C++ Source Evidence (<code>mock_server.cpp</code>)</h4>
       <pre id="cpp-source-view">{
   &quot;execute_storage_query&quot;: {
-    &quot;file&quot;: &quot;/Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp&quot;,
+    &quot;file&quot;: &quot;~/ebpf-wire-to-code-tracer/mock_server.cpp&quot;,
     &quot;line&quot;: 113,
     &quot;function&quot;: &quot;execute_storage_query&quot;,
     &quot;snippet&quot;: &quot; 112 | \n 113 | __attribute__((noinline)) std::string execute_storage_query(const std::string &amp;query_key, bool fast_storage) {\n 114 |     /*\n 115 |      * PRIMARY BOTTLENECK SUSPECT (Baseline ~12.0ms vs Fast Mode ~1.2ms)\n 116 |      * Supports workload-specific kernel modes via query_key:\n 117 |      *   - \&quot;fsync\&quot; / \&quot;disk\&quot; / \&quot;storage_io_sync\&quot;: real O_DIRECT|O_SYNC block I/O\n 118 |      *   - \&quot;mid_fn_preempt\&quot;: voluntary off-CPU sleep + sched_yield inside L7 function\n 119 |      *   - default / \&quot;redos\&quot; / \&quot;pure_alu\&quot;: deterministic On-CPU ALU loop\n 120 |      */\n 121 |     const bool need_disk_io = (query_key.find(\&quot;fsync\&quot;) != std::string::npos ||\n 122 |                                query_key.find(\&quot;disk\&quot;) != std::string::npos ||\n 123 |                                query_key.find(\&quot;storage_io_sync\&quot;) != std::string::npos);\n 124 |     const bool need_preempt = (query_key.find(\&quot;mid_fn_preempt\&quot;) != std::string::npos);\n 125 | \n 126 |     volatile uint64_t rows_scanned = 0;\n 127 |     if (need_disk_io) {\n 128 |         perform_sync_wal_block_io(static_cast&lt;uint64_t&gt;(query_key.size()) ^ 0x5a5aULL);\n 129 |     }\n 130 |     if (need_preempt) {\n 131 |         std::this_thread::sleep_for(std::chrono::milliseconds(12));&quot;
@@ -335,7 +335,7 @@
       <h4>2. Stripped Shared Library Disassembly (<code>libcrypto_mock.so+0x...</code>)</h4>
       <pre id="asm-source-view">{
   &quot;libcrypto_mock.so+0x538&quot;: {
-    &quot;module&quot;: &quot;/Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/libcrypto_mock.so&quot;,
+    &quot;module&quot;: &quot;~/ebpf-wire-to-code-tracer/libcrypto_mock.so&quot;,
     &quot;offset&quot;: &quot;0x538&quot;,
     &quot;stripped&quot;: true,
     &quot;instructions&quot;: [
@@ -1196,7 +1196,7 @@
   ],
   "source_code_evidence": {
     "execute_storage_query": {
-      "file": "/Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/mock_server.cpp",
+      "file": "~/ebpf-wire-to-code-tracer/mock_server.cpp",
       "line": 113,
       "function": "execute_storage_query",
       "snippet": " 112 | \n 113 | __attribute__((noinline)) std::string execute_storage_query(const std::string &query_key, bool fast_storage) {\n 114 |     /*\n 115 |      * PRIMARY BOTTLENECK SUSPECT (Baseline ~12.0ms vs Fast Mode ~1.2ms)\n 116 |      * Supports workload-specific kernel modes via query_key:\n 117 |      *   - \"fsync\" / \"disk\" / \"storage_io_sync\": real O_DIRECT|O_SYNC block I/O\n 118 |      *   - \"mid_fn_preempt\": voluntary off-CPU sleep + sched_yield inside L7 function\n 119 |      *   - default / \"redos\" / \"pure_alu\": deterministic On-CPU ALU loop\n 120 |      */\n 121 |     const bool need_disk_io = (query_key.find(\"fsync\") != std::string::npos ||\n 122 |                                query_key.find(\"disk\") != std::string::npos ||\n 123 |                                query_key.find(\"storage_io_sync\") != std::string::npos);\n 124 |     const bool need_preempt = (query_key.find(\"mid_fn_preempt\") != std::string::npos);\n 125 | \n 126 |     volatile uint64_t rows_scanned = 0;\n 127 |     if (need_disk_io) {\n 128 |         perform_sync_wal_block_io(static_cast<uint64_t>(query_key.size()) ^ 0x5a5aULL);\n 129 |     }\n 130 |     if (need_preempt) {\n 131 |         std::this_thread::sleep_for(std::chrono::milliseconds(12));"
@@ -1204,7 +1204,7 @@
   },
   "stripped_assembly_evidence": {
     "libcrypto_mock.so+0x538": {
-      "module": "/Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/libcrypto_mock.so",
+      "module": "~/ebpf-wire-to-code-tracer/libcrypto_mock.so",
       "offset": "0x538",
       "stripped": true,
       "instructions": [

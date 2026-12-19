@@ -1,6 +1,6 @@
 # Empirical Audit: Live eBPF VM Trace vs Simulation Harness Comparison
 
-> **Target Environment**: Remote Real Kernel `ebpf-vm` (Linux 5.14.0 Rocky 9.8) vs Local Simulation Harness  
+> **Target Environment**: Remote Real Kernel `ebpf-wire-to-code-tracer` (Linux 5.14.0 Rocky Linux 9.8) vs Local Simulation Harness  
 > **Trace Target**: Single HTTP/1.1 Transaction (`curl -s http://127.0.0.1:8080/api/orders -d '{"order_id":1001}'`)  
 
 ---

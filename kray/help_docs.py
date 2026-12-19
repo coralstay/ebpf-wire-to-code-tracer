@@ -23,7 +23,7 @@ from __future__ import annotations
 import sys
 from typing import TextIO
 
-from kray import EX_OK, REMOTE_DIR, TARGET_HOST, VERSION
+from kray import EX_OK, VERSION, resolve_remote_dir, resolve_target_host
 from kray.cli.trace_args import has_help_flag
 from kray.transport.cli_policy import ColorPolicy
 
@@ -43,14 +43,16 @@ __all__ = [
 
 
 def print_banner(stream: TextIO | None = None) -> None:
-    """Print the krayctl banner to the requested stream using stream-aware color policy."""  # ---- 1
+    """Print the kray banner to the requested stream using stream-aware color policy."""  # ---- 1
     out = sys.stdout if stream is None else stream
     pal = ColorPolicy.palette_for(out)
+    target_host = resolve_target_host()
+    remote_dir = resolve_remote_dir()
     out.write(
         f"{pal.cyan}{pal.bold}\n"
         "================================================================================\n"
-        "           krayctl — eBPF-WireToCode-Tracer Command-Line Control\n"
-        f"  Target: Rocky Linux 9.8 aarch64 ({TARGET_HOST} -> {REMOTE_DIR})\n"
+        "             kray — eBPF-WireToCode-Tracer Command-Line Control\n"
+        f"  Target: Rocky Linux 9.8 aarch64 ({target_host} -> {remote_dir})\n"
         "================================================================================\n"
         f"{pal.reset}\n"
     )
@@ -66,7 +68,7 @@ def usage(exit_code: int = EX_OK) -> int:
     pal = ColorPolicy.palette_for(sys.stdout)
     bold, green, reset = pal.bold, pal.green, pal.reset
     print("krayctl — eBPF-powered wire-to-code network latency and protocol tracer")
-    print(f"Target: Rocky Linux 9.8 aarch64 ({TARGET_HOST} -> {REMOTE_DIR})\n")
+    print(f"Target: Rocky Linux 9.8 aarch64 ({resolve_target_host()} -> {resolve_remote_dir()})\n")
     print(f"{bold}Usage (SYNOPSIS):{reset}")
     print("  krayctl <COMMAND> [OPTIONS] [ARGUMENTS]\n")
     print(f"{bold}Examples:{reset}")
@@ -182,15 +184,18 @@ def help_proto() -> int:
     return _print_help_sections(
         [
             ("NAME", ["krayctl-proto — Multi-protocol data frame dissector and IEEE 802 inspector"]),
-            ("SYNOPSIS", ["krayctl proto <ACTION> [ARGUMENTS]"]),
+            ("SYNOPSIS", ["kray proto <ACTION> [ARGUMENTS] [--json | --format text|json|ndjson]"]),
             (
                 "ACTIONS",
                 [
-                    "list                       List all 22 supported protocols across OSI L2~L7",
+                    "list                       List all 22 core protocols across OSI L2~L7",
                     "ports                      List protocols categorized by Port Groups (Non-IP, 0..1023, 1024..49151, Ephemeral)",
                     "ieee                       Display comprehensive IEEE 802.1/3/11/15 standards reference",
+                    "frame <802.3|802.1q|802.1ad|802.11|stack>  Visual bit-level header/encapsulation audit",
                     "inspect <protocol>         Inspect bit-exact decoded packet tree and hex dump",
-                    "test                       Run bit-level decoder verification across all 22 protocols",
+                    "test                       Run bit-level decoder verification across all 22 core protocols",
+                    "--json                     Emit canonical RFC 8259 JSON envelope on stdout",
+                    "--format text|json|ndjson  Select machine-readable output format",
                     "-h, --help                 Display this help and exit",
                 ],
             ),
@@ -289,30 +294,31 @@ def cmd_inspect(args: list[str]) -> int:
         return EX_OK
     pal = ColorPolicy.palette_for(sys.stdout)
     print_banner(sys.stdout)
+    target_host = resolve_target_host()
     print(f"{pal.bold}LINUX OPERATOR INSPECTION CHEAT-SHEET:{pal.reset}\n")
     print(f"{pal.yellow}1. eBPF Program Inspection (via bpftool):{pal.reset}")
-    print(f'   ssh {TARGET_HOST} "sudo bpftool prog show"')
-    print(f'   ssh {TARGET_HOST} "sudo bpftool prog dump xlated name xdp_ingress_filter"\n')
+    print(f'   ssh {target_host} "sudo bpftool prog show"')
+    print(f'   ssh {target_host} "sudo bpftool prog dump xlated name xdp_ingress_filter"\n')
     print(f"{pal.yellow}2. eBPF Map State & Flow Inspection:{pal.reset}")
-    print(f'   ssh {TARGET_HOST} "sudo bpftool map show"')
-    print(f'   ssh {TARGET_HOST} "sudo bpftool map dump name ingress_flow_map"')
-    print(f'   ssh {TARGET_HOST} "sudo bpftool map dump name active_ctx_map"\n')
+    print(f'   ssh {target_host} "sudo bpftool map show"')
+    print(f'   ssh {target_host} "sudo bpftool map dump name ingress_flow_map"')
+    print(f'   ssh {target_host} "sudo bpftool map dump name active_ctx_map"\n')
     print(f"{pal.yellow}3. Network Interface & Attached XDP Hooks:{pal.reset}")
-    print(f'   ssh {TARGET_HOST} "sudo bpftool net show"')
-    print(f'   ssh {TARGET_HOST} "ip link show lo"\n')
+    print(f'   ssh {target_host} "sudo bpftool net show"')
+    print(f'   ssh {target_host} "ip link show lo"\n')
     print(f"{pal.yellow}4. Socket & Port Listening Status:{pal.reset}")
-    print(f'   ssh {TARGET_HOST} "ss -tulpn | grep 8080"\n')
+    print(f'   ssh {target_host} "ss -tulpn | grep 8080"\n')
     print(f"{pal.yellow}5. Live Manual Request Generation:{pal.reset}")
-    print(f'   ssh {TARGET_HOST} "curl -i http://127.0.0.1:8080/compute?input=hello"\n')
+    print(f'   ssh {target_host} "curl -i http://127.0.0.1:8080/compute?input=hello"\n')
     print(f"{pal.yellow}6. Kernel Tracing Pipe (Printk Debug Logs):{pal.reset}")
-    print(f'   ssh {TARGET_HOST} "sudo cat /sys/kernel/debug/tracing/trace_pipe"\n')
+    print(f'   ssh {target_host} "sudo cat /sys/kernel/debug/tracing/trace_pipe"\n')
     print(f"{pal.yellow}7. Real-World I/O & Kernel Verification Scenarios:{pal.reset}")
-    print("   krayctl verify list")
-    print("   krayctl verify 1          # Socket Queue Dwell (sk_rcvbuf) vs JVM GC/EventLoop Delay")
-    print("   krayctl verify 2          # Epoll -> Worker Pool Futex & Scheduler Runqueue Handoff")
-    print("   krayctl verify 3          # On-CPU Pure ALU Compute vs Off-CPU Preemption Separation")
-    print("   krayctl verify 4          # Kernel-to-User Copy (skb_copy_datagram_iter) & Page Faults")
-    print("   krayctl verify 5          # Per-Request Egress Blindness, kfree_skb Drop & Retransmit\n")
+    print("   kray verify list")
+    print("   kray verify 1          # Socket Queue Dwell (sk_rcvbuf) vs JVM GC/EventLoop Delay")
+    print("   kray verify 2          # Epoll -> Worker Pool Futex & Scheduler Runqueue Handoff")
+    print("   kray verify 3          # On-CPU Pure ALU Compute vs Off-CPU Preemption Separation")
+    print("   kray verify 4          # Kernel-to-User Copy (skb_copy_datagram_iter) & Page Faults")
+    print("   kray verify 5          # Per-Request Egress Blindness, kfree_skb Drop & Retransmit\n")
     return EX_OK
 
 

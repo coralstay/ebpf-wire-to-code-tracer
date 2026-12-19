@@ -15,7 +15,7 @@
 #   처리: 경로 살균, CSS/JS/HTML 보안 회피 변이 차단, GIF89a 정상/변조 판별, 실저장소 엄격 감사 통과 검증 →
 #   출력: unittest PASS/FAIL 판정.
 # [확인] python3 -B -m unittest tests.test_showcase_site -v, ruff check, source-header lint.
-# [한계] 실제 원격 ebpf-vm SSH 녹화는 실행하지 않고 생성된 docs/ 자산과 scripts/site_data.py 계약을 오프라인으로 검증한다.
+# [한계] 실제 원격 ebpf-wire-to-code-tracer 가상 머신 SSH 녹화는 실행하지 않고 생성된 docs/ 자산과 scripts/site_data.py 계약을 오프라인으로 검증한다.
 
 """Unit and strict static security tests for the kray GitHub Pages showcase."""
 
@@ -96,8 +96,9 @@ class TestShowcaseSite(unittest.TestCase):
         self.assertEqual(payload["verdict"], "PASS")
         self.assertEqual(payload["summary"]["findings"], 0)
         self.assertEqual(payload["items"], [])
-        self.assertEqual(payload["summary"]["counts"]["learning_chapters"], 6)
-        self.assertEqual(payload["summary"]["counts"]["scenarios"], 6)
+        self.assertEqual(payload["summary"]["counts"]["learning_chapters"], 9)
+        self.assertEqual(payload["summary"]["counts"]["scenarios"], 8)
+        self.assertEqual(payload["summary"]["counts"]["labs_passed"], 100)
 
 
 if __name__ == "__main__":

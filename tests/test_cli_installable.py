@@ -14,8 +14,8 @@
 #   보존하는지 자동 검증한다(PEP 517/621/660, POSIX.1-2024, clig.dev).
 # [동작] 입력: 격리 임시 디렉터리·venv·PREFIX → 처리: 오프라인 휠 설치, install.sh 설치/제거,
 #   서브커맨드·옵션·자동완성·데몬 탐색기 단위 및 통합 실행 → 출력: unittest 결과.
-# [확인] macOS 호스트 및 Rocky Linux 9.8 ebpf-vm 양쪽에서 unittest 전량 통과 검증.
-# [한계] 실제 커널 BPF 부착 통합은 Linux 실커널(ebpf-vm) 환경에서 수행된다.
+# [확인] macOS 호스트 및 Rocky Linux 9.8 ebpf-wire-to-code-tracer 양쪽에서 unittest 전량 통과 검증.
+# [한계] 실제 커널 BPF 부착 통합은 Linux 실커널(ebpf-wire-to-code-tracer) 환경에서 수행된다.
 
 """Verification suite for the standalone installable `kray` CLI and PEP 517 / install.sh packaging."""
 

@@ -76,7 +76,10 @@ _UNSAFE_JS_RE = re.compile(
 _JS_FETCH_RE = re.compile(r"\bfetch\b")
 _JS_ALLOWED_FETCH_RE = re.compile(r"""fetch\s*\(\s*(?:"\./data\.json"|'\./data\.json')\s*\)""")
 _JS_DOM_ID_RE = re.compile(
-    r"""(?:document\.getElementById\(\s*["']([a-z][a-z0-9-]+)["']\s*\)|\[\s*["']([a-z]+-[a-z0-9-]+)["']\s*,)"""
+    r"""(?:document\.getElementById\(\s*["']([a-z][a-z0-9-]+)["']\s*\)"""
+    r"""|\bsetText\(\s*["']([a-z][a-z0-9-]+)["']\s*,"""
+    r"""|querySelector(?:All)?\(\s*["']#([a-z][a-z0-9-]+)\b"""
+    r"""|\[\s*["']([a-z]+-[a-z0-9-]+)["']\s*,)"""
 )
 _BPF_PROG_RE = re.compile(
     r"^\s*(?:SEC\s*\(\s*\"(?!\.maps|license)[^\"]+\"\s*\)|TRACEPOINT_PROBE\s*\(|"
@@ -120,6 +123,7 @@ _EXPECTED_DATASET_KEYS: frozenset[str] = frozenset({
     "pages_url",
     "counts",
     "metrics",
+    "verify_100_summary",
     "scenarios",
     "kernel_layers",
     "protocols",
@@ -127,6 +131,14 @@ _EXPECTED_DATASET_KEYS: frozenset[str] = frozenset({
     "learning_docs",
     "reference_pillars",
 })
+_VERIFY_PASS_RE = re.compile(r"^\[PASS #(\d{3})/100\]\s+\[([^\]]+)\]\s+(.+?)\s+->\s+\(([^)]+)\)$")
+_TIER_LABELS: dict[str, str] = {
+    "live_ebpf_trace": "실커널 eBPF 추적 (mock_server)",
+    "live_bpf_selftest": "실커널 BPF 셀프테스트 (test_progs)",
+    "live_agent": "실커널 Agent 라이브",
+    "live_host_checks": "실커널 호스트·실증 점검",
+    "offline_proto": "오프라인 와이어 해부",
+}
 
 
 def sanitize_public_text(raw_text: str) -> str:
@@ -304,6 +316,84 @@ def collect_codebase_counts(repo_root: Path) -> tuple[dict[str, int], dict[str, 
     return counts, per_module
 
 
+def _classify_lab_tier(entry: Mapping[str, Any]) -> str:
+    kind = str(entry.get("kind", ""))
+    if kind in ("trace", "proto_trace"):
+        return "live_ebpf_trace"
+    if kind == "selftest":
+        return "live_bpf_selftest"
+    if kind == "proto":
+        return "offline_proto"
+    if kind == "agent" and "--discover-ports" not in entry.get("agent_args", []):
+        return "live_agent"
+    return "live_host_checks"
+
+
+def parse_verify_100_log(
+    log_text: str,
+    labs_catalog: Sequence[Mapping[str, Any]],
+    *,
+    host: str = "ebpf-wire-to-code-tracer",
+    kernel: str = "5.14.0-687.10.1.el9_8.0.1.aarch64",
+) -> dict[str, Any]:
+    """Parse real `kray verify all-100 --live` output into a sanitized machine-readable report."""
+    tier_by_id = {int(entry["id"]): _classify_lab_tier(entry) for entry in labs_catalog}
+    results: dict[int, dict[str, Any]] = {}
+    for raw_line in sanitize_public_text(log_text).splitlines():
+        match = _VERIFY_PASS_RE.match(raw_line.strip())
+        if not match:
+            continue
+        sid = int(match.group(1))
+        tier = tier_by_id.get(sid, "live_host_checks")
+        results[sid] = {
+            "id": sid,
+            "layer": match.group(2).strip(),
+            "tier": tier,
+            "tier_label": _TIER_LABELS.get(tier, tier),
+            "status": "PASS",
+            "evidence": match.group(4).strip(),
+        }
+    breakdown = {key: 0 for key in _TIER_LABELS}
+    for entry in results.values():
+        breakdown[entry["tier"]] = breakdown.get(entry["tier"], 0) + 1
+    ordered = [results[sid] for sid in sorted(results)]
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "host": host,
+        "os": "Rocky Linux 9.8 (Blue Onyx)",
+        "kernel": kernel,
+        "total": len(labs_catalog),
+        "passed": len(ordered),
+        "breakdown": breakdown,
+        "results": ordered,
+    }
+
+
+def _load_verify_100_report(repo_root: Path) -> tuple[dict[str, Any], dict[int, dict[str, Any]]]:
+    report_path = repo_root / "docs" / "assets" / "verify_100_live_report.json"
+    if not report_path.is_file():
+        return {"host": "ebpf-wire-to-code-tracer", "kernel": "5.14.0-687.10.1.el9_8.0.1.aarch64", "total": 100, "passed": 0, "breakdown": {}}, {}
+    loaded = sanitize_public_value(json.loads(report_path.read_text(encoding="utf-8")))
+    by_id = {int(item["id"]): item for item in loaded.get("results", []) if isinstance(item, dict) and "id" in item}
+    summary = {
+        "host": str(loaded.get("host", "ebpf-wire-to-code-tracer")),
+        "os": str(loaded.get("os", "Rocky Linux 9.8 (Blue Onyx)")),
+        "kernel": str(loaded.get("kernel", "5.14.0-687.10.1.el9_8.0.1.aarch64")),
+        "total": int(loaded.get("total", 100)),
+        "passed": int(loaded.get("passed", len(by_id))),
+        "breakdown": dict(loaded.get("breakdown", {})),
+    }
+    return summary, by_id
+
+
+def _classify_learning_stage(stem: str, order: int) -> tuple[str, str]:
+    if "_build_" in stem or order >= 7:
+        return "build", "Stage 3 · 제작하기"
+    if "_use_" in stem or order >= 4:
+        return "use", "Stage 2 · 사용하기"
+    return "theory", "Stage 1 · 이론"
+
+
 def _load_learning_chapters(repo_root: Path) -> list[dict[str, Any]]:
     learning_dir = repo_root / "docs" / "learning"
     chapters: list[dict[str, Any]] = []
@@ -324,12 +414,12 @@ def _load_learning_chapters(repo_root: Path) -> list[dict[str, Any]]:
                 headings.append(line[3:].strip())
         rel_path = f"docs/learning/{md_path.name}"
         order = int(md_path.name[:2])
-        is_handson = "handson" in md_path.stem or order >= 5
+        stage, stage_label = _classify_learning_stage(md_path.stem, order)
         chapters.append({
             "id": md_path.stem,
             "order": order,
-            "part": "handson" if is_handson else "theory",
-            "part_label": "Part 2 · 따라치기 실습" if is_handson else "Part 1 · 이론적 토대",
+            "part": stage,
+            "part_label": stage_label,
             "title": title,
             "summary": summary,
             "headings": headings,
@@ -343,23 +433,43 @@ def _load_learning_chapters(repo_root: Path) -> list[dict[str, Any]]:
 def _load_sla_metrics(repo_root: Path) -> dict[str, Any]:
     sla_path = repo_root / "docs" / "audit_and_verification" / "bpf_sla_benchmark_report.json"
     metrics: dict[str, Any] = {
-        "kernels_verified": ["Rocky Linux 9.8 (5.14.0-687.10.1 aarch64)", "Ubuntu 24.04 (Linux 7.0 x86_64/aarch64)"],
-        "distros_install_verified": ["Alpine 3.21 (musl)", "Debian 12 (glibc)", "Rocky 9 (glibc)"],
+        "local_vm": "ebpf-wire-to-code-tracer (Rocky Linux 9.8 · 5.14.0-687.10.1.el9_8.0.1.aarch64)",
+        "verified_runtimes": [
+            "Node.js v24.22.1",
+            "OpenJDK 25.0.5 LTS (JVM)",
+            "Python 3.9.25",
+            "Native C (gcc 11.5.0)",
+        ],
+        "unverified_environments": [
+            "Ubuntu (로컬 가상 머신 미보유 · 본 실험에서 미검증)",
+            "바닐라 Linux 5.8~6.10 (rx_sk 백포트 부재로 적재 불가)",
+            "macOS 로컬 커널 직접 적재 (원격 SSH 제어와 오프라인 해부만 지원)",
+        ],
         "bpf_cpu_1000rps_pct": 2.209,
         "memlock_mib": 21.21,
+        "memlock_baseline_maps": 18,
         "kretprobe_nmissed": 0,
         "always_on_suppression_pct": 95.49,
         "ringbuf_default_mib": 4,
-        "non_mock_e2e_gates": "5/5 PASS",
+        "non_mock_e2e_gates": "6/6 PASS",
     }
     if sla_path.is_file():
         raw = json.loads(sla_path.read_text(encoding="utf-8"))
         p1 = raw.get("pillar1_bpf_profiling", {})
         if isinstance(p1, dict):
-            if "total_memlock_mib" in p1:
-                metrics["memlock_mib"] = round(float(p1["total_memlock_mib"]), 2)
-            if "rated_sla_cpu_pct" in p1:
-                metrics["bpf_cpu_1000rps_pct"] = round(float(p1["rated_sla_cpu_pct"]), 3)
+            if "total_bpf_memlock_mib" in p1:
+                metrics["memlock_mib"] = round(float(p1["total_bpf_memlock_mib"]), 2)
+            if "map_count" in p1:
+                metrics["memlock_baseline_maps"] = int(p1["map_count"])
+        p3 = raw.get("pillar3_openloop_sla", {})
+        if isinstance(p3, dict):
+            on_cpus = [
+                float(r["bpf_cpu_pct_all_cores"])
+                for r in p3.get("ababab_rounds", [])
+                if isinstance(r, dict) and r.get("mode") == "ON" and "bpf_cpu_pct_all_cores" in r
+            ]
+            if on_cpus:
+                metrics["bpf_cpu_1000rps_pct"] = round(sum(on_cpus) / len(on_cpus), 3)
     return metrics
 
 
@@ -374,6 +484,7 @@ def build_showcase_dataset(
     """Assemble deterministic, sanitized showcase data.json payload directly from repository SSOTs."""
     code_counts, per_module = collect_codebase_counts(repo_root)
     chapters = _load_learning_chapters(repo_root)
+    verify_summary, verify_by_id = _load_verify_100_report(repo_root)
     protocols = [
         {
             "id": str(spec.proto_id),
@@ -387,18 +498,24 @@ def build_showcase_dataset(
         }
         for spec in protocol_specs
     ]
-    labs = [
-        {
-            "id": int(entry["id"]),
+    labs = []
+    for entry in labs_catalog:
+        sid = int(entry["id"])
+        tier = _classify_lab_tier(entry)
+        live_row = verify_by_id.get(sid, {})
+        labs.append({
+            "id": sid,
             "domain": str(entry.get("domain", "")),
             "layer": str(entry.get("layer", "")),
+            "tier": tier,
+            "tier_label": _TIER_LABELS.get(tier, tier),
             "title": str(entry.get("title", "")),
             "symptom": str(entry.get("symptom", "")),
-            "command": f"kray verify {entry['id']}",
-            "live_command": f"kray verify {entry['id']} --live",
-        }
-        for entry in labs_catalog
-    ]
+            "command": f"kray verify {sid}",
+            "live_command": f"kray --host ebpf-wire-to-code-tracer verify {sid} --live",
+            "live_status": str(live_row.get("status", "PENDING")),
+            "live_evidence": str(live_row.get("evidence", "")),
+        })
     layers = [
         {
             **card,
@@ -424,6 +541,7 @@ def build_showcase_dataset(
         "core_protocols": sum(1 for item in protocols if item["tier"] == "core"),
         "catalog_protocols": len(protocols),
         "labs_total": len(labs),
+        "labs_passed": verify_summary["passed"],
         "scenarios": len(scenarios),
         "learning_chapters": len(chapters),
     }
@@ -435,6 +553,7 @@ def build_showcase_dataset(
         "pages_url": PAGES_URL,
         "counts": counts,
         "metrics": _load_sla_metrics(repo_root),
+        "verify_100_summary": verify_summary,
         "scenarios": scenarios,
         "kernel_layers": layers,
         "protocols": protocols,
@@ -560,7 +679,7 @@ def _check_static_web_security(docs_dir: Path) -> list[dict[str, str]]:
     for req_src in ("data.js", "app.js"):
         if req_src not in parser.script_srcs:
             findings.append({"code": "MISSING_SCRIPT_TAG", "path": str(index_path), "message": f"Missing <script src='{req_src}'>"})
-    ref_ids = {m.group(1) or m.group(2) for m in _JS_DOM_ID_RE.finditer(script_text) if (m.group(1) or m.group(2))}
+    ref_ids = {next(g for g in m.groups() if g) for m in _JS_DOM_ID_RE.finditer(script_text)}
     for missing_id in sorted(ref_ids - parser.element_ids):
         findings.append({"code": "MISSING_DOM_ID", "path": str(index_path), "message": f"DOM id '{missing_id}' missing from index.html"})
     return findings
@@ -591,6 +710,9 @@ def _check_privacy_leaks(docs_dir: Path, strict: bool) -> list[dict[str, str]]:
     if strict:
         targets.extend(sorted((repo_root / "tapes").glob("*.tape")))
         targets.extend(sorted((docs_dir / "learning").glob("*.md")))
+        targets.append(docs_dir / "assets" / "captured-samples.json")
+        targets.append(docs_dir / "assets" / "verify_100_live_report.json")
+        targets.append(docs_dir / "samples" / "trace_dashboard.html")
         targets.append(docs_dir / "README.md")
         targets.append(repo_root / "README.md")
     findings: list[dict[str, str]] = []
@@ -645,7 +767,19 @@ def verify_site_artifacts(
         findings.append({"code": "DATASET_SCHEMA_DRIFT", "path": str(data_json), "message": "docs/data.json schema keys drifted"})
         return findings
     findings.extend(_check_data_js_parity(docs_dir / "data.js", loaded))
-    for key in ("tool_version", "license", "counts", "kernel_layers", "protocols", "labs", "learning_docs", "reference_pillars"):
+    for key in (
+        "tool_version",
+        "license",
+        "counts",
+        "metrics",
+        "verify_100_summary",
+        "scenarios",
+        "kernel_layers",
+        "protocols",
+        "labs",
+        "learning_docs",
+        "reference_pillars",
+    ):
         if loaded.get(key) != expected_dataset.get(key):
             findings.append({"code": "DATASET_DRIFT", "path": str(data_json), "message": f"docs/data.json '{key}' drifted from repo SSOT"})
     if strict:

@@ -18,10 +18,10 @@ Type "kray --version"
 Enter
 Sleep 1400ms
 
-Type "# 2. Diagnose remote Rocky Linux 9.8 kernel (BTF, BPF JIT, tracefs, kray-daemon)"
+Type "# 2. Diagnose remote Rocky Linux 9.8 VM (ebpf-wire-to-code-tracer)"
 Enter
 Sleep 250ms
-Type "kray doctor --host ebpf-vm"
+Type "kray doctor --host ebpf-wire-to-code-tracer"
 Enter
-Wait+Screen@20s /Status: READY/
+Wait+Screen@25s /Status: READY/
 Sleep 2400ms

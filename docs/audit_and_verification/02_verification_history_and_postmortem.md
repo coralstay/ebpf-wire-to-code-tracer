@@ -7,14 +7,14 @@
 
 ## 1. Executive Summary of Audit Rounds
 
-> **Scope Note (2026-11-06 Initial Harness & Formatter Verification — Phase 3–4)**: The `Round 1~4` rounds below document the initial 2026-11-06 simulation-harness causality and formatter counter audits (Phase 3–4), distinct from the later Phase 5–9 real-kernel Zero-Trust Red-Team `Round 1~4` and `D·A·B·C` Test Pyramid documented in [`04_zero_trust_redteam_and_test_pyramid_report.md`](../experiment_archives/04_zero_trust_redteam_and_test_pyramid_report.md). In Round 4 below, `python3 -m unittest discover -s . -p "test_*.py"` (`68 tests`) covered the CLI/command wrapper `unittest` suites (`test_cli_standards.py`: 9 methods + `test_all_command_scenarios.py`: 59 methods covering 111 CLI scenarios).
+> **Scope Note (2026-11-06 Initial Harness & Formatter Verification — Phase 3–4)**: The `Round 1~4` rounds below document the initial 2026-11-06 simulation-harness causality and formatter counter audits (Phase 3–4), distinct from the later Phase 5–9 real-kernel Zero-Trust Red-Team `Round 1~4` and `D·A·B·C` Test Pyramid documented in [`04_zero_trust_redteam_and_test_pyramid_report.md`](../experiment_archives/04_zero_trust_redteam_and_test_pyramid_report.md). In Round 4 below, `python3 -m unittest discover -s tests -p "test_*.py"` (`68 tests`) covered the CLI/command wrapper `unittest` suites (`test_cli_standards.py`: 9 methods + `test_all_command_scenarios.py`: 59 methods covering 111 CLI scenarios).
 
 | Round | Focus | Issues Identified | Resolution | Verdict |
 | :--- | :--- | :--- | :--- | :--- |
 | **Round 1** | Baseline Harness vs Live eBPF | Synthetic numbers only in harness; live VM revealed 25 distinct kernel events. | Expanded harness to model full 3-phase lifecycle. | **PASS** |
 | **Round 2** | Causality & Ordering | Harness emitted `kretprobe__tcp_sendmsg` before `net_dev_xmit`, inverting TX causality. | Moved `kretprobe` after `net_dev_xmit` to reflect real kernel stack. | **PASS** |
 | **Round 3** | Formatter Counter Bug | `daemon_formatter.h` bypassed `s_emitted_event_count++` on TCP state transitions but printed them anyway, breaking `max_events` bounded verdicts (`STDOUT_LINES=7` vs `3`). | Fixed `s_emitted_event_count++` on all events; added layer/depth checks. | **PASS** |
-| **Round 4** | CLI Unittest Regression | CLI/command wrapper test suite (`python3 -m unittest discover -s . -p "test_*.py"`). | Ran 68 CLI unittest methods (`9` in `test_cli_standards.py` + `59` in `test_all_command_scenarios.py`). | **100% PASS** (0 failures) |
+| **Round 4** | CLI Unittest Regression | CLI/command wrapper test suite (`python3 -m unittest discover -s tests -p "test_*.py"`). | Ran 68 CLI unittest methods (`9` in `test_cli_standards.py` + `59` in `test_all_command_scenarios.py`). | **100% PASS** (0 failures) |
 
 ---
 

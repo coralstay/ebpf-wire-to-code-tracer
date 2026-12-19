@@ -253,7 +253,7 @@ def _emit_proto_pipe_output(
         for item in items:
             record = {
                 "schema_version": 1,
-                "tool": "krayctl",
+                "tool": "kray",
                 "command": f"proto.{command}",
                 "verdict": verdict,
                 **item,
@@ -262,7 +262,7 @@ def _emit_proto_pipe_output(
         return
     payload = {
         "schema_version": 1,
-        "tool": "krayctl",
+        "tool": "kray",
         "command": f"proto.{command}",
         "verdict": verdict,
         "summary": summary,

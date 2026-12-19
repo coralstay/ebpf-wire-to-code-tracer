@@ -799,7 +799,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_mac = sub.add_parser("macos-remote-ssh", help="Verify published macOS archive + remote Linux SSH tracing.")
     p_mac.add_argument("--version", required=True)
-    p_mac.add_argument("--host", default="ebpf-vm")
+    p_mac.add_argument("--host", default="ebpf-wire-to-code-tracer")
     p_mac.add_argument("--repo", default="coralstay/ebpf-wire-to-code-tracer")
     return parser
 

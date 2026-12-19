@@ -48,12 +48,17 @@
   }
 
   function bindCopyButton(button, textToCopy) {
+    const orig = button.textContent;
+    let resetTimer = null;
     button.addEventListener("click", function () {
       const done = function () {
-        const orig = button.textContent;
         button.textContent = "복사됨";
-        window.setTimeout(function () {
+        if (resetTimer !== null) {
+          window.clearTimeout(resetTimer);
+        }
+        resetTimer = window.setTimeout(function () {
           button.textContent = orig;
+          resetTimer = null;
         }, 1200);
       };
       if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
@@ -114,7 +119,7 @@
   }
 
   function appendInlineMarkdown(parent, rawText) {
-    const text = String(rawText || "").replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1");
+    const text = String(rawText || "").replace(/\[((?:[^\[\]]|\[[^\]]*\])+)\]\(([^)]+)\)/g, "$1");
     const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
     let lastIndex = 0;
     let match = tokenRe.exec(text);
@@ -191,7 +196,7 @@
     }
 
     lines.forEach(function (rawLine) {
-      if (rawLine.indexOf("```") === 0) {
+      if (rawLine.trim().indexOf("```") === 0) {
         flushList();
         flushTable();
         if (!inFence) {
@@ -313,7 +318,7 @@
     setText("kpi-bpf-cpu", String(metrics.bpf_cpu_1000rps_pct || 2.209) + "%");
     setText("kpi-memlock", String(metrics.memlock_mib || 21.21) + " MiB");
     setText("kpi-protos", String(counts.core_protocols || 22) + " / " + String(counts.catalog_protocols || 30));
-    setText("kpi-labs", String(counts.labs_total || 100) + "개");
+    setText("kpi-labs", String(counts.labs_passed || 0) + " / " + String(counts.labs_total || 100));
     setText("kpi-refs", counts.ref_sources || 116);
 
     setText("proto-core-count", counts.core_protocols || 22);
@@ -327,13 +332,15 @@
     setText("sc-count-all", scenarios.length);
     setText("sc-count-kernel", scenarios.filter(function (s) { return s.category === "kernel-live"; }).length);
     setText("sc-count-diag", scenarios.filter(function (s) { return s.category === "ai-diagnosis"; }).length);
+    setText("sc-count-verify", scenarios.filter(function (s) { return s.category === "verify-100"; }).length);
     setText("sc-count-preflight", scenarios.filter(function (s) { return s.category === "preflight"; }).length);
     setText("sc-count-proto", scenarios.filter(function (s) { return s.category === "proto-cli"; }).length);
 
     setText(
       "footer-meta",
       "v" + (data.tool_version || "2.0.3") + " · BPF " + (counts.bpf_programs || 54) + " progs / " +
-      (counts.bpf_maps || 24) + " maps · E2E " + (metrics.non_mock_e2e_gates || "5/5 PASS")
+      (counts.bpf_maps || 24) + " maps · E2E " + (metrics.non_mock_e2e_gates || "6/6 PASS") +
+      " · 100-Lab " + (counts.labs_passed || 0) + "/" + (counts.labs_total || 100)
     );
   }
 
@@ -451,7 +458,8 @@
     const card = el("article", "learning-card");
     const meta = el("div", "learning-meta");
     meta.appendChild(el("span", "scenario-badge", "CHAPTER " + String(ch.order).padStart(2, "0")));
-    meta.appendChild(el("span", ch.part === "handson" ? "chip chip-warn" : "chip chip-pass", ch.part_label || "v2.0.3 코드 동기화"));
+    const chipCls = ch.part === "build" ? "chip chip-warn" : (ch.part === "use" ? "chip" : "chip chip-pass");
+    meta.appendChild(el("span", chipCls, ch.part_label || "v2.0.3 코드 동기화"));
     card.appendChild(meta);
     card.appendChild(el("h3", "", ch.title));
     card.appendChild(el("p", "learning-summary", ch.summary));
@@ -478,17 +486,24 @@
 
   function renderLearningDocs(chapters, pillars) {
     const theoryGrid = document.getElementById("learning-theory-grid");
-    const handsonGrid = document.getElementById("learning-handson-grid");
+    const useGrid = document.getElementById("learning-use-grid");
+    const buildGrid = document.getElementById("learning-build-grid");
     if (theoryGrid) {
       clearChildren(theoryGrid);
-      (chapters || []).filter(function (ch) { return ch.part !== "handson"; }).forEach(function (ch) {
+      (chapters || []).filter(function (ch) { return ch.part === "theory"; }).forEach(function (ch) {
         theoryGrid.appendChild(buildLearningCard(ch));
       });
     }
-    if (handsonGrid) {
-      clearChildren(handsonGrid);
-      (chapters || []).filter(function (ch) { return ch.part === "handson"; }).forEach(function (ch) {
-        handsonGrid.appendChild(buildLearningCard(ch));
+    if (useGrid) {
+      clearChildren(useGrid);
+      (chapters || []).filter(function (ch) { return ch.part === "use"; }).forEach(function (ch) {
+        useGrid.appendChild(buildLearningCard(ch));
+      });
+    }
+    if (buildGrid) {
+      clearChildren(buildGrid);
+      (chapters || []).filter(function (ch) { return ch.part === "build"; }).forEach(function (ch) {
+        buildGrid.appendChild(buildLearningCard(ch));
       });
     }
 
@@ -547,6 +562,29 @@
     status.textContent = "표시 중: " + filtered.length + " / 전체 " + allProtos.length + "종 프로토콜";
   }
 
+  function renderVerify100Banner(summary) {
+    const banner = document.getElementById("verify-100-banner");
+    if (!banner || !summary) {
+      return;
+    }
+    clearChildren(banner);
+    const title = el(
+      "strong",
+      "",
+      "실커널 전수 검증 결과: " + String(summary.passed || 0) + " / " + String(summary.total || 100) +
+      " PASS (" + (summary.host || "ebpf-wire-to-code-tracer") + " · " + (summary.kernel || "") + ")"
+    );
+    banner.appendChild(title);
+    const bd = summary.breakdown || {};
+    const chips = el("div", "verify-proof-chips");
+    chips.appendChild(el("span", "chip chip-pass", "실커널 eBPF 추적 (mock_server): " + String(bd.live_ebpf_trace || 0)));
+    chips.appendChild(el("span", "chip chip-pass", "BPF 셀프테스트: " + String(bd.live_bpf_selftest || 0)));
+    chips.appendChild(el("span", "chip chip-pass", "Agent 라이브: " + String(bd.live_agent || 0)));
+    chips.appendChild(el("span", "chip", "호스트·실증 점검: " + String(bd.live_host_checks || 0)));
+    chips.appendChild(el("span", "chip", "오프라인 프로토콜: " + String(bd.offline_proto || 0)));
+    banner.appendChild(chips);
+  }
+
   function renderLabsTable() {
     const tbody = document.getElementById("lab-tbody");
     const status = document.getElementById("lab-status");
@@ -562,7 +600,7 @@
       if (!needle) {
         return true;
       }
-      const blob = [lab.id, lab.layer, lab.domain, lab.title, lab.symptom, lab.command].join(" ").toLowerCase();
+      const blob = [lab.id, lab.layer, lab.domain, lab.tier_label, lab.live_status, lab.live_evidence, lab.title, lab.symptom, lab.command, lab.live_command].join(" ").toLowerCase();
       return blob.indexOf(needle) !== -1;
     });
     const totalPages = Math.max(1, Math.ceil(state.filteredLabs.length / LAB_PAGE_SIZE));
@@ -579,13 +617,19 @@
       const layerTd = document.createElement("td");
       layerTd.appendChild(el("span", "chip chip-pass", lab.layer));
       tr.appendChild(layerTd);
-      tr.appendChild(el("td", "", lab.domain));
+      const tierTd = document.createElement("td");
+      tierTd.appendChild(el("span", lab.live_status === "PASS" ? "chip chip-pass" : "chip chip-warn", lab.live_status || "PENDING"));
+      tierTd.appendChild(el("div", "table-footnote", lab.tier_label || lab.domain));
+      if (lab.live_evidence) {
+        tierTd.appendChild(el("code", "", lab.live_evidence));
+      }
+      tr.appendChild(tierTd);
       const descTd = document.createElement("td");
       descTd.appendChild(el("strong", "", lab.title));
       descTd.appendChild(el("div", "table-footnote", lab.symptom));
       tr.appendChild(descTd);
       const cmdTd = document.createElement("td");
-      cmdTd.appendChild(el("code", "", lab.command));
+      cmdTd.appendChild(el("code", "", lab.live_command || lab.command));
       tr.appendChild(cmdTd);
       tbody.appendChild(tr);
     });
@@ -692,6 +736,7 @@
     renderKernelLayers(data.kernel_layers || []);
     renderLearningDocs(data.learning_docs || [], data.reference_pillars || []);
     renderProtocolsTable();
+    renderVerify100Banner(data.verify_100_summary || {});
     renderLabsTable();
   }
 

@@ -3,9 +3,9 @@
  * progs/tracer_l5_syscall.bpf.c — Layer 5 Syscall, Socket Queues, MM Faults & Block I/O
  * Grounded in Rocky Linux 9.8 aarch64 (5.14.0-687.10.1.el9_8.0.1.aarch64)
  * References:
- *   - references/bcc-libbpf-tools/libbpf-tools/syscount.bpf.c
- *   - references/bcc-libbpf-tools/libbpf-tools/biolatency.bpf.c
- *   - references/bcc-libbpf-tools/libbpf-tools/biosnoop.bpf.c
+ *   - ref/oss/oss_bcc/libbpf-tools/syscount.bpf.c
+ *   - ref/oss/oss_bcc/libbpf-tools/biolatency.bpf.c
+ *   - ref/oss/oss_bcc/libbpf-tools/biosnoop.bpf.c
  */
 
 #include "kray_common.h"

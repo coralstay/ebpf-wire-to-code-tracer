@@ -12,7 +12,7 @@
 #   Michael Kerrisk TLPI, BSD <sysexits.h>, OWASP ASVS v5.0, CWE-88/CWE-636, 굳코드 배드코드).
 # [동작] 입력: CLI 인자(--json, --host, --daemon) → 처리: 로컬 OS 또는 원격 SSH 호스트의
 #   커널·도구·데몬 상태 점검 → 출력: 구조화 JSON 또는 색상 진단표 및 EX_OK(0)/EX_UNAVAILABLE(69).
-# [확인] test_cli_installable.py 및 macOS/ebpf-vm 실실행 검증.
+# [확인] test_cli_installable.py 및 macOS/ebpf-wire-to-code-tracer 실실행 검증.
 # [한계] 원격 호스트 진단은 SSH 접속 가능 여부에 의존한다.
 
 """Preflight environment doctor for installed kray CLI and Linux eBPF hosts."""

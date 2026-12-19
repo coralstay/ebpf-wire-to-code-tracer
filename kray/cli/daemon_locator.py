@@ -16,7 +16,7 @@
 #   POSIX.1-2024 XBD §12.2, OWASP ASVS v5.0, CWE-88).
 # [동작] 입력: 명시 데몬 경로(선택) 또는 원격 호스트명 → 처리: 실행 가능 파일 검증 및
 #   우선순위 탐색 → 출력: 로컬 Path(또는 None) 및 원격 데몬 실행 셸 식.
-# [확인] test_cli_installable.py(단위·격리 설치 검증) 및 ebpf-vm 실설치 테스트 통과.
+# [확인] test_cli_installable.py(단위·격리 설치 검증) 및 ebpf-wire-to-code-tracer 실설치 테스트 통과.
 # [한계] 실제 커널 데몬 실행 자체는 Linux 커널과 권한(CAP_BPF/sudo)을 요구한다.
 
 """Single Source of Truth for locating installed kray-daemon / tracer_daemon binaries."""

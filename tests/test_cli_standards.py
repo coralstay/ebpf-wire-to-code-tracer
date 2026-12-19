@@ -13,7 +13,7 @@
 # [동작] 입력: tracer_daemon CLI 인자 → 처리: Linux 로컬 또는 원격 VM 실행 후 종료 코드·출력 단언 →
 #   출력: unittest 결과.
 # [확인] Rocky Linux 9.8 aarch64 VM 대상 test_cli_standards.py 실행으로 검증.
-# [한계] macOS 호스트 오프라인 샌드박스에서는 원격 SSH 대상(ebpf-vm) 접속이 필요하다.
+# [한계] macOS 호스트 오프라인 샌드박스에서는 원격 SSH 대상(ebpf-wire-to-code-tracer) 접속이 필요하다.
 
 """
 ================================================================================
@@ -46,7 +46,7 @@ EX_SOFTWARE = 70
 EX_OSERR = 71
 EX_NOPERM = 77
 
-SSH_TARGET = os.getenv("KRAY_HOST", "ebpf-vm")
+SSH_TARGET = os.getenv("KRAY_HOST", "ebpf-wire-to-code-tracer")
 REMOTE_DIR = os.getenv("KRAY_DIR", "ebpf-wire-to-code-tracer")
 
 

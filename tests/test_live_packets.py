@@ -679,7 +679,7 @@ def test_case_23_live_ebpf_correlation() -> tuple[bool, str, int]:
             is_ok = (dissected.proto_id == "http1") and (e2e.get("trace_count", 0) >= 1) and (e2e.get("layers_seen") == [1, 2, 3, 4, 5, 6])
             return is_ok, f"eBPF Telemetry Pipeline (Verified 7-layer C hooks & {len(srv.received_data)}B real wire frame)", len(srv.received_data)
 
-    # On Linux (ebpf-vm), run live tracer_daemon on real kernel (strictly no silent simulator fallback)
+    # On Linux (ebpf-wire-to-code-tracer), run live tracer_daemon on real kernel (strictly no silent simulator fallback)
     daemon_bin = ROOT_DIR / "tracer_daemon"
     server_bin = ROOT_DIR / "mock_server"
     if not daemon_bin.exists() or not server_bin.exists():

@@ -1,7 +1,7 @@
 # 사용자 공간 ELF · DWARF 심볼 해석 및 ABI 호출 규약 (`L7` 경계)
 
 > **대상 표준**: System V AMD64 ABI, ARM64 Procedure Call Standard (AAPCS64), DWARF v4/v5  
-> **`kray v2.0.3` 실제 구현 위치**: [`daemon/daemon_preflight.h`](../../daemon/daemon_preflight.h) (`.symtab`/`.dynsym` 자동 오프셋 해석), [`daemon/daemon_elf_ehframe.h`](../../daemon/daemon_elf_ehframe.h) (`AArch64` `.eh_frame` FDE 함수 경계 복원), [`kray/symbolicator/`](../../kray/symbolicator/elf_parser.py) (`/proc/<pid>/maps` PIE/ASLR 역매핑 및 DWARF 소스 추출).
+> **`kray v2.0.3` 실제 구현 위치**: [`daemon/daemon_elf_ehframe.h`](../../daemon/daemon_elf_ehframe.h) (`.symtab`/`.dynsym` 자동 오프셋 해석 및 `AArch64` `.eh_frame` FDE 함수 경계 복원), [`kray/symbolicator/`](../../kray/symbolicator/elf_parser.py) (`/proc/<pid>/maps` PIE/ASLR 역매핑 및 DWARF 소스 추출).
 
 ---
 

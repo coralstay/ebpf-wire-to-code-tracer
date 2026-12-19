@@ -16,7 +16,7 @@
 #   must_contain/종료코드/log2 버킷 단언 대조 → 출력: RunResult(passed, mode, actual_output, checks).
 # [확인] python3 playground/play.py run, verify-all(표본/전수 검증), test_cli_installable.py로 검증.
 # [한계] macOS 로컬 단독 모드에서 L2~L7 커널 시나리오는 시뮬레이션 파이프라인(offline_sim)으로 실행되며
-#   결과 배지에 이를 명시한다. 실커널 검증은 Linux 호스트 또는 --host ebpf-vm 지정이 필요하다.
+#   결과 배지에 이를 명시한다. 실커널 검증은 Linux 호스트 또는 --host ebpf-wire-to-code-tracer 지정이 필요하다.
 
 """Safe deterministic runner and assertion verifier for the 1,000-scenario kray playground."""
 

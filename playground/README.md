@@ -19,7 +19,7 @@ python3 playground/play.py show PLAY-0705         # 특정 시나리오 예상 �
 python3 playground/play.py show random            # 1,000개 중 랜덤 장난감 뽑기
 python3 playground/play.py run PLAY-0801          # HTTP/1.1 프로토콜 디섹터 실시간 실행·검증
 python3 playground/play.py run PLAY-0705          # Always-On log2 버킷·Tail Exemplar 실행·검증
-python3 playground/play.py run PLAY-0001 --host ebpf-vm  # 원격 Linux 실커널 라이브 추적
+python3 playground/play.py run PLAY-0001 --host ebpf-wire-to-code-tracer  # 원격 Linux 실커널 라이브 추적
 python3 playground/play.py search "futex"         # 1,000개 전체 키워드 검색
 
 # ④ 배치 자동 검증
@@ -33,7 +33,7 @@ python3 playground/play.py verify-all --sample 50         # 10개 트랙 균등 
 
 ## 2. 10개 트랙 × 100개 = 1,000 시나리오 구성
 
-| 트랙 | 번호 범위 | 건수 | 로컬(macOS) 실행 방식 | 리눅스 / `--host ebpf-vm` | 다루는 핵심 기능 |
+| 트랙 | 번호 범위 | 건수 | 로컬(macOS) 실행 방식 | 리눅스 / `--host ebpf-wire-to-code-tracer` | 다루는 핵심 기능 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | **`L2`** | `PLAY-0001`..`0100` | 100 | `OFFLINE_SIM` (시뮬 파이프라인 + L2 디섹터) | `LIVE_REMOTE_KERNEL` | XDP Native/SKB, Ethernet II, 802.1Q VLAN, QinQ, `netif_receive_skb`, Qdisc 송신 |
 | **`L3`** | `PLAY-0101`..`0200` | 100 | `OFFLINE_SIM` (시뮬 파이프라인 + L3 디섹터) | `LIVE_REMOTE_KERNEL` | IPv4/IPv6 헤더, RFC 8200 확장 헤더 언롤링, 단편화, Netfilter, ICMP, ARP |

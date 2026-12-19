@@ -32,7 +32,7 @@ from typing import Any
 
 def resolve_target_host() -> str:
     """Return configured remote Linux target host honoring KRAY_HOST then VM_HOST."""
-    return os.getenv("KRAY_HOST", os.getenv("VM_HOST", "ebpf-vm"))
+    return os.getenv("KRAY_HOST", os.getenv("VM_HOST", "ebpf-wire-to-code-tracer"))
 
 
 def resolve_remote_dir() -> str:
