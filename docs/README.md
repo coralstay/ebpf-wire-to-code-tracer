@@ -91,3 +91,16 @@ docs/
 3. **물리 커널 인과 순서 준수**: 송신 경로에서 `net_dev_xmit`은 `tcp_sendmsg` 내부에서 실행되어 항상 `kretprobe__tcp_sendmsg`보다 먼저 발생합니다.
 4. **실행 문맥 안전성**: `SoftIRQ` 수신 경로에서는 `bpf_get_current_pid_tgid()`를 신뢰하지 않고 4-튜플 맵(`ingress_flow_map`)으로 인계한 뒤 `tcp_recvmsg`에서 프로세스 문맥에 바인딩합니다.
 5. **단일 실측 환경 및 명시적 한계 정직 표기 (`v2.0.4`)**: 모든 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu는 로컬 가상 머신 미보유로 미검증), **`M:N` 사용자 공간 다중화**(Go `goroutine`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux/Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio/FastAPI/Uvicorn` 동시 코루틴)와 **HTTP/2 단일 소켓 다중 스트림 인터리빙**은 아직 미지원·보류(`ADR-02 Proposed`)입니다. 또한 L7 Uprobe는 네이티브 ELF 전용이며, `skb:kfree_skb rx_sk` 백포트가 없는 바닐라 `Linux 5.8~6.10` 커널에서는 적재가 실패할 수 있습니다.
+
+---
+
+## 4. 앞으로 할 일 (향후 과제)
+
+현행 `v2.0.4` 마감 범위 밖에 남겨 둔 후속 작업 목록입니다.
+
+| 구분 | 앞으로 할 일 | 현재 상태 | 근거 문서 |
+| :--- | :--- | :---: | :--- |
+| **1. 실운영 타겟 연동 (`DRAFT-4`)** | 외부 실운영 멀티티어 서비스(`react-next-spring-postgresql-terraform-aws`: Spring Boot · PostgreSQL 18 · Rocky Linux 가상 머신/`k3s`)에 타겟 코드 수정 없이 비침습 부착하고 `R_net` · `R_tail` · `R_verdict` 3대 지표와 `L2~L7` 분위수를 단일 `JSON` 스냅샷으로 집계 | **미착수 (`DRAFT-4`)** | [`backlog/drafts/`](../backlog/drafts/) |
+| **2. `M:N` 사용자 공간 다중화 (`ADR-02`)** | Go `goroutine`, Rust `Tokio`, Java 21+ `Virtual Thread (가상 스레드)`, Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴의 동일 운영체제 스레드(`TID`) 내 `req_id` 교차 오염 해소 | **보류 (`ADR-02 Proposed`)** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |
+| **3. 단일 소켓 다중 스트림 · 라이브 `TLS`** | `HTTP/2` · `gRPC` 단일 TCP 소켓 다중 스트림 분리(`sock_req_map` 1:1 제약 해제) 및 라이브 커널 `Transport Layer Security (TLS)` 평문 경계 연계 검토 | **보류** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md) |
+| **4. 추가 커널·배포판 검증 및 장기 요청 정책** | `Ubuntu` (`Linux 6.11+` 업스트림 `rx_sk` 포함 커널) 실가상 머신 교차 실측(`verify_real_usage_e2e.py` · `verify all-100 --live`) 확대 및 `sock_req_map` `5초` TTL 초과 초장기 요청 처리 정책 검토 | **미착수** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md) |

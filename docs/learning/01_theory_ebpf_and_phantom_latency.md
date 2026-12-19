@@ -48,7 +48,18 @@ Java Netty, Go `netpoll`, Node.js `libuv`, Python `asyncio`, Rust Tokio와 상�
 
 ---
 
-## 4. 이 학습 커리큘럼의 3단계 구성 (`이론 → 사용하기 → 제작하기`)
+## 4. 앞으로 할 일 (향후 과제)
+
+현행 `v2.0.4` 마감 이후 후속 단계로 남겨 둔 4가지 과제입니다.
+
+1. **실운영 타겟 연동 (`DRAFT-4`, 미착수)**: 외부 멀티티어 서비스(`react-next-spring-postgresql-terraform-aws`: Spring Boot · PostgreSQL 18 · Rocky Linux 가상 머신/`k3s`)에 타겟 소스 수정 없이 비침습 부착하고, 커널 드롭·재전송률(`R_net`) · 커널 지연 꼬리 초과율(`R_tail`) · 병목·장애 판정 빈도(`R_verdict`) 3대 지표와 `L2~L7` 분위수를 단일 `JSON` 스냅샷으로 집계합니다([`backlog/drafts/`](../../backlog/drafts/)).
+2. **`M:N` 사용자 공간 다중화 (`ADR-02 Proposed`, 보류)**: Go `goroutine (runtime.g)`, Rust `Tokio`, Java 21+ `Virtual Thread (가상 스레드)`, Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴에서 동일 운영체제 스레드(`TID`) 위 요청 간 `req_id` 교차 오염을 해소합니다([`05_adr_phase1_mn_multiplex_and_tail_stack.md`](../specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md)).
+3. **단일 소켓 다중 스트림 및 라이브 `TLS` (보류)**: `HTTP/2` · `gRPC` 단일 TCP 소켓 다중 스트림 분리(`1 소켓 = 1 req_id` 제약 해제)와 라이브 커널 `Transport Layer Security (TLS)` 평문 경계 연계를 검토합니다([`04_adr_track_c_always_on_roadmap_and_boundaries.md`](../specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md)).
+4. **추가 커널·배포판 교차 검증 및 장기 요청 정책 (미착수)**: `Ubuntu` (`Linux 6.11+` 업스트림 `skb:kfree_skb rx_sk` 포함 커널) 실가상 머신에서 `verify_real_usage_e2e.py`와 `verify all-100 --live`를 교차 실측하고, `sock_req_map` `5초` TTL 초과 초장기 요청 보존 정책을 검토합니다.
+
+---
+
+## 5. 이 학습 커리큘럼의 3단계 구성 (이론 → 사용하기 → 제작하기)
 
 1. **Stage 1 · 이론 (`01`~`03`장)**: 유령 지연과 eBPF 원리 → L2~L7 문맥 인계와 64바이트 규격 → Always-On 히스토그램·ARM64 하드닝·8대 포스트모템.
 2. **Stage 2 · 사용하기 (`04`~`06`장)**: 환경 구성·`doctor`·오프라인 해부 → **4대 실제 런타임(Node.js · 자바 가상 머신 `OpenJDK 25` · 네이티브 C · Python)** 비모의 추적 실습 → `100`대 랩·`7`계층 C 셀프테스트·`6`단계 종단 간 자동 검증·서비스 수준 협약 벤치마크.

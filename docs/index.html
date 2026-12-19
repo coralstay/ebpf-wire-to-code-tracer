@@ -24,7 +24,7 @@
         <a href="#layers">L2~L7 커널 훅</a>
         <a href="#learning">3단계 학습 <span id="nav-learning">9</span>장</a>
         <a href="#protocols">프로토콜·100랩</a>
-        <a href="#limits">한계 · M:N 미지원</a>
+        <a href="#limits">한계 · 앞으로 할 일</a>
         <a href="#standards">검증 · 보안</a>
       </nav>
       <div class="header-actions">
@@ -680,6 +680,54 @@
               <li>운영에서는 <code>-L</code> 선택 계층 격리와 <code>--always-on</code> 모드로 훅 수와 링버퍼 전송량을 줄이는 사용법을 권장합니다.</li>
             </ul>
           </article>
+        </div>
+
+        <div id="roadmap" class="intent-panel" aria-label="앞으로 할 일 (향후 과제)">
+          <div class="intent-head">
+            <span class="scenario-badge">Future Work · Roadmap</span>
+            <strong>앞으로 할 일 (<code>v2.0.4</code> 이후 후속 과제)</strong>
+          </div>
+          <p class="intent-lead">
+            <code>v2.0.4</code> 마감 범위에서 의도적으로 경계를 긋거나 미착수로 남겨 둔 4가지 후속 과제입니다.
+          </p>
+          <div class="table-wrap">
+            <table class="catalog-table" aria-label="kray v2.0.4 이후 앞으로 할 일 목록">
+              <thead>
+                <tr>
+                  <th scope="col">구분</th>
+                  <th scope="col">앞으로 할 일</th>
+                  <th scope="col">상태</th>
+                  <th scope="col">근거 및 완료 판정 기준</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>1. 실운영 타겟 연동 (<code>DRAFT-4</code>)</strong></td>
+                  <td>외부 멀티티어 서비스(<code>react-next-spring-postgresql-terraform-aws</code>: Spring Boot · PostgreSQL 18 · Rocky Linux 가상 머신/<code>k3s</code>)에 타겟 코드 수정 없이 비침습 부착하고, 커널 드롭·재전송률(<code>R_net</code>) · 꼬리 초과율(<code>R_tail</code>) · 장애 판정 빈도(<code>R_verdict</code>)와 <code>L2~L7</code> 분위수를 단일 <code>JSON</code> 스냅샷으로 집계</td>
+                  <td><span class="chip chip-warn">미착수 · DRAFT-4</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/tree/main/backlog/drafts" target="_blank" rel="noopener noreferrer">backlog/drafts</a> · 무수정 부착, 3대 지표 <code>&gt; 0%</code> 주입 실측, <code>p99</code>·<code>Zero-Drop</code> 회귀 0건</td>
+                </tr>
+                <tr>
+                  <td><strong>2. <code>M:N</code> 사용자 공간 다중화 (<code>ADR-02</code>)</strong></td>
+                  <td>Go <code>goroutine</code> · Rust <code>Tokio</code> · Java 21+ <code>Virtual Thread</code> · Java <code>WebFlux/Netty</code> · Node.js <code>libuv</code> 동시 인터리빙 · Python <code>asyncio/FastAPI/Uvicorn</code> 동시 코루틴의 동일 <code>TID</code> 내 <code>req_id</code> 교차 오염 해소</td>
+                  <td><span class="chip chip-warn">보류 · ADR-02 Proposed</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 제안서</a> · 동시 코루틴 부하 교차 오염 0건 실커널 검증</td>
+                </tr>
+                <tr>
+                  <td><strong>3. 단일 소켓 다중 스트림 · 라이브 <code>TLS</code></strong></td>
+                  <td><code>HTTP/2</code> · <code>gRPC</code> 단일 TCP 소켓 다중 스트림 분리(<code>sock_req_map</code> 1:1 제약 해제) 및 라이브 커널 <code>Transport Layer Security (TLS)</code> 평문 경계 연계 검토</td>
+                  <td><span class="chip chip-warn">보류</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md" target="_blank" rel="noopener noreferrer">ADR-01 경계</a> · 현재는 오프라인 <code>kray proto inspect http2/tls</code>만 지원</td>
+                </tr>
+                <tr>
+                  <td><strong>4. 추가 커널·배포판 교차 검증 · 장기 요청</strong></td>
+                  <td><code>Ubuntu</code>(<code>Linux 6.11+</code> 업스트림 <code>rx_sk</code> 포함 커널) 실가상 머신 교차 실측(<code>verify_real_usage_e2e.py</code> · <code>verify all-100 --live</code>) 확대 및 <code>sock_req_map</code> <code>5초</code> TTL 초과 초장기 요청 처리 정책 검토</td>
+                  <td><span class="chip chip-warn">미착수</span></td>
+                  <td>현재 전수 실측은 Rocky Linux 9.8 단일 가상 머신(<code>ebpf-wire-to-code-tracer</code>) 1대 기준</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>

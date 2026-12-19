@@ -126,6 +126,19 @@ kray --host ebpf-wire-to-code-tracer verify all-100 --live
 
 ---
 
+## 앞으로 할 일 (향후 과제)
+
+현행 `v2.0.4`에서 의도적으로 경계를 긋거나 미착수로 남겨 둔 항목입니다.
+
+| 구분 | 앞으로 할 일 | 현재 상태 | 근거 및 완료 판정 기준 |
+| :--- | :--- | :---: | :--- |
+| **1. 실운영 타겟 연동 (`DRAFT-4`)** | 외부 실운영 멀티티어 서비스(`react-next-spring-postgresql-terraform-aws`: Spring Boot · PostgreSQL 18 · Rocky Linux 가상 머신/`k3s`)에 타겟 애플리케이션 소스 수정 없이 비침습 부착하고, 커널 드롭·재전송률(`R_net`), 커널 지연 꼬리 초과율(`R_tail`), 병목·장애 판정 빈도(`R_verdict`)와 `L2~L7` 분위수(`p50/p95/p99`)를 단일 `JSON` 스냅샷으로 집계 | **미착수 (`DRAFT-4`)** | [`backlog/drafts/`](backlog/drafts/) — 타겟 무수정 부착, 지연·드롭 주입 시 3대 지표 `> 0%` 실측, 부하 시 `p99` 오버헤드·`Zero-Drop` 회귀 0건 |
+| **2. `M:N` 사용자 공간 다중화 (`ADR-02`)** | Go `goroutine (runtime.g)`, Rust `Tokio`, Java 21+ `Virtual Thread (가상 스레드)`, Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴에서 동일 운영체제 스레드(`TID`) 위 요청 간 `req_id` 교차 오염을 막는 문맥 분리·추적 구현 | **보류 (`ADR-02 Proposed`)** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) — 동시 코루틴 부하에서 교차 오염 0건 실커널 검증 |
+| **3. 단일 소켓 다중 스트림 · 라이브 `TLS`** | `HTTP/2` · `gRPC` 단일 Transmission Control Protocol (TCP) 소켓 다중 스트림 분리(`1 소켓 = 1 req_id` 제약 해제) 및 라이브 커널 `Transport Layer Security (TLS)` 평문 경계 연계 검토 | **보류** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md) — 현재는 오프라인 `kray proto inspect http2`/`tls` 바이트 해부만 지원 |
+| **4. 추가 커널·배포판 교차 검증 및 장기 요청 정책** | `Ubuntu` (`Linux 6.11+` 업스트림 `skb:kfree_skb rx_sk` 포함 커널) 실가상 머신에서 `verify_real_usage_e2e.py` · `verify all-100 --live` 교차 검증 추가, 및 `sock_req_map` `5초` Time-To-Live (TTL) 초과 초장기 요청 보존 정책 검토 | **미착수** | 현재 전수 실측은 Rocky Linux 9.8 단일 가상 머신(`ebpf-wire-to-code-tracer`) 1대 기준 |
+
+---
+
 ## 문서 및 저장소 구조
 
 상세 eBPF 3단계 학습 커리큘럼(`이론 → 사용하기 → 제작하기`), 실커널 터미널 녹화 쇼케이스, 커널 아키텍처 명세, ARM64 포스트모템 및 10권 마스터 아카이브는 [GitHub Pages 쇼케이스](https://coralstay.github.io/ebpf-wire-to-code-tracer/), [`docs/`](docs/README.md), [`ref/`](ref/README.md)에 체계적으로 정리되어 있습니다.
