@@ -1,6 +1,6 @@
 {
   "entries": [],
-  "facts_sha256": "38814eb2846401f47f32fef7c295e1c16db2fdc56cce05bb70ff8fe0397023e2",
+  "facts_sha256": "d887286f20afc9e549e58db244a58f023f00a6f2f0c408361d4d4c12555dc348",
   "repository": "coralstay/ebpf-wire-to-code-tracer",
   "schema_version": 1
 }

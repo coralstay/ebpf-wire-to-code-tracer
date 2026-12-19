@@ -15,6 +15,12 @@
 
 </div>
 
+- **소개**: 네트워크 카드 수신(`L2 XDP`)부터 커널 스택(`L3~L6`)·사용자 함수(`L7 Uprobe`)·송신(`Egress`)까지 단일 64비트 요청 식별자(`req_id`)로 나노초 지연을 추적하는 리눅스 커널 관측 도구(`kray` `v2.0.4`)입니다.
+- **실측 · 특징**: `54개 BPF 프로그램(6모듈)`·`24개 맵`, 상시 관측 히스토그램(고속 정상 요청 `100%` 억제 · 통제 혼합 `95.49%`), `musl -static` C 데몬(`~1.9 MiB`, 외부 공유 라이브러리 `0`개) + 외부 패키지 `0`개 `Python 3.9+` 제어 평면, `Rocky Linux 9.8 aarch64` 단일 가상 머신 실커널 검증(`100/100` 랩, `FAIL-01~08` `160/160 PASS`). *(한계: `M:N` 사용자 공간 코루틴·비특권 컨테이너·Ubuntu 미검증)*
+- **설치 · 쇼케이스**: [라이브 쇼케이스 · 3단계 학습 허브(`GitHub Pages`)](https://coralstay.github.io/ebpf-wire-to-code-tracer/) · [서명 릴리스(`v2.0.4`)](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4) · [빠른 설치 및 실행](#빠른-설치-및-실행)
+- **설계 · 운영 문서**: [커널 아키텍처(`docs/kernel_architecture/`)](docs/kernel_architecture/) · [릴리스 워크플로(`release.yml`)](.github/workflows/release.yml) · [실커널·하네스 감사(`01_live_ebpf_vs_harness_audit.md`)](docs/audit_and_verification/01_live_ebpf_vs_harness_audit.md) · [BPF Verifier 보안 규칙(`01_verifier_rules_and_limits.md`)](docs/ebpf_internals/01_verifier_rules_and_limits.md) · [지원 환경 및 한계](#지원-환경과-명확한-한계) · [전체 문서(`docs/README.md`)](docs/README.md)
+- **실측 · 근거**: [표준 검증 리포트(`VERIFICATION.md`)](docs/docsync/VERIFICATION.md) · [BPF 프로파일링 · SLA 벤치마크](docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) · [외부 원전·오픈소스 정본(`ref/README.md`)](ref/README.md)
+
 ---
 
 > **⚠️ 먼저 확인할 핵심 한계 (`v2.0.4`) — `M:N` 사용자 공간 다중화는 아직 미지원입니다 (보류 · `ADR-02 Proposed`)**
