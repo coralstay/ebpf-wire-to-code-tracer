@@ -1,0 +1,12 @@
+Set Shell "zsh"
+Set FontSize 16
+Set Width 1200
+Set Height 680
+Set Padding 22
+Set Margin 14
+Set MarginFill "#0b1020"
+Set BorderRadius 10
+Set WindowBar Colorful
+Set Framerate 24
+Set TypingSpeed 20ms
+Set Theme "TokyoNight"

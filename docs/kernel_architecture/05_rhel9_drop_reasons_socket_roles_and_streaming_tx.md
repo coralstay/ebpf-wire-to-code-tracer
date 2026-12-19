@@ -9,7 +9,7 @@
 ### 1.1 Backport Status on Rocky Linux 9.8 (`5.14.0-687.el9`)
 Upstream Linux introduced `kfree_skb_reason()` and `enum skb_drop_reason` in **Linux 5.17** (commit `c504e5c2f964`). Red Hat backported core and extended `skb_drop_reason` support into RHEL 9 starting in **RHEL 9.2 / 9.3**, so `tracepoint/skb/kfree_skb` on Rocky 9.8 exposes `args->skbaddr`, `args->location`, and `args->reason` (`enum skb_drop_reason`).
 - `reason <= 2` (`SKB_NOT_DROPPED_YET = 0`, `SKB_CONSUMED = 1`, `SKB_DROP_REASON_NOT_SPECIFIED = 2` depending on kernel enum offset): normal consumption must be ignored (`SKB_CONSUMED`), **however** note that some older/driver paths still call plain `kfree_skb()` which maps to `SKB_DROP_REASON_NOT_SPECIFIED` (`2`)! Check `/sys/kernel/debug/tracing/events/skb/kfree_skb/format` BTF enum values on Rocky 9.8:
-  - `SKB_CONSUMED` = normal free (never a drop).
+  - `SKB_CONSUMED` = normal free (never a drop). Additionally, `SKB_DROP_REASON_QUEUE_PURGE` (`97` on Rocky Linux 9.8) fires during normal TCP socket teardown queue purging; [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c#L643-L654) filters `SKB_DROP_REASON_QUEUE_PURGE` via CO-RE `bpf_core_enum_value()` so normal connection closes report `SKB Drops: 0` while genuine drops (`NETFILTER_DROP`, `SOCKET_RCVBUFF`, etc.) remain 100% captured.
   - `SKB_DROP_REASON_NOT_SPECIFIED`, `SKB_DROP_REASON_NO_SOCKET`, `SKB_DROP_REASON_PKT_TOO_SMALL`, `SKB_DROP_REASON_TCP_CSUM`, `SKB_DROP_REASON_SOCKET_FILTER`, `SKB_DROP_REASON_UDP_CSUM`, `SKB_DROP_REASON_NETFILTER_DROP`, `SKB_DROP_REASON_OTHERHOST`, `SKB_DROP_REASON_IP_CSUM`, `SKB_DROP_REASON_NET_RATELIMIT`, `SKB_DROP_REASON_QDISC_DROP`, `SKB_DROP_REASON_SOCKET_RCVBUFF`, `SKB_DROP_REASON_TCP_FLAGS`, etc. are all genuine drops!
 
 ### 1.2 Why Netfilter / Pre-Socket Drops Have `rx_sk == NULL` and Require Full IPv4/IPv6 + TCP/UDP Parsing
@@ -68,6 +68,6 @@ HTTP/1.1 servers (`nginx`, ` envoy`, Go `net/http`, Node.js, chunked transfer en
      - `tracepoint:sock:inet_sock_set_state` transitions `sk` to `TCP_CLOSE` / `TCP_CLOSE_WAIT` / `TCP_FIN_WAIT1`.
 2. **Accumulate (`+=`), Never Overwrite, Application & Wire Bytes**:
    - In `kprobe__tcp_sendmsg` / `udp_sendmsg`: emit the full 32-bit `size` (`min(size, 0xFFFFFFFFULL)`) in the event payload metadata.
-   - In user-space aggregation (`tracer_agent.py`):
+   - In user-space aggregation (`kray/correlator/` & `daemon/daemon_formatter.h`):
      - **SUM (`+=`)** `copied_or_sent_bytes` across all `LAYER_USER_EXIT` (`is_return == 0`) events sharing `req_id` for `copy_from_user_bytes`.
      - **SUM (`+=`)** wire packet lengths across `net_dev_xmit` (`is_return == 0`) events (or `max(total_wire_tx_bytes, copy_from_user_bytes)` when GSO/TSO coalesces segments) so multi-`send()` `62B + 524,400B` reports the true `524,462 B` total instead of `62 B`.

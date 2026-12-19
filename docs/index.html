@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none';">
+  <title>kray — eBPF Wire-to-Code 커널 관측 쇼케이스 및 학습 허브</title>
+  <meta name="description" content="네트워크 카드 수신(L2 XDP)부터 커널 스택(L3~L6)·사용자 함수(L7 Uprobe)·송신(Egress)까지 단일 req_id로 실측하는 eBPF Wire-to-Code Tracer(kray) 실커널 VHS 쇼케이스 및 리뉴얼 학습 커리큘럼">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#top">본문으로 바로가기</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark" aria-hidden="true">eBPF</span>
+        <span class="brand-text">coralstay / kray</span>
+      </a>
+      <nav class="site-nav" aria-label="주요 섹션">
+        <a href="#architecture">아키텍처</a>
+        <a href="#scenarios">실커널 GIF <span id="nav-scenarios">6</span>종</a>
+        <a href="#layers">L2~L7 커널 훅</a>
+        <a href="#learning">리뉴얼 학습 <span id="nav-learning">6</span>장</a>
+        <a href="#protocols">프로토콜·랩</a>
+        <a href="#standards">검증·한계</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn-primary-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button type="button" id="theme-toggle" class="btn-ghost">라이트 모드</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <p class="eyebrow">Extended Berkeley Packet Filter (eBPF) · CO-RE · Always-On 히스토그램 · 정적 musl 바이너리 · GPL-2.0-only</p>
+        <h1>패킷 수신부터 사용자 코드까지<br>단일 <code>req_id</code>로 실측하는 커널 관측 도구</h1>
+        <p class="hero-lead">
+          <strong>애플리케이션 로그와 성능 모니터링(APM)이 놓치는 "클라이언트 100ms vs 서버 로그 2ms" 유령 지연의 물리 원인을 리눅스 커널 내부에서 나노초 단위로 규명합니다.</strong>
+          이 페이지는 모의 서버 없이 실제 Rocky Linux 9.8 커널과 실제 Node.js · Python · 네이티브 C 서버로 녹화한 터미널 화면(<code>VHS GIF</code>)과,
+          현재 코드(<code>v<span id="hero-version">2.0.3</span></code>)와 100% 일치하도록 리뉴얼한 학습 커리큘럼을 함께 제공합니다.
+        </p>
+
+        <div class="hero-cta-row">
+          <a class="btn-primary-link" href="#scenarios">실커널 실행 GIF 6종 보기</a>
+          <a class="btn-ghost" href="#learning">리뉴얼 eBPF 학습 커리큘럼 (6장)</a>
+          <a class="btn-ghost" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">docs/README.md 원문</a>
+        </div>
+
+        <div class="kpi-grid" aria-label="kray 핵심 정량 지표">
+          <div class="kpi-card">
+            <span class="kpi-value" id="kpi-bpf-progs">-</span>
+            <span class="kpi-label">커널 BPF 프로그램 (<span id="kpi-bpf-mods">-</span>개 모듈 · <span id="kpi-bpf-maps">-</span>개 맵)</span>
+          </div>
+          <div class="kpi-card kpi-accent">
+            <span class="kpi-value" id="kpi-suppression">-</span>
+            <span class="kpi-label">Always-On 링버퍼 억제율 (7계층 log2 히스토그램)</span>
+          </div>
+          <div class="kpi-card kpi-accent">
+            <span class="kpi-value" id="kpi-bpf-cpu">-</span>
+            <span class="kpi-label">실커널 1,000 RPS 전체 BPF CPU (잠금 메모리 <span id="kpi-memlock">-</span>)</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-value" id="kpi-protos">-</span>
+            <span class="kpi-label">오프라인 프로토콜 해부기 (핵심 / 전체 카탈로그)</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-value" id="kpi-labs">-</span>
+            <span class="kpi-label">실무 I/O · 커널 검증 랩 (외부 원전 <span id="kpi-refs">-</span>건)</span>
+          </div>
+        </div>
+
+        <div class="pipeline-strip" aria-label="kray 실행 파이프라인 3단계">
+          <div class="pipe-node">
+            <span class="pipe-step">Stage 1 · Preflight</span>
+            <strong>사전 커널 환경 진단</strong>
+            <code>kray doctor --host ebpf-vm</code>
+          </div>
+          <span class="pipe-arrow" aria-hidden="true">→</span>
+          <div class="pipe-node">
+            <span class="pipe-step">Stage 2 · Always-On Trace</span>
+            <strong>커널 내 집계 · 꼬리 역추적</strong>
+            <code>kray trace --always-on -p 8080 -m 10000 -j</code>
+          </div>
+          <span class="pipe-arrow" aria-hidden="true">→</span>
+          <div class="pipe-node">
+            <span class="pipe-step">Stage 3 · Diagnosis</span>
+            <strong>병목 계층 판정 · 대시보드</strong>
+            <code>kray agent --mode live · [VERDICT] L7 vs L5</code>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Wire-to-Code 커널 관측 아키텍처와 4대 설계 원칙</h2>
+          <p>
+            SoftIRQ 수신 문맥과 프로세스 실행 문맥 사이의 단절을 커널 맵 사슬로 잇고,
+            정상 트래픽의 관측자 효과를 억제하면서 꼬리 지연과 패킷 드롭의 물리 원인을 정확히 귀속하도록 설계했습니다.
+          </p>
+        </div>
+
+        <div class="intent-panel" aria-label="설계 의도: 이원화 경량 커널 계측 아키텍처">
+          <div class="intent-head">
+            <span class="scenario-badge">Design Intent</span>
+            <strong>설계 의도 — 대상 서버 컴파일러 없이 단일 req_id로 L2~L7 커널·코드 병목을 정밀 귀속</strong>
+          </div>
+          <p class="intent-lead">
+            <code>kray</code>는 데모용 시뮬레이터가 아니라, 운영 리눅스 서버에 <code>clang</code>·<code>gcc</code>·<code>libbpf-devel</code> 없이 정적 바이너리 하나(<code>kray-daemon</code>)만 올려
+            <strong>소켓 수신 버퍼 체류(<code>L5 sk_rcvbuf</code>)와 애플리케이션 처리 지연(<code>L7 App Processing Gap</code>) 및 네이티브 함수 <code>On-CPU</code>/<code>Off-CPU</code>를 오판 없이 가르는 실사용 커널 관측 도구</strong>입니다.
+          </p>
+          <div class="intent-planes">
+            <div class="intent-plane">
+              <span class="pipe-step">Plane 1 · Control Plane</span>
+              <strong>운영 제어 평면 (Python 3.9+ 무의존성 CLI)</strong>
+              <p>로컬 리눅스 실행, macOS 원격 SSH ControlMaster 스트리밍, <code>EX_USAGE(64)</code> 실패 닫힘 계약, 22/30 프로토콜 해부 및 HTML 대시보드 생성을 담당합니다.</p>
+            </div>
+            <div class="intent-plane intent-plane-core">
+              <span class="pipe-step">Plane 2 · Kernel BPF Engine</span>
+              <strong>커널 계측 평면 (6모듈 · 54프로그램 · 24맵)</strong>
+              <p><code>CO-RE</code> BTF 재배치, 7계층×32버킷 <code>log2</code> 히스토그램, 6계층 인과 백필, <code>QUEUE_PURGE</code> 정상 종료 필터, <code>kray-daemon</code> 자기 깨움 제외를 커널 안에서 수행합니다.</p>
+            </div>
+            <div class="intent-plane">
+              <span class="pipe-step">Plane 3 · Static Data Daemon</span>
+              <strong>정적 사용자 공간 데몬 (musl -static ~1.9 MiB)</strong>
+              <p>공유 라이브러리 의존성 0개, <code>cgroup v2</code> 저메모리 자동 축소, AArch64 <code>dmb ishld</code> 메모리 배리어와 <code>.eh_frame</code> 예외 안전 Uprobe를 제공합니다.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="arch-pattern-grid">
+          <article class="arch-card">
+            <div class="arch-card-head">
+              <span class="scenario-badge">Principle 01</span>
+              <span class="chip chip-pass">단일 64비트 req_id 사슬</span>
+            </div>
+            <h3>실행 문맥 경계를 넘는 상태 상관 (Context-Safe Correlation)</h3>
+            <p class="arch-summary">
+              <strong>문제:</strong> SoftIRQ 패킷 수신 시점에는 현재 스레드(<code>pid_tgid</code>)가 임의 프로세스이므로 그대로 신뢰할 수 없습니다.
+            </p>
+            <p class="arch-apply">
+              <strong>해법:</strong> <code>ingress_flow_map</code>(4-튜플) → <code>sock_req_map</code>(<code>struct sock *</code>) → <code>active_ctx_map</code>(<code>tid</code>) → 64슬롯 <code>pending_handoff_map</code> → <code>skb_egress_map</code>으로 문맥별 키를 안전하게 인계합니다.
+            </p>
+          </article>
+
+          <article class="arch-card">
+            <div class="arch-card-head">
+              <span class="scenario-badge">Principle 02</span>
+              <span class="chip chip-pass">Always-On · 95.49% 억제</span>
+            </div>
+            <h3>커널 내 log2 히스토그램 + Tail Exemplar 인과 역추적</h3>
+            <p class="arch-summary">
+              <strong>문제:</strong> 모든 패킷을 링버퍼로 올리면 트레이서가 CPU를 잠식하고, 사용자 공간에서 사후 필터링하면 느린 요청의 앞선 홉이 잘립니다.
+            </p>
+            <p class="arch-apply">
+              <strong>해법:</strong> 정상 요청은 <code>BPF_PERCPU_ARRAY</code> 7계층×32버킷 히스토그램에만 누적하고, 임계치 초과·드롭·재전송·RST 순간에만 보관된 인그레스 홉을 한꺼번에 역추적 방출합니다.
+            </p>
+          </article>
+
+          <article class="arch-card">
+            <div class="arch-card-head">
+              <span class="scenario-badge">Principle 03</span>
+              <span class="chip chip-pass">정확한 병목 귀속</span>
+            </div>
+            <h3>L5 소켓 체류 vs L7 앱 처리 구간 분리 및 거짓 드롭 제거</h3>
+            <p class="arch-summary">
+              <strong>문제:</strong> Uprobe 없이 느린 웹 서버를 볼 때 <code>recv→send</code> 지연을 <code>L5</code>에 합산하거나 정상 종료 <code>QUEUE_PURGE</code>를 패킷 드롭으로 오판하기 쉽습니다.
+            </p>
+            <p class="arch-apply">
+              <strong>해법:</strong> <code>KRAY_STAT_SLOT_APP_GAP(8)</code>과 <code>L7_APP</code> 히스토그램 슬롯을 분리하고, CO-RE <code>bpf_core_enum_value</code>로 정상 종료 <code>QUEUE_PURGE</code>만 정밀 제외합니다.
+            </p>
+          </article>
+
+          <article class="arch-card">
+            <div class="arch-card-head">
+              <span class="scenario-badge">Principle 04</span>
+              <span class="chip chip-pass">ARM64 · Verifier 안전</span>
+            </div>
+            <h3>AArch64 약한 메모리 순서 · 예외 안전 Uprobe · cgroup v2 가드</h3>
+            <p class="arch-summary">
+              <strong>문제:</strong> ARM64에서는 일반 <code>uretprobe</code>가 C++ 예외 언와인딩과 충돌할 수 있고, 소형 컨테이너에서는 고정 256 MiB 링버퍼가 OOM을 유발합니다.
+            </p>
+            <p class="arch-apply">
+              <strong>해법:</strong> <code>.eh_frame</code> FDE 분석 기반 하드웨어 <code>RET</code> 오프셋 Uprobe, <code>__ATOMIC_ACQUIRE</code> 배리어, 기본 <code>4 MiB</code>(저메모리 시 <code>1 MiB</code> 자동 축소) 링버퍼를 적용했습니다.
+            </p>
+          </article>
+        </div>
+
+        <div class="arch-diagram-stack">
+          <figure class="arch-diagram-card">
+            <figcaption class="arch-diagram-caption">
+              <strong>다이어그램 1 · L2~L7 Wire-to-Code 단일 req_id 전파 및 Always-On 커널 내 히스토그램 파이프라인</strong>
+              <span>SoftIRQ 수신(L2~L4) → 프로세스 경계(L4.5~L5) → 64슬롯 핸드오프(L6) → Uprobe/앱 처리(L7) → 송신(Egress) → 2단 커널 집계</span>
+            </figcaption>
+            <div class="arch-svg-wrap">
+              <svg class="arch-svg" viewBox="0 0 1120 432" role="img" aria-labelledby="svg-arch-1-title svg-arch-1-desc">
+                <title id="svg-arch-1-title">L2~L7 Wire-to-Code 단일 req_id 전파 및 Always-On 히스토그램 다이어그램</title>
+                <desc id="svg-arch-1-desc">네트워크 수신 L2 XDP/Netif에서 채번된 64비트 req_id가 L3 IP, L4 TCP/kfree_skb, L4.5 sk_rcvbuf 체류 및 L5 시스콜, L6 64슬롯 핸드오프와 스케줄러, L7 Uprobe 및 앱 처리 구간, Egress 송신까지 전파되며, Always-On 모드에서 7계층 32버킷 log2 히스토그램과 꼬리 지연 역추적 백필을 거쳐 4 MiB BPF 링버퍼로 전달되는 구조도입니다.</desc>
+                <defs>
+                  <marker id="kray-arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-accent"/>
+                  </marker>
+                  <marker id="kray-arrow-pass" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-pass"/>
+                  </marker>
+                  <marker id="kray-arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-warn"/>
+                  </marker>
+                </defs>
+
+                <rect x="16" y="14" width="1088" height="148" rx="14" class="svg-band"/>
+                <text x="34" y="38" class="svg-band-label">KERNEL WIRE-TO-CODE PATH · 6 MICRO-MODULES · 54 BPF PROGRAMS · SINGLE 64-BIT req_id</text>
+
+                <rect x="34" y="54" width="186" height="90" rx="10" class="svg-box svg-box-accent"/>
+                <text x="46" y="75" class="svg-stage-tag">L2 · L3 · L4 INGRESS</text>
+                <text x="46" y="96" class="svg-box-title">NIC · IP · TCP/드롭</text>
+                <text x="46" y="114" class="svg-code">xdp / netif / ip_rcv</text>
+                <text x="46" y="131" class="svg-code">tcp_v4_rcv · kfree_skb</text>
+
+                <line x1="220" y1="99" x2="256" y2="99" class="svg-edge-accent" marker-end="url(#kray-arrow-accent)"/>
+
+                <rect x="262" y="54" width="194" height="90" rx="10" class="svg-box"/>
+                <text x="274" y="75" class="svg-stage-tag">L4.5 · L5 BOUNDARY</text>
+                <text x="274" y="96" class="svg-box-title">소켓 큐 · 메모리 · I/O</text>
+                <text x="274" y="114" class="svg-code">sk_rcvbuf dwell_ns</text>
+                <text x="274" y="131" class="svg-code">mm_fault · block_rq_*</text>
+
+                <line x1="456" y1="99" x2="492" y2="99" class="svg-edge-accent" marker-end="url(#kray-arrow-accent)"/>
+
+                <rect x="498" y="54" width="190" height="90" rx="10" class="svg-box"/>
+                <text x="510" y="75" class="svg-stage-tag">L6 SCHED · HANDOFF</text>
+                <text x="510" y="96" class="svg-box-title">락 · 핸드오프 · 런큐</text>
+                <text x="510" y="114" class="svg-code">64-Slot FIFO Handoff</text>
+                <text x="510" y="131" class="svg-code">futex · runqlat · OffCPU</text>
+
+                <line x1="688" y1="99" x2="724" y2="99" class="svg-edge-pass" marker-end="url(#kray-arrow-pass)"/>
+
+                <rect x="730" y="54" width="184" height="90" rx="10" class="svg-box svg-box-pass"/>
+                <text x="742" y="75" class="svg-stage-tag">L7 APP / UPROBE</text>
+                <text x="742" y="96" class="svg-box-title">유저 코드 · 처리 구간</text>
+                <text x="742" y="114" class="svg-code">On-CPU vs Off-CPU</text>
+                <text x="742" y="131" class="svg-code">App Gap (recv-&gt;send)</text>
+
+                <line x1="914" y1="99" x2="948" y2="99" class="svg-edge-accent" marker-end="url(#kray-arrow-accent)"/>
+
+                <rect x="954" y="54" width="132" height="90" rx="10" class="svg-box"/>
+                <text x="964" y="75" class="svg-stage-tag">EGRESS TX</text>
+                <text x="964" y="96" class="svg-box-title">송신 완결</text>
+                <text x="964" y="114" class="svg-code">tcp_sendmsg</text>
+                <text x="964" y="131" class="svg-code">net_dev_xmit</text>
+
+                <line x1="560" y1="144" x2="560" y2="180" class="svg-edge-pass" marker-end="url(#kray-arrow-pass)"/>
+
+                <rect x="16" y="184" width="1088" height="122" rx="14" class="svg-band"/>
+                <text x="34" y="208" class="svg-band-label">ALWAYS-ON IN-KERNEL 2-STAGE ENGINE · 24 BPF MAPS (LRU 12 · PERCPU 7 · ARRAY 4 · RINGBUF 1)</text>
+
+                <rect x="34" y="222" width="320" height="68" rx="10" class="svg-box svg-box-pass"/>
+                <text x="48" y="244" class="svg-box-title">1단: 무잠금 7계층×32버킷 log2 히스토그램</text>
+                <text x="48" y="263" class="svg-code">layer_hist_map (BPF_PERCPU_ARRAY)</text>
+                <text x="48" y="280" class="svg-box-sub">정상 고속 요청 94~98% 억제 (링버퍼 0 B 전송)</text>
+
+                <line x1="354" y1="256" x2="394" y2="256" class="svg-edge-warn" marker-end="url(#kray-arrow-warn)"/>
+
+                <rect x="400" y="222" width="332" height="68" rx="10" class="svg-box svg-box-warn"/>
+                <text x="414" y="244" class="svg-box-title">2단: Tail Exemplar 6계층 인과 역추적</text>
+                <text x="414" y="263" class="svg-code">req_exemplar_map (임계치 / DROP / RETRANS / RST)</text>
+                <text x="414" y="280" class="svg-box-sub">Keep-Alive 분할 쓰기 보호 · 앞선 인그레스 홉 복원</text>
+
+                <line x1="732" y1="256" x2="772" y2="256" class="svg-edge-accent" marker-end="url(#kray-arrow-accent)"/>
+
+                <rect x="778" y="222" width="308" height="68" rx="10" class="svg-box svg-box-accent"/>
+                <text x="792" y="244" class="svg-box-title">BPF Ring Buffer (기본 4 MiB · 64B ABI)</text>
+                <text x="792" y="263" class="svg-code">struct kray_event_t (MPSC 전역 순서 보존)</text>
+                <text x="792" y="280" class="svg-box-sub">cgroup v2 저메모리(&lt;64 MiB) 시 1 MiB 자동 축소</text>
+
+                <rect x="16" y="324" width="1088" height="94" rx="14" class="svg-band"/>
+                <text x="34" y="348" class="svg-band-label">USER SPACE CONSUMPTION &amp; DETERMINISTIC VERDICT (AArch64 ACQUIRE BARRIER)</text>
+
+                <rect x="34" y="360" width="516" height="44" rx="9" class="svg-box svg-box-pass"/>
+                <text x="50" y="380" class="svg-box-title">kray-daemon (musl -static ~1.9 MiB · 공유 라이브러리 0개)</text>
+                <text x="50" y="396" class="svg-code">dmb ishld · 9-Slot 요약(L5 Socket vs L7 App Gap) · p50/p95/p99/p999</text>
+
+                <line x1="550" y1="382" x2="588" y2="382" class="svg-edge-pass" marker-end="url(#kray-arrow-pass)"/>
+
+                <rect x="594" y="360" width="492" height="44" rx="9" class="svg-box svg-box-accent"/>
+                <text x="610" y="380" class="svg-box-title">kray CLI (Python 3.9+ 무의존성 제어 평면)</text>
+                <text x="610" y="396" class="svg-code">JSONL 파이프 · ai_diagnosis.json · SVG/HTML 대시보드 · 원격 SSH</text>
+              </svg>
+            </div>
+          </figure>
+
+          <figure class="arch-diagram-card">
+            <figcaption class="arch-diagram-caption">
+              <strong>다이어그램 2 · 이원화 운영 평면 (Control Plane vs Data Plane) 및 프로덕션 실패 닫힘 계약</strong>
+              <span>macOS/Linux 운영 단말의 SSH 원격 제어(왼쪽)와 프로덕션 vs --demo 가드레일·커널 누수 0건 보장(오른쪽)</span>
+            </figcaption>
+            <div class="arch-svg-wrap">
+              <svg class="arch-svg" viewBox="0 0 1120 316" role="img" aria-labelledby="svg-arch-2-title svg-arch-2-desc">
+                <title id="svg-arch-2-title">이원화 운영 평면 및 프로덕션 실패 닫힘 계약 다이어그램</title>
+                <desc id="svg-arch-2-desc">왼쪽은 macOS 또는 Linux 운영 단말의 Python 제어 평면 kray가 SSH ControlMaster를 통해 원격 리눅스 서버의 정적 musl 바이너리 kray-daemon을 소스 동기화 없이 실행하는 흐름을, 오른쪽은 프로덕션 모드에서 데모 전용 플래그를 EX_USAGE 64로 차단하고 종료 시 잔류 프로브 누수 0건을 보장하는 게이트를 보여줍니다.</desc>
+                <defs>
+                  <marker id="kray-arrow-2-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-accent"/>
+                  </marker>
+                  <marker id="kray-arrow-2-pass" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-pass"/>
+                  </marker>
+                  <marker id="kray-arrow-2-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-warn"/>
+                  </marker>
+                </defs>
+
+                <rect x="16" y="14" width="530" height="288" rx="14" class="svg-band"/>
+                <text x="34" y="38" class="svg-band-label">DUAL-PLANE DEPLOYMENT · ZERO TARGET COMPILER DEPENDENCY</text>
+
+                <rect x="34" y="54" width="494" height="92" rx="10" class="svg-box svg-box-accent"/>
+                <text x="50" y="77" class="svg-box-title">macOS / Linux 운영 단말 (Control Plane: kray)</text>
+                <text x="50" y="98" class="svg-code">kray --host prod-01 trace --always-on -p 443 -j</text>
+                <text x="50" y="118" class="svg-box-sub">• Python 3.9+ 표준 라이브러리 전용 (pip 의존성 0개 · 오프라인 프로토콜 해부)</text>
+                <text x="50" y="135" class="svg-box-sub">• 원격 저장소 rsync 없이 SSH ControlMaster로 설치된 kray-daemon 직접 스트리밍</text>
+
+                <line x1="281" y1="146" x2="281" y2="182" class="svg-edge-pass" marker-end="url(#kray-arrow-2-pass)"/>
+                <text x="294" y="169" class="svg-wire-label">SSH JSONL Stream / /proc/&lt;pid&gt;/maps</text>
+
+                <rect x="34" y="188" width="494" height="98" rx="10" class="svg-box svg-box-pass"/>
+                <text x="50" y="211" class="svg-box-title">대상 Linux 커널 호스트 (Data Plane: kray-daemon)</text>
+                <text x="50" y="232" class="svg-code">Rocky 9.8 (5.14 백포트) · Ubuntu 24.04 (Linux 7.0)</text>
+                <text x="50" y="252" class="svg-box-sub">• Alpine 3.21 musl -static 정적 바이너리 (~1.9 MiB · ldd 0 · noexecstack)</text>
+                <text x="50" y="269" class="svg-box-sub">• -i 생략 시 트레이스포인트 전용 · -b/-s 지정 시 .symtab/.dynsym 자동 해석</text>
+
+                <rect x="566" y="14" width="538" height="288" rx="14" class="svg-band"/>
+                <text x="584" y="38" class="svg-band-label">FAIL-CLOSED CLI CONTRACT &amp; KERNEL HYGIENE GATE</text>
+
+                <rect x="584" y="54" width="234" height="106" rx="10" class="svg-box"/>
+                <text x="598" y="76" class="svg-stage-tag">CLI ENTRY GATE</text>
+                <text x="598" y="98" class="svg-box-title">모드 경계 검증</text>
+                <text x="598" y="118" class="svg-code">kray trace [OPTIONS]</text>
+                <text x="598" y="138" class="svg-box-sub">프로덕션 기본 vs --demo 랩</text>
+
+                <line x1="818" y1="86" x2="854" y2="86" class="svg-edge-pass" marker-end="url(#kray-arrow-2-pass)"/>
+                <rect x="860" y="54" width="226" height="62" rx="9" class="svg-box svg-box-pass"/>
+                <text x="874" y="76" class="svg-box-title">유효 프로덕션 옵션</text>
+                <text x="874" y="94" class="svg-code">-p -t -L -i -b -s -m -d -j</text>
+                <text x="874" y="109" class="svg-box-sub">실커널 계측 실행 (exit 0)</text>
+
+                <line x1="818" y1="138" x2="854" y2="138" class="svg-edge-warn" marker-end="url(#kray-arrow-2-warn)"/>
+                <rect x="860" y="124" width="226" height="64" rx="9" class="svg-box svg-box-warn"/>
+                <text x="874" y="146" class="svg-box-title">데모 전용 플래그 혼용</text>
+                <text x="874" y="164" class="svg-code">--proto / -u / --no-autostart</text>
+                <text x="874" y="179" class="svg-box-sub">즉시 차단 EX_USAGE (64)</text>
+
+                <rect x="584" y="202" width="502" height="84" rx="10" class="svg-box svg-box-pass"/>
+                <text x="600" y="224" class="svg-stage-tag">ZERO KERNEL LEAK GUARANTEE</text>
+                <text x="600" y="246" class="svg-box-title">종료·인터럽트(SIGINT/SIGTERM) 후 커널 위생 검증</text>
+                <text x="600" y="266" class="svg-code">잔류 kray-daemon 0 · tracefs kray_rp_* 0 · XDP 링크 0 · bpf_stats 원복</text>
+              </svg>
+            </div>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="scenarios" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>실사용 커널 · 명령줄 실행 시나리오 <span id="heading-scenarios">6</span>종 (실제 터미널 녹화)</h2>
+          <p>
+            모든 움직이는 이미지(<code>GIF</code>)와 표준 출력 샘플은 모의 서버(<code>mock_server</code>) 없이
+            선언형 녹화 스크립트(<code>tapes/*.tape</code>)로 실제 Rocky Linux 9.8 커널과 실제 Node.js · Python · 네이티브 C 서버를 구동해 녹화했습니다. 이미지를 누르면 원본 해상도로 확대됩니다.
+          </p>
+        </div>
+
+        <div class="catalog-controls">
+          <div class="filter-pills" id="scenario-filter-pills" role="group" aria-label="시나리오 분류 필터">
+            <button type="button" class="pill active" data-scenario-cat="all" aria-pressed="true">전체 (<span id="sc-count-all">6</span>)</button>
+            <button type="button" class="pill" data-scenario-cat="kernel-live" aria-pressed="false">실커널 계측 (<span id="sc-count-kernel">2</span>)</button>
+            <button type="button" class="pill" data-scenario-cat="ai-diagnosis" aria-pressed="false">진단 · 대시보드 (<span id="sc-count-diag">1</span>)</button>
+            <button type="button" class="pill" data-scenario-cat="preflight" aria-pressed="false">사전 진단 (<span id="sc-count-preflight">1</span>)</button>
+            <button type="button" class="pill" data-scenario-cat="proto-cli" aria-pressed="false">프로토콜 · CLI (<span id="sc-count-proto">2</span>)</button>
+          </div>
+          <span id="scenario-match-status" class="table-footnote" aria-live="polite"></span>
+        </div>
+
+        <div id="scenario-grid" class="scenario-grid"></div>
+      </div>
+    </section>
+
+    <section id="layers" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>L2~L7 커널 훅 · 24개 BPF 맵 계층별 아키텍처 지도</h2>
+          <p>
+            <code>progs/*.bpf.c</code>와 <code>progs/kray_maps.h</code>에서 자동 집계한 계층별 커널 부착 지점, 맵, 단독 격리 명령 및 적용 경계입니다.
+          </p>
+        </div>
+        <div id="layer-grid" class="layer-grid"></div>
+      </div>
+    </section>
+
+    <section id="learning" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>리뉴얼 eBPF 학습 커리큘럼 (<span id="heading-learning">6</span>장) 및 기술 명세 허브</h2>
+          <p>
+            문서와 코드 불일치를 제거하고 현재 <code>v<span id="learning-version">2.0.3</span></code> 구현 기준으로 새로 집필한 단계별 학습 문서입니다.
+            각 카드는 <strong>이 페이지 내부에서 바로 읽거나</strong> GitHub 원문 Markdown으로 이동할 수 있으며, 모든 코드 줄 앵커는 <code>test_scen_105</code> 회귀 검증을 통과합니다.
+          </p>
+        </div>
+
+        <div id="learning-grid" class="learning-grid"></div>
+
+        <h3 class="sub-heading">엔지니어링 상세 명세 5대 기둥 및 10권 마스터 아카이브</h3>
+        <div id="pillars-grid" class="learning-grid"></div>
+      </div>
+    </section>
+
+    <section id="protocols" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>오프라인 통신 프로토콜 해부기 (<span id="proto-core-count">22</span>종 핵심 / <span id="proto-total-count">30</span>종 카탈로그) &amp; <span id="labs-total-count">100</span>대 검증 랩</h2>
+          <p>
+            <code>kray/proto/catalog.py</code> 단일 정본 레지스트리와 <code>kray/catalog_100.py</code>에서 자동 추출한 프로토콜 해부기 및 실무 검증 랩 탐색기입니다.
+          </p>
+        </div>
+
+        <div class="catalog-controls">
+          <div class="filter-pills" id="proto-tier-pills" role="group" aria-label="프로토콜 등급 필터">
+            <button type="button" class="pill active" data-proto-tier="all" aria-pressed="true">전체 (<span id="proto-pill-all">-</span>)</button>
+            <button type="button" class="pill" data-proto-tier="core" aria-pressed="false">핵심 22종 (<span id="proto-pill-core">-</span>)</button>
+            <button type="button" class="pill" data-proto-tier="extended" aria-pressed="false">확장 카탈로그 (<span id="proto-pill-ext">-</span>)</button>
+          </div>
+          <label class="search-box">
+            <span class="sr-only">프로토콜 이름·계층·포트 검색</span>
+            <input type="search" id="proto-search" placeholder="프로토콜명, OSI 계층, 포트 검색 (예: http2, 443, redis)..." autocomplete="off">
+          </label>
+        </div>
+
+        <div class="table-wrap">
+          <table class="catalog-table" aria-label="kray 오프라인 프로토콜 해부기 목록">
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">프로토콜</th>
+                <th scope="col">등급</th>
+                <th scope="col">OSI 계층</th>
+                <th scope="col">기본 포트</th>
+                <th scope="col">실행 명령</th>
+                <th scope="col">설명</th>
+              </tr>
+            </thead>
+            <tbody id="proto-tbody"></tbody>
+          </table>
+        </div>
+        <p id="proto-status" class="table-footnote" aria-live="polite"></p>
+
+        <h3 class="sub-heading">100대 실무 I/O · 커널 검증 랩 탐색기 (<code>kray verify &lt;1..100&gt;</code>)</h3>
+        <div class="catalog-controls">
+          <label class="search-box">
+            <span class="sr-only">100대 랩 키워드 검색</span>
+            <input type="search" id="lab-search" placeholder="랩 번호, 계층, 장애 증상 검색 (예: sk_rcvbuf, futex, uprobe, drop)..." autocomplete="off">
+          </label>
+          <div class="pager-actions">
+            <button type="button" id="lab-prev-page" class="btn-ghost">이전 15건</button>
+            <span id="lab-page-indicator" class="table-footnote"></span>
+            <button type="button" id="lab-next-page" class="btn-ghost">다음 15건</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="catalog-table" aria-label="100대 실무 검증 랩 목록">
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">계층</th>
+                <th scope="col">도메인</th>
+                <th scope="col">시나리오 제목 및 관측 증상</th>
+                <th scope="col">실행 명령</th>
+              </tr>
+            </thead>
+            <tbody id="lab-tbody"></tbody>
+          </table>
+        </div>
+        <p id="lab-status" class="table-footnote" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section id="standards" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>실커널 검증 근거, 적용 경계(Limit) 및 정적 웹 보안 게이트</h2>
+          <p>무엇으로 검증했고 어디까지가 정직한 적용 한계인지 코드와 실측 수치를 기준으로 명시합니다.</p>
+        </div>
+
+        <div class="standards-grid">
+          <article class="std-card">
+            <h3>실커널 · 배포판 검증 구분 (Verify)</h3>
+            <ul>
+              <li><strong>실커널 검증 완료</strong>: Rocky Linux 9.8 aarch64 (<code>5.14</code> 백포트), Ubuntu 24.04 (<code>Linux 7.0</code>)</li>
+              <li><strong>컨테이너 설치·변조 차단 검증</strong>: Alpine 3.21 (<code>musl</code>), Debian 12, Rocky 9 (호스트 커널 공유)</li>
+              <li><strong>비모의 실사용 5단계 게이트</strong>: <code>scripts/verify_real_usage_e2e.py</code> (Node Keep-Alive · Python live agent · Native C Uprobe · CLI 계약 · 누수 0건)</li>
+              <li><strong>SLA 성적표</strong>: 1,000 RPS <code>2.209%</code> BPF CPU · <code>21.21 MiB</code> 잠금 메모리 · <code>kretprobe nmissed == 0</code></li>
+            </ul>
+          </article>
+
+          <article class="std-card">
+            <h3>정직한 적용 경계 및 비목표 (Limit &amp; Trade-off)</h3>
+            <ul>
+              <li><code>skb:kfree_skb rx_sk</code> 백포트가 없는 바닐라 Linux <code>5.8~6.10</code> 커널에서는 적재 불가</li>
+              <li>컨테이너 내부 비특권 환경은 불가하며 호스트 또는 특권 사이드카(<code>CAP_BPF + CAP_PERFMON + CAP_NET_ADMIN</code>) 필요</li>
+              <li><code>-b/-s</code> 미지정 시 앱 내부 함수 대신 <code>L7 (App Processing Gap: recv-&gt;send)</code> 구간으로 집계</li>
+              <li>HTTP/2 단일 소켓 다중 스트림 인터리빙 및 M:N 사용자 코루틴(Go <code>runtime.g</code> 등) 내부 전환은 의도적 비목표</li>
+            </ul>
+          </article>
+
+          <article class="std-card">
+            <h3>정적 웹 보안 · 문서 무결성 게이트</h3>
+            <ul>
+              <li>엄격한 <code>Content-Security-Policy</code> (외부 스크립트·폰트·스타일·이미지 로드 0건)</li>
+              <li><code>docs/app.js</code> 내 <code>innerHTML</code> · <code>eval</code> · 인라인 이벤트 핸들러 0건 (순수 DOM API만 사용)</li>
+              <li><code>scripts/build_site.py --check --strict --json</code>: 코드 정본 동기화 · GIF89a 구조 · 로컬 홈 경로 유출 0건 검증</li>
+              <li><code>test_scen_105</code>: 리뉴얼 학습 문서(<code>docs/learning/01..06</code>) 포함 전 문서 코드 줄·심볼 앵커 자동 검증</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>
+        <strong>coralstay / ebpf-wire-to-code-tracer (<code>kray</code>)</strong> · License: <code>GPL-2.0-only</code> ·
+        <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">학습 문서 허브</a> ·
+        <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3" target="_blank" rel="noopener noreferrer">Release v2.0.3</a>
+      </p>
+      <p id="footer-meta"></p>
+    </div>
+  </footer>
+
+  <dialog id="gif-lightbox" class="lightbox" aria-labelledby="lightbox-title">
+    <div class="lightbox-head">
+      <strong id="lightbox-title"></strong>
+      <button type="button" id="lightbox-close" class="btn-ghost">닫기</button>
+    </div>
+    <img id="lightbox-img" alt="">
+  </dialog>
+
+  <dialog id="doc-reader-dialog" class="doc-reader-dialog" aria-labelledby="doc-reader-title">
+    <div class="lightbox-head">
+      <strong id="doc-reader-title"></strong>
+      <div class="lightbox-head-actions">
+        <a id="doc-reader-github" class="btn-primary-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">GitHub 원문 보기</a>
+        <button type="button" id="doc-reader-close" class="btn-ghost">닫기</button>
+      </div>
+    </div>
+    <div id="doc-reader-body" class="doc-reader-body"></div>
+  </dialog>
+
+  <script src="data.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>

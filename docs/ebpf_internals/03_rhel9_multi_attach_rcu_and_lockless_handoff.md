@@ -7,15 +7,15 @@
 ## 1. Why Detaching ~50 eBPF Probes Takes 8–15 Seconds (`synchronize_rcu` Multiplier)
 
 ### 1.1 Root Cause in Kernel Ftrace / Perf-Event Teardown
-When `tracer_daemon` attaches ~48 individual `kprobe`, `kretprobe`, `tracepoint`, and `uprobe` links via legacy per-program `bpf_program__attach()` and destroys them sequentially at exit (`for (i = 0; i < prog_link_cnt; i++) bpf_link__destroy(prog_links[i])`):
+When `kray-daemon` (`tracer_daemon`) attaches `54` individual `kprobe`, `kretprobe`, `tracepoint`, and `uprobe` links via legacy per-program `bpf_program__attach()` and destroys them sequentially at exit (`for (i = 0; i < prog_link_cnt; i++) bpf_link__destroy(prog_links[i])`):
 1. Each `kprobe`/`tracepoint` unregistration updates kernel `ftrace` / tracepoint jump labels and invokes **`synchronize_rcu()`** (or `synchronize_rcu_tasks_trace()`) to wait for all CPUs to exit grace periods before freeing trampoline structures.
-2. Calling `bpf_link__destroy()` 48 times in a serial loop multiplies RCU grace-period waits (`48 * ~150-250ms` under VM scheduling jitter = **7 to 12+ seconds** of synchronous teardown delay!).
-3. Because CLI wrappers (`tracer_agent.py` `timeout=22.0` or `remote_target.py` `proc.communicate(timeout=12)`) wait for `tracer_daemon` process exit, adding new BPF hooks silently pushes total runtime over fixed subprocess timeouts!
+2. Calling `bpf_link__destroy()` 54 times in a serial loop multiplies RCU grace-period waits (`54 * ~150-250ms` under VM scheduling jitter = **8 to 14+ seconds** of synchronous teardown delay!).
+3. Because CLI wrappers (`kray/cli/agent_cli.py`, `kray/runtime/remote_vm_capture.py`) wait for `kray-daemon` process exit, adding new BPF hooks silently pushes total runtime over fixed subprocess timeouts!
 
 ### 1.2 Production Mitigations on RHEL 9 / Rocky Linux 9.8
 
 1. **Use `bpf_program__set_autoload(prog, false)` BEFORE `tracer_kernel_bpf__load(skel)` When Layer/Proto Filters Are Set**:
-   - Skipping `attach()` *after* `load()` still pays BPF verifier time for all 48 programs.
+   - Skipping `attach()` *after* `load()` still pays BPF verifier time for all 54 programs.
    - Calling `bpf_program__set_autoload(prog, false)` **before** `load()` skips verifier analysis, kernel FD allocation, attachment, *and* RCU teardown for unneeded layers:
      - `-L 7` (Uprobe + minimal L4/L5 ingress context): skips L2/L3/L6 tracepoints.
      - `--proto udp`: skips TCP-only kprobes (`tcp_v4_rcv`, `tcp_v6_rcv`, `tcp_retransmit_skb`, `__tcp_transmit_skb`, `tcp_recvmsg`, `tcp_sendmsg`).
@@ -27,7 +27,7 @@ When `tracer_daemon` attaches ~48 individual `kprobe`, `kretprobe`, `tracepoint`
    - Alternatively, consolidate multi-symbol `uprobe` attachments via `BPF_LINK_TYPE_UPROBE_MULTI` / `BPF_LINK_TYPE_KPROBE_MULTI` (`bpf_program__attach_uprobe_multi` / `bpf_program__attach_kprobe_multi` where supported by the running RHEL 9 kernel build) so 64 function hooks share **one** `bpf_link` and **one** RCU grace period on teardown!
 
 3. **Subprocess Timeout Budgeting**:
-   - Any host/remote Python wrapper waiting on `tracer_daemon` (`dp.communicate(...)`) must budget `capture_duration_sec + 20s` (not `capture_duration_sec + 8s`) when all 48 hooks are active on virtualized ARM64 guests.
+   - Any host/remote Python wrapper waiting on `kray-daemon` (`dp.communicate(...)`) must budget `capture_duration_sec + 20s` (not `capture_duration_sec + 8s`) when all 54 hooks are active on virtualized ARM64 guests.
 
 ---
 

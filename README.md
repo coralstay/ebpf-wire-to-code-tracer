@@ -11,10 +11,14 @@
 [![커널 계측](./badges/kernel.svg)](#동작-흐름)
 [![라이선스](./badges/license.svg)](#라이선스)
 
+**Live Showcase & Renewed Learning Hub (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/)
+
 </div>
 
 ---
 
+> **인터랙티브 쇼케이스 및 리뉴얼 학습 허브**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) 에서 모의 서버 없이 실제 Rocky Linux 9.8 커널과 Node.js · Python · 네이티브 C 서버로 녹화한 실행 화면(`VHS GIF` 6종), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`대 랩 탐색기, 코드와 100% 동기화된 리뉴얼 학습 커리큘럼 6장을 바로 탐색할 수 있습니다.
+>
 > **최신 서명 릴리스 (`v2.0.3`)**: Linux(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `SHA-256` 체크섬 검증과 [`SLSA`](https://slsa.dev/) 기반 [GitHub Artifact Attestations](https://docs.github.com/en/actions) 빌드 증명을 제공합니다. ([Releases `v2.0.3`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3))
 >
 > **워크스페이스 역할 ([coralstay](https://github.com/coralstay))**: 애플리케이션 로그와 APM이 놓치는 리눅스 커널 내부 지연(*“클라이언트 100ms vs 서버 로그 2ms”*)을 `L2`~`L7`·`Egress` 전 구간에서 나노초 단위로 실측해 원인을 규명합니다.
@@ -76,14 +80,16 @@ python3 scripts/verify_real_usage_e2e.py --host ebpf-vm
 
 ## 문서 및 저장소 구조
 
-상세 eBPF 학습 가이드, 커널 아키텍처 명세, ARM64 포스트모템, 111개 CLI 시나리오 및 10권 마스터 아카이브는 [`docs/`](docs/README.md)와 [`ref/`](ref/README.md)에 체계적으로 정리되어 있습니다.
+상세 eBPF 학습 커리큘럼, 실커널 터미널 녹화 쇼케이스, 커널 아키텍처 명세, ARM64 포스트모템 및 10권 마스터 아카이브는 [GitHub Pages 쇼케이스](https://coralstay.github.io/ebpf-wire-to-code-tracer/), [`docs/`](docs/README.md), [`ref/`](ref/README.md)에 체계적으로 정리되어 있습니다.
 
 | 문서 · 디렉터리 | 바로가기 | 포함된 내용 |
 | :--- | :--- | :--- |
-| **전체 문서 카탈로그** | [`docs/README.md`](docs/README.md) | 6대 기둥 내부 명세(프로토콜·커널·Verifier·ABI·SLA 벤치마크·실험 아카이브) |
-| **통합 10권 학습·명세 아카이브** | [`docs/COMPLETE_LEARNING_REFERENCE.md`](docs/COMPLETE_LEARNING_REFERENCE.md) | 기존 대문 수록 Book I~X 전문(7대 eBPF 입문, L2~L7 해부, TLPI/POSIX CLI, ARM64 포스트모템, `FAIL-01~08`) |
-| **외부 원전 · 오픈소스 정본 허브** | [`ref/README.md`](ref/README.md) | 113+ 공식 문서·커널 헤더·포스트모템·업스트림 OSS(`libbpf`, `bpftool`, `bcc` 등) 매니페스트 |
-| **커널 · 데몬 · 제어 평면 코드** | [`progs/`](progs/) · [`daemon/`](daemon/) · [`kray/`](kray/) | L2~L7 `.bpf.c` 및 24개 맵 · `musl` 정적 C 데몬 · 무의존 Python 제어 평면 · `tests/` · `playground/` |
+| **GitHub Pages 인터랙티브 쇼케이스** | [`coralstay.github.io/ebpf-wire-to-code-tracer`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) | 실커널 `VHS GIF` 6종(`tapes/*.tape`), `L2~L7` 도식, 프로토콜·100대 랩 탐색기, 웹 학습 문서 뷰어 (`scripts/build_site.py` 빌드·보안 검증) |
+| **리뉴얼 eBPF 학습 커리큘럼 (6장)** | [`docs/learning/01..06`](docs/learning/01_ebpf_fundamentals_and_design_intent.md) | `v2.0.3` 코드와 100% 일치하는 단계별 학습서(제작 의도·L2~L7 해부·Always-On·실무 CLI·ARM64 포스트모템·UTM 100대 랩) |
+| **전체 문서 카탈로그** | [`docs/README.md`](docs/README.md) | 리뉴얼 커리큘럼 + 5대 엔지니어링 명세 기둥(프로토콜·커널·Verifier·ABI·SLA 벤치마크) + 실험 아카이브 |
+| **통합 10권 학습·명세 아카이브** | [`docs/COMPLETE_LEARNING_REFERENCE.md`](docs/COMPLETE_LEARNING_REFERENCE.md) | 최신 동기화 Book I + Book II~X 전문(UTM/커널 소스, TLPI/POSIX CLI, ARM64 포스트모템, `FAIL-01~08`, 감사 기록) |
+| **외부 원전 · 오픈소스 정본 허브** | [`ref/README.md`](ref/README.md) | `116`건 공식 문서·커널 헤더·포스트모템·업스트림 OSS(`libbpf`, `bpftool`, `bcc` 등) 매니페스트 |
+| **커널 · 데몬 · 제어 평면 코드** | [`progs/`](progs/) · [`daemon/`](daemon/) · [`kray/`](kray/) | `54`개 BPF 프로그램(`6`모듈)·`24`개 맵 · `musl` 정적 C 데몬 · 무의존 Python 제어 평면 · `tests/` · `tapes/` · `scripts/` |
 
 ---
 

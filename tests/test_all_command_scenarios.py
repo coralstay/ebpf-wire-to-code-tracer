@@ -635,6 +635,7 @@ class TestAllCommandScenarios(unittest.TestCase):
         if docs_readme.is_file():
             active_md_files.append(docs_readme)
         for sub in (
+            "learning",
             "specifications",
             "kernel_architecture",
             "ebpf_internals",

@@ -17,8 +17,8 @@
 | **Daemon Userspace Memory** | `/proc/<pid>/status` (`VmRSS` / `VmSize`) | Low footprint | **`11.82 MiB` RSS** (`12108 kB` RSS / `13628 kB` VmSize) | PASS |
 | **`kretprobe` Pool Exhaustion (`nmissed`)** | `128` concurrent blocking `tcp_recvmsg` sockets | `nmissed == 0` | Before fix: **`54` missed** (`maxactive=10`); After [`kray_attach_kernel_program`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/daemon/daemon_sweeper.h#L159-L171) (`r2048`): **`0` missed** (`entry==ret==256`) | PASS |
 | **Open-Loop Zero-Drop RPS Ceiling** | `drop_cnt_map[0] == 0` (`4 MiB` default RingBuf) | Empirical max | **`8000 RPS`** max zero-drop (Rated SLA tier: **`1000 RPS`**, ABABAB drops: **`0`**) | PASS |
-| **ABABAB Tail Latency (`Δp99.9`)** | Open-Loop Coordinated Omission Corrected (`6` rounds) | Measured | OFF `3.957 ms` ➔ ON `6.856 ms` (**`+2.899 ms`**, `+73.25%`) | PASS |
-| **IETF RFC 5481 PDV (`p99` / `p99.9`)** | `latency_i - min(latency)` (ABABAB median) | Measured | `p99`: `1.923` ➔ `2.489 ms` (`+0.566 ms`); `p99.9`: `3.835` ➔ `6.674 ms` | PASS |
+| **ABABAB Tail Latency (`Δp99.9`)** | Open-Loop Coordinated Omission Corrected (`6` rounds, `N=3 vs 3`) | Overhead measured | Intended `3.957 -> 6.856 ms` (`+73.25%`); Service `2.442 -> 5.000 ms` (**`+104.78%`**, `2x` overhead) | MEASURED (Overhead Warning) |
+| **IETF RFC 5481 PDV (`p99` / `p99.9`)** | `latency_i - min(latency)` (ABABAB median) | Overhead measured | `p99`: `1.923` ➔ `2.489 ms` (`+0.566 ms`); `p99.9`: `3.835` ➔ `6.674 ms` (`+74.03%`) | MEASURED (Overhead Warning) |
 | **Post-Run Kernel Hygiene** | `sysctl -n kernel.bpf_stats_enabled` & `kprobe_events` | `0` & empty | `kernel.bpf_stats_enabled = 0`, leftover `kprobe_events = 0` | PASS |
 
 ---
@@ -151,12 +151,18 @@ Compared to the pre-`DRAFT-1` fixed `256 MiB` RingBuf (`1 << 16` pages), [`BPF_R
 | IETF RFC 5481 PDV `p50` (`lat - min`) | `0.403` | `0.332` | **`-0.070`** | `-17.48%` |
 | IETF RFC 5481 PDV `p99` (`lat - min`) | `1.923` | `2.489` | **`+0.566`** | `+29.42%` |
 | IETF RFC 5481 PDV `p99.9` (`lat - min`) | `3.835` | `6.674` | **`+2.839`** | `+74.03%` |
-| IETF RFC 8239 IPDV Mean (`|lat_i - lat_{i-1}|`) | `0.376` | `0.251` | **`-0.126`** | `-33.39%` |
-| IETF RFC 8239 IPDV `p99` (`|lat_i - lat_{i-1}|`) | `1.511` | `1.264` | **`-0.247`** | `-16.32%` |
+| IETF RFC 3393 / RFC 5481 IPDV Mean (`|lat_i - lat_{i-1}|`) | `0.376` | `0.251` | **`-0.126`** | `-33.39%` *(VM C-state artifact)* |
+| IETF RFC 3393 / RFC 5481 IPDV `p99` (`|lat_i - lat_{i-1}|`) | `1.511` | `1.264` | **`-0.247`** | `-16.32%` *(VM C-state artifact)* |
+
+> **Statistical Power & Virtual-Machine Jitter Caveats (`EBPF-02`, audited 2026-12-19)**:
+> 1. **Service Latency Overhead**: Attaching all 54 BPF hooks increased pure service latency by `+81.50%` (`p50`), `+98.05%` (`p99`), and `+104.78%` (`p99.9`, >2x). This is recorded as `MEASURED (Overhead Warning)`, not a latency `PASS`.
+> 2. **Insufficient Sample Power (`N=3 vs 3`)**: With only 3 rounds per condition (`OFF` vs `ON`), exact two-sided nonparametric permutation/rank-sum tests have a minimum achievable p-value of `2 / C(6,3) = 0.10 > 0.05`; statistical significance at `alpha = 0.05` cannot be established without `>= 5` rounds per arm. Additionally, `R5 OFF` contains a `34.210 ms` outlier (~9x the other OFF rounds).
+> 3. **VM CPU C-State Wakeup Artifact**: The non-monotonic latency drop in §4.1 (`p99.9`: `14.611 ms` @ `500 RPS`, `48.785 ms` @ `3,000 RPS` -> `0.375 ms` @ `8,000 RPS`) and the apparent `-33.39%` IPDV improvement under BPF `ON` are classic virtual-machine CPU sleep-state wakeup artifacts (higher CPU load prevents idle C-state transitions).
+> 4. **Standard Attribution Fix**: IP Packet Delay Variation (`IPDV`, `|lat_i - lat_{i-1}|`) is defined by **IETF RFC 3393** (and contextualized in **RFC 5481**), not RFC 8239 (Data Center Switch Benchmarking Methodology).
 
 #### Per-Round Raw `ABABAB` Telemetry
 
-| Round | Mode | Requests | Achieved RPS | `p50` (ms) | `p99` (ms) | `p99.9` (ms) | RFC 5481 PDV `p99` (ms) | RFC 8239 IPDV `p99` (ms) | BPF CPU% (4-core) | RingBuf Drops |
+| Round | Mode | Requests | Achieved RPS | `p50` (ms) | `p99` (ms) | `p99.9` (ms) | RFC 5481 PDV `p99` (ms) | RFC 3393 IPDV `p99` (ms) | BPF CPU% (4-core) | RingBuf Drops |
 | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `R1` | **`OFF`** | `5,000` | `999.8` | `0.525` | `2.046` | `3.957` | `1.923` | `1.511` | `0.000%` | `0` |
 | `R2` | **`ON`** | `5,000` | `1,000.1` | `0.477` | `2.634` | `8.712` | `2.489` | `1.264` | `2.097%` | `0` |
@@ -171,7 +177,8 @@ Compared to the pre-`DRAFT-1` fixed `256 MiB` RingBuf (`1 << 16` pages), [`BPF_R
 
 1. **Reproduce on `ebpf-vm` from macOS host**:
    ```bash
-   python3 kray_sla_benchmark.py --remote
+   kray bench --remote
+   # or directly via module: python3 -m kray.sla.runner --remote
    ```
 2. **Kernel Hygiene Proof**:
    - Pre-run `kernel.bpf_stats_enabled = 0` ➔ enabled (`1`) only inside measurement scope ➔ restored in `finally:` ➔ verified post-run **`kernel.bpf_stats_enabled = 0`**.
