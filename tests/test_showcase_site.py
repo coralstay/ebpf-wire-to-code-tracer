@@ -33,9 +33,13 @@ for _p in (str(ROOT_DIR), str(SCRIPTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from build_site import _render_data_js
 from site_data import (
     _has_unsafe_css_resource,
     _has_unsafe_js_sink,
+    _has_unsafe_svg,
+    _StaticHtmlAuditor,
+    _strip_inline_markdown,
     collect_codebase_counts,
     has_valid_gif_structure,
     sanitize_public_text,
@@ -60,6 +64,22 @@ class TestShowcaseSite(unittest.TestCase):
         self.assertTrue(_has_unsafe_css_resource("body { background: url('https://cdn.example/a.png'); }"))
         self.assertTrue(_has_unsafe_css_resource("@import url('http://cdn.example/font.css');"))
         self.assertFalse(_has_unsafe_css_resource("body { color: var(--ink); }"))
+        self.assertTrue(_has_unsafe_svg('<svg><script>alert(1)</script></svg>'))
+        self.assertTrue(_has_unsafe_svg('<svg onload="x()"></svg>'))
+        self.assertFalse(_has_unsafe_svg('<svg viewBox="0 0 64 64"><rect width="64" height="64"/></svg>'))
+
+    def test_strip_inline_markdown_and_anchor_auditor_and_data_js_escaping(self) -> None:
+        cleaned = _strip_inline_markdown("1. Always-On ([`progs/kray_always_on.h`](../../progs/kray_always_on.h)) **bold** *italic*")
+        self.assertEqual(cleaned, "1. Always-On (progs/kray_always_on.h) bold italic")
+        auditor = _StaticHtmlAuditor()
+        auditor.feed('<main id="top"><a href="#top">ok</a><a href="#missing">bad</a><span id="hero-version">2.0.3</span></main>')
+        self.assertEqual(set(auditor.internal_anchors) - auditor.element_ids, {"missing"})
+        self.assertEqual(auditor.id_texts.get("hero-version"), "2.0.3")
+        rendered = _render_data_js({"v": "</script><!--\u2028\u2029"})
+        self.assertNotIn("</", rendered)
+        self.assertNotIn("<!--", rendered)
+        self.assertNotIn("\u2028", rendered)
+        self.assertNotIn("\u2029", rendered)
 
     def test_gif_structure_validator_accepts_minimal_and_rejects_truncated(self) -> None:
         minimal_gif = (

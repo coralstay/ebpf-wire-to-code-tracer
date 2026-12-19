@@ -981,7 +981,7 @@
       "kprobe__tcp_recvmsg_delta": 128,
       "kretprobe__tcp_recvmsg_delta": 74,
       "silent_missed_returns": 54,
-      "note": "Empirically observed on ebpf-vm before daemon/daemon_sweeper.h remediation: 64 - 10 = 54 blocking tcp_recvmsg returns silently dropped."
+      "note": "Empirically observed on ebpf-wire-to-code-tracer before daemon/daemon_sweeper.h remediation: 64 - 10 = 54 blocking tcp_recvmsg returns silently dropped."
     },
     "post_fix_runs": [
       {

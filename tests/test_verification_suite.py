@@ -2695,6 +2695,14 @@ if __name__ == "__main__":
         ("ADV-TEST-11", test_adv_11_visual_artifacts_mermaid_flamegraph_html_and_tui_edge_cases, True),
         ("ADV-TEST-12", test_adv_12_target_kernel_live_verifier_and_loopback_readiness, True),
     ]
+    if "-k" in sys.argv:
+        k_idx = sys.argv.index("-k")
+        if k_idx + 1 < len(sys.argv):
+            tokens = [tok.strip().lower() for tok in sys.argv[k_idx + 1].split("|") if tok.strip()]
+            test_fns = [
+                entry for entry in test_fns
+                if any(tok in entry[0].lower() or tok in entry[1].__name__.lower() for tok in tokens)
+            ]
     passed = 0
     failed = 0
     total = len(test_fns)

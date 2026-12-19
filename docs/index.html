@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none';">
-  <title>kray — eBPF Wire-to-Code 커널 관측 쇼케이스 및 학습 허브</title>
-  <meta name="description" content="네트워크 카드 수신(L2 XDP)부터 커널 스택(L3~L6)·사용자 함수(L7 Uprobe)·송신(Egress)까지 단일 req_id로 실측하는 eBPF Wire-to-Code Tracer(kray) 실커널 VHS 쇼케이스 및 리뉴얼 학습 커리큘럼">
+  <title>kray — Extended Berkeley Packet Filter (eBPF) Wire-to-Code 커널 관측 쇼케이스 및 학습 허브</title>
+  <meta name="description" content="네트워크 카드 수신(L2 XDP)부터 커널 스택(L3~L6)·사용자 함수(L7 Uprobe)·송신(Egress)까지 단일 req_id로 실측하는 eBPF Wire-to-Code Tracer(kray) 실커널 VHS 쇼케이스, 명확한 한계(M:N 미지원) 및 3단계 학습 커리큘럼">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -24,7 +24,8 @@
         <a href="#layers">L2~L7 커널 훅</a>
         <a href="#learning">3단계 학습 <span id="nav-learning">9</span>장</a>
         <a href="#protocols">프로토콜·100랩</a>
-        <a href="#standards">검증·보류 한계</a>
+        <a href="#limits">한계 · M:N 미지원</a>
+        <a href="#standards">검증 · 보안</a>
       </nav>
       <div class="header-actions">
         <a class="btn-primary-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -33,43 +34,44 @@
     </div>
   </header>
 
-  <main id="top">
+  <main id="top" tabindex="-1">
     <section class="hero">
       <div class="container">
-        <p class="eyebrow">Extended Berkeley Packet Filter (eBPF) · CO-RE · Always-On 히스토그램 · 정적 musl 바이너리 · GPL-2.0-only</p>
+        <p class="eyebrow">Extended Berkeley Packet Filter (eBPF) · Compile Once - Run Everywhere (CO-RE) · Always-On 히스토그램 · 정적 musl 바이너리 · GPL-2.0-only</p>
         <h1>패킷 수신부터 사용자 코드까지<br>단일 <code>req_id</code>로 실측하는 커널 관측 도구</h1>
         <p class="hero-lead">
-          <strong>애플리케이션 로그와 성능 모니터링(Application Performance Monitoring)이 놓치는 "클라이언트 100ms vs 서버 로그 2ms" 유령 지연의 물리 원인을 리눅스 커널 내부에서 나노초 단위로 규명합니다.</strong>
+          <strong>애플리케이션 로그와 성능 모니터링 (Application Performance Monitoring, APM)이 놓치는 대표 예시(“클라이언트는 100ms인데 서버 로그는 2ms”)의 물리 원인을 리눅스 커널 내부에서 나노초 단위로 규명합니다.</strong>
           이 페이지는 실제 Rocky Linux 9.8 가상 머신(<code>ebpf-wire-to-code-tracer</code>)에서 구동한
-          <strong>Node.js · 자바 가상 머신(OpenJDK 25.0.5) · 네이티브 C · Python</strong> 실커널 녹화(<code>VHS GIF</code> 8종),
-          <code>100/100</code> 전수 검증 증빙, 그리고 <code>v<span id="hero-version">2.0.3</span></code> 코드와 일치하는
+          <strong>Node.js · 자바 가상 머신 (Java Virtual Machine, OpenJDK 25.0.5 LTS) · 네이티브 C · Python</strong> 실커널 녹화(<code>VHS GIF</code> 8종),
+          <code>100/100</code> 전수 검증 증빙, <strong>명확한 적용 한계(<code>M:N</code> 아직 미지원)</strong>, 그리고 <code>v<span id="hero-version">2.0.3</span></code> 코드와 일치하는
           <strong>이론 → 사용하기 → 제작하기</strong> 9장 커리큘럼을 제공합니다.
         </p>
 
-        <div id="environment" class="intent-panel env-hero-panel" aria-label="실행 환경 명시">
+        <div id="environment" class="intent-panel env-hero-panel" aria-label="실행 환경 및 핵심 한계 명시">
           <div class="intent-head">
             <span class="scenario-badge">Execution Environment</span>
             <strong>실행 환경 명시 — 어디서 런타임과 커널 추적이 실제로 동작하는가</strong>
           </div>
           <p class="intent-lead">
-            Extended Berkeley Packet Filter (eBPF) 커널 계측은 <strong>리눅스 커널 전용</strong>입니다.
+            Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF) 커널 계측은 <strong>리눅스 커널 전용</strong>입니다.
             맥북(<code>macOS</code>)은 제어 평면과 녹화기만 담당하며, 모든 실제 런타임 서버와 커널 추적 데몬(<code>kray-daemon</code>)은 아래 리눅스 가상 머신 내부에서 직접 실행됩니다.
           </p>
           <div class="intent-planes">
             <div class="intent-plane intent-plane-core">
               <span class="pipe-step">1 · 단일 실측 실행 가상 머신 (UTM 1대 고정)</span>
               <strong><code>ebpf-wire-to-code-tracer</code> (Rocky Linux 9.8 aarch64)</strong>
-              <p>UTM 가상 머신 <code>ebpf-wire-to-code-tracer-v2.0.0-rocky9.8-5.14.0-687.10.1</code> (커널 <code>5.14.0-687.10.1.el9_8.0.1.aarch64</code>, <code>4 vCPU</code>) 안에서 <strong>Node.js v24.22.1 · 자바 가상 머신 OpenJDK 25.0.5 LTS · Python 3.9.25 · gcc 11.5.0 네이티브 C</strong>, <code>kray-daemon</code>, 100/100 랩, 7/7 셀프테스트를 실행했으며, <strong>이 가상 머신 안에서 실행한 결과만 실험 결과로 수록</strong>합니다.</p>
+              <p>UTM 가상 머신 <code>ebpf-wire-to-code-tracer-v2.0.0-rocky9.8-5.14.0-687.10.1</code> (커널 <code>5.14.0-687.10.1.el9_8.0.1.aarch64</code>, <code>4 vCPU</code>, <code>4.5 GiB RAM</code>) 안에서 <strong>Node.js v24.22.1 · 자바 가상 머신 OpenJDK 25.0.5 LTS · Python 3.9.25 · gcc 11.5.0 네이티브 C</strong>, <code>kray-daemon</code>, 100/100 랩, 7/7 셀프테스트를 실행했으며, <strong>이 가상 머신 안에서 실행한 결과만 실험 결과로 수록</strong>합니다.</p>
             </div>
             <div class="intent-plane">
               <span class="pipe-step">2 · 제어 평면 · 녹화 단말 (macOS 호스트)</span>
               <strong><code>kray --host ebpf-wire-to-code-tracer</code> + <code>vhs</code></strong>
               <p>macOS 호스트에서는 무의존 <code>Python 3.9+</code> 제어 평면, <code>SSH ControlMaster</code> 스트리밍, 오프라인 22/30 프로토콜 해부(<code>kray proto</code>), <code>vhs</code> 터미널 녹화만 수행합니다(macOS 자체 커널에는 리눅스 eBPF가 없어 직접 적재 불가).</p>
             </div>
-            <div class="intent-plane">
-              <span class="pipe-step">3 · 필수 커널 요건 및 미검증 환경 경계</span>
-              <strong>Ubuntu 미보유 · 미검증 · M:N 다중화 보류</strong>
-              <p>필수 요건: <code>CONFIG_DEBUG_INFO_BTF=y</code>, <code>skb:kfree_skb rx_sk</code>, <code>root</code> 또는 <code>CAP_BPF+CAP_PERFMON+CAP_NET_ADMIN</code>. <strong>로컬에 Ubuntu 가상 머신이 없으므로 Ubuntu 실커널 동작은 본 실험에서 미검증(결과 제외)</strong>이며, 바닐라 Linux <code>5.8~6.10</code>은 적재 불가, <code>M:N</code> 코루틴 다중화는 보류입니다.</p>
+            <div class="intent-plane intent-plane-warn">
+              <span class="pipe-step">3 · 핵심 한계 및 미검증 환경 경계</span>
+              <div><span class="chip chip-warn">M:N 아직 미지원 · Ubuntu 미검증</span></div>
+              <strong>1:1 OS 스레드·순차 요청 한정 (<code>v2.0.3</code>)</strong>
+              <p><strong><code>M:N</code> 사용자 공간 다중화</strong>(Go <code>goroutine</code> · Rust <code>Tokio</code> · Java 21+ <code>Virtual Thread</code> · Java <code>WebFlux/Netty</code> · Node.js <code>libuv</code> 동시 인터리빙 · Python <code>asyncio / FastAPI / Uvicorn</code> 동시 코루틴)와 HTTP/2 다중 스트림은 <strong>아직 미지원(보류 · <code>ADR-02 Proposed</code>)</strong>입니다. 로컬에 Ubuntu 가상 머신이 없어 <strong>Ubuntu는 미검증</strong>이며, 바닐라 Linux <code>5.8~6.10</code>은 적재 불가입니다. <a class="inline-link" href="#limits">상세 한계 표 보기 →</a></p>
             </div>
           </div>
         </div>
@@ -77,30 +79,31 @@
         <div class="hero-cta-row">
           <a class="btn-primary-link" href="#scenarios">실커널 실행 GIF 8종 보기</a>
           <a class="btn-ghost" href="#learning">3단계 학습 (이론 → 사용하기 → 제작하기)</a>
+          <a class="btn-ghost" href="#limits">지원 한계 · M:N 미지원 확인</a>
           <a class="btn-ghost" href="#protocols">100/100 전수 검증 증빙 보기</a>
           <a class="btn-ghost" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">docs/README.md 원문</a>
         </div>
 
         <div class="kpi-grid" aria-label="kray 핵심 정량 지표">
           <div class="kpi-card">
-            <span class="kpi-value" id="kpi-bpf-progs">-</span>
-            <span class="kpi-label">커널 BPF 프로그램 (<span id="kpi-bpf-mods">-</span>개 모듈 · <span id="kpi-bpf-maps">-</span>개 맵)</span>
+            <span class="kpi-value" id="kpi-bpf-progs">54개</span>
+            <span class="kpi-label">커널 BPF 프로그램 (<span id="kpi-bpf-mods">6</span>개 모듈 · <span id="kpi-bpf-maps">24</span>개 맵)</span>
           </div>
           <div class="kpi-card kpi-accent">
-            <span class="kpi-value" id="kpi-suppression">-</span>
-            <span class="kpi-label">Always-On 링버퍼 억제율 (7계층 log2 히스토그램)</span>
+            <span class="kpi-value" id="kpi-suppression">95.49%</span>
+            <span class="kpi-label">통제 실험 억제율 (정상 고속 요청 100% 억제 · 5건 실증 83.9~91.4%)</span>
           </div>
           <div class="kpi-card kpi-accent">
-            <span class="kpi-value" id="kpi-bpf-cpu">-</span>
-            <span class="kpi-label">실커널 1,000 RPS 전체 BPF CPU (18맵 기준선 <span id="kpi-memlock">-</span>)</span>
+            <span class="kpi-value" id="kpi-bpf-cpu">2.209%</span>
+            <span class="kpi-label">실커널 1,000 RPS 전체 BPF CPU (<span id="kpi-memlock-maps">18</span>맵 기준선 <span id="kpi-memlock">21.21 MiB</span>)</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-value" id="kpi-protos">-</span>
+            <span class="kpi-value" id="kpi-protos">22 / 30</span>
             <span class="kpi-label">오프라인 프로토콜 해부기 (핵심 / 전체 카탈로그)</span>
           </div>
           <div class="kpi-card kpi-accent">
-            <span class="kpi-value" id="kpi-labs">-</span>
-            <span class="kpi-label">단일 가상 머신 랩 전수 통과 (외부 원전 <span id="kpi-refs">-</span>건)</span>
+            <span class="kpi-value" id="kpi-labs">100 / 100</span>
+            <span class="kpi-label">단일 가상 머신 랩 전수 통과 (외부 원전 <span id="kpi-refs">116</span>건)</span>
           </div>
         </div>
 
@@ -129,10 +132,56 @@
     <section id="architecture" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <h2>Wire-to-Code 커널 관측 아키텍처와 4대 설계 원칙</h2>
+          <h2>패킷 입구부터 출구까지: 단일 <code>req_id</code> 추적 흐름과 4대 설계 원칙</h2>
           <p>
-            SoftIRQ 수신 문맥과 프로세스 실행 문맥 사이의 단절을 커널 맵 사슬로 잇고,
-            정상 트래픽의 관측자 효과를 억제하면서 꼬리 지연과 패킷 드롭의 물리 원인을 정확히 귀속하도록 설계했습니다.
+            대표 예시(“클라이언트는 100ms, 서버 로그는 2ms”)처럼 서버 코드 바깥 커널 구간에 숨은 시간을 잡기 위해,
+            패킷이 커널에 처음 들어오는 순간 64비트 번호표(<code>req_id</code>) 1장을 채번해 6단계 맵 사슬로 끝까지 추적합니다.
+          </p>
+        </div>
+
+        <div class="intent-panel" aria-label="패킷 입구에서 출구까지 6단계 측정 흐름">
+          <div class="intent-head">
+            <span class="scenario-badge">End-to-End Packet Flow</span>
+            <strong>패킷 1개가 들어와 응답이 나갈 때까지 어디를 어떻게 측정하는가 (단일 <code>req_id</code> 6단계)</strong>
+          </div>
+          <p class="intent-lead">
+            애플리케이션 로그는 <strong>③ 단계에서 스레드가 <code>read()</code>를 부른 뒤 ⑤ 단계가 끝날 때까지(예시 2ms)</strong>만 잽니다.
+            <code>kray</code>는 커널 입구 ①부터 물리 송신 출구 ⑥까지 같은 <code>req_id</code>로 구간별 나노초를 모두 이어 붙입니다.
+          </p>
+          <div class="flow-grid">
+            <div class="flow-step">
+              <span class="pipe-step">① 입구 도착 · L2 NIC</span>
+              <strong>번호표(<code>req_id</code>) 채번</strong>
+              <p><code>xdp_ingress_filter</code> 또는 <code>netif_receive_skb</code>가 IP:Port 4-튜플로 <code>req_id</code>와 도착 시각을 기록합니다.</p>
+            </div>
+            <div class="flow-step">
+              <span class="pipe-step">② 커널 스택 · L3 → L4</span>
+              <strong>라우팅·드롭·재전송 귀속</strong>
+              <p><code>ip_rcv</code>·<code>tcp_v4_rcv</code>가 지연을 누적하고, 드롭(<code>kfree_skb</code>)·재전송 시 같은 <code>req_id</code>에 사유를 찍습니다.</p>
+            </div>
+            <div class="flow-step">
+              <span class="pipe-step">③ 수신 버퍼 · L4.5/L5</span>
+              <strong><code>sk_rcvbuf</code> 방치 시간 측정</strong>
+              <p>앱이 <code>tcp_recvmsg</code>로 꺼낼 때 버퍼 체류 시간(<code>dwell_ns</code>)을 계산하고 <code>req_id</code>를 스레드(<code>tid</code>)·소켓(<code>sk</code>)에 넘깁니다.</p>
+            </div>
+            <div class="flow-step">
+              <span class="pipe-step">④ 락·스케줄러 · L5/L6</span>
+              <strong>페이지 폴트 · 핸드오프 · 런큐</strong>
+              <p><code>handle_mm_fault</code>, 디스크 I/O, 64슬롯 워커 핸드오프(<code>futex</code>/<code>sched_waking</code>), <code>runqlat</code>, <code>Off-CPU</code>를 누적합니다.</p>
+            </div>
+            <div class="flow-step">
+              <span class="pipe-step">⑤ 사용자 처리 · L7</span>
+              <strong>App Gap 또는 네이티브 Uprobe</strong>
+              <p>Uprobe 미지정 시 <code>recv→send</code> 간격(<code>L7 App Processing Gap</code>)으로, 네이티브 ELF <code>-b -s</code> 지정 시 순수 <code>On-CPU</code>로 분리합니다.</p>
+            </div>
+            <div class="flow-step">
+              <span class="pipe-step">⑥ 출구 송신 · Egress</span>
+              <strong>물리 송신 완료까지 완결</strong>
+              <p><code>tcp_sendmsg</code>가 소켓의 <code>req_id</code>를 송신 <code>sk_buff</code>에 넘겨 <code>__tcp_transmit_skb → ip_output → net_dev_xmit</code>까지 추적합니다.</p>
+            </div>
+          </div>
+          <p class="table-footnote">
+            ※ 단일 <code>req_id</code>의 3가지 정직한 예외: (1) TCP <code>SYN/FIN/ACK</code> 제어 패킷은 <code>0x0</code>으로 분리 · (2) <code>sock_req_map</code>은 <code>5초</code> TTL 적용 · (3) <code>M:N</code> 동시 인터리빙은 동일 <code>tid</code> 덮어쓰기로 아직 미지원(<a class="inline-link" href="#limits">한계 절 참조</a>).
           </p>
         </div>
 
@@ -154,7 +203,7 @@
             <div class="intent-plane intent-plane-core">
               <span class="pipe-step">Plane 2 · Kernel BPF Engine</span>
               <strong>커널 계측 평면 (6모듈 · 54프로그램 · 24맵)</strong>
-              <p><code>CO-RE</code> BTF 재배치, 7계층×32버킷 <code>log2</code> 히스토그램, 6계층 인과 백필, <code>QUEUE_PURGE</code> 정상 종료 필터, <code>kray-daemon</code> 자기 깨움 제외를 커널 안에서 수행합니다.</p>
+              <p><code>CO-RE</code> BTF 재배치, 7계층×32버킷 <code>log2</code> 히스토그램, 7슬롯 인과 백필, <code>QUEUE_PURGE</code> 정상 종료 필터, <code>kray-daemon</code> 자기 깨움 제외를 커널 안에서 수행합니다.</p>
             </div>
             <div class="intent-plane">
               <span class="pipe-step">Plane 3 · Static Data Daemon</span>
@@ -182,14 +231,14 @@
           <article class="arch-card">
             <div class="arch-card-head">
               <span class="scenario-badge">Principle 02</span>
-              <span class="chip chip-pass">Always-On · 95.49% 억제</span>
+              <span class="chip chip-pass">Always-On · 정상 100% 억제</span>
             </div>
             <h3>커널 내 log2 히스토그램 + Tail Exemplar 인과 역추적</h3>
             <p class="arch-summary">
               <strong>문제:</strong> 모든 패킷을 링버퍼로 올리면 트레이서가 CPU를 잠식하고, 사용자 공간에서 사후 필터링하면 느린 요청의 앞선 홉이 잘립니다.
             </p>
             <p class="arch-apply">
-              <strong>해법:</strong> 정상 요청은 <code>BPF_PERCPU_ARRAY</code> 7계층×32버킷 히스토그램에만 누적하고, 임계치 초과·드롭·재전송·RST 순간에만 보관된 인그레스 홉을 한꺼번에 역추적 방출합니다.
+              <strong>해법:</strong> 정상 고속 요청은 <code>BPF_PERCPU_ARRAY</code> 7계층×32버킷 히스토그램에만 누적(링버퍼 <code>0 B</code>; 통제 250+5 <code>95.49%</code> · 5건 실증 <code>83.9~91.4%</code>)하고, 임계치 초과·드롭·재전송·RST 순간에만 보관된 인그레스 홉을 역추적 방출합니다.
             </p>
           </article>
 
@@ -203,7 +252,7 @@
               <strong>문제:</strong> Uprobe 없이 느린 웹 서버를 볼 때 <code>recv→send</code> 지연을 <code>L5</code>에 합산하거나 정상 종료 <code>QUEUE_PURGE</code>를 패킷 드롭으로 오판하기 쉽습니다.
             </p>
             <p class="arch-apply">
-              <strong>해법:</strong> <code>KRAY_STAT_SLOT_APP_GAP(8)</code>과 <code>L7_APP</code> 히스토그램 슬롯을 분리하고, CO-RE <code>bpf_core_enum_value</code>로 정상 종료 <code>QUEUE_PURGE</code>만 정밀 제외합니다.
+              <strong>해법:</strong> <code>KRAY_STAT_SLOT_APP_GAP(8)</code>, <code>L7_APP</code> 히스토그램 슬롯, Python <code>L7_APP_PROCESSING_GAP</code>을 일관 분리하고, CO-RE <code>enum skb_drop_reason___kray</code>로 정상 종료 <code>QUEUE_PURGE</code>만 정밀 제외합니다.
             </p>
           </article>
 
@@ -226,12 +275,12 @@
           <figure class="arch-diagram-card">
             <figcaption class="arch-diagram-caption">
               <strong>다이어그램 1 · L2~L7 Wire-to-Code 단일 req_id 전파 및 Always-On 커널 내 히스토그램 파이프라인</strong>
-              <span>SoftIRQ 수신(L2~L4) → 프로세스 경계(L4.5~L5) → 64슬롯 핸드오프(L6) → Uprobe/앱 처리(L7) → 송신(Egress) → 2단 커널 집계</span>
+              <span>SoftIRQ 수신(L2~L4) → 프로세스 경계(L4.5~L5) → 64슬롯 핸드오프(L6) → Uprobe/앱 처리(L7) → 송신(Egress) → 2단 커널 집계 → 사용자 공간 판정</span>
             </figcaption>
             <div class="arch-svg-wrap">
-              <svg class="arch-svg" viewBox="0 0 1120 432" role="img" aria-labelledby="svg-arch-1-title svg-arch-1-desc">
+              <svg class="arch-svg" viewBox="0 0 1120 448" role="img" aria-labelledby="svg-arch-1-title svg-arch-1-desc">
                 <title id="svg-arch-1-title">L2~L7 Wire-to-Code 단일 req_id 전파 및 Always-On 히스토그램 다이어그램</title>
-                <desc id="svg-arch-1-desc">네트워크 수신 L2 XDP/Netif에서 채번된 64비트 req_id가 L3 IP, L4 TCP/kfree_skb, L4.5 sk_rcvbuf 체류 및 L5 시스콜, L6 64슬롯 핸드오프와 스케줄러, L7 Uprobe 및 앱 처리 구간, Egress 송신까지 전파되며, Always-On 모드에서 7계층 32버킷 log2 히스토그램과 꼬리 지연 역추적 백필을 거쳐 4 MiB BPF 링버퍼로 전달되는 구조도입니다.</desc>
+                <desc id="svg-arch-1-desc">네트워크 수신 L2 XDP/Netif에서 채번된 64비트 req_id가 L3 IP, L4 TCP/kfree_skb, L4.5 sk_rcvbuf 체류 및 L5 시스콜, L6 64슬롯 핸드오프와 스케줄러, L7 Uprobe 및 앱 처리 구간, Egress 송신까지 전파되며, Always-On 모드에서 7계층 32버킷 log2 히스토그램과 7슬롯 꼬리 지연 역추적 백필, 4 MiB BPF 링버퍼를 거쳐 사용자 공간 kray-daemon과 kray CLI로 전달되는 구조도입니다.</desc>
                 <defs>
                   <marker id="kray-arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                     <path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-accent"/>
@@ -285,7 +334,7 @@
                 <text x="964" y="114" class="svg-code">tcp_sendmsg</text>
                 <text x="964" y="131" class="svg-code">net_dev_xmit</text>
 
-                <line x1="560" y1="144" x2="560" y2="180" class="svg-edge-pass" marker-end="url(#kray-arrow-pass)"/>
+                <line x1="560" y1="162" x2="560" y2="180" class="svg-edge-pass" marker-end="url(#kray-arrow-pass)"/>
 
                 <rect x="16" y="184" width="1088" height="122" rx="14" class="svg-band"/>
                 <text x="34" y="208" class="svg-band-label">ALWAYS-ON IN-KERNEL 2-STAGE ENGINE · 24 BPF MAPS (LRU 12 · PERCPU 7 · ARRAY 4 · RINGBUF 1)</text>
@@ -293,12 +342,12 @@
                 <rect x="34" y="222" width="320" height="68" rx="10" class="svg-box svg-box-pass"/>
                 <text x="48" y="244" class="svg-box-title">1단: 무잠금 7계층×32버킷 log2 히스토그램</text>
                 <text x="48" y="263" class="svg-code">layer_hist_map (BPF_PERCPU_ARRAY)</text>
-                <text x="48" y="280" class="svg-box-sub">정상 고속 요청 94~98% 억제 (링버퍼 0 B 전송)</text>
+                <text x="48" y="280" class="svg-box-sub">정상 고속 요청 100% 억제 (통제 95.49% · 5건 83.9~91.4%)</text>
 
                 <line x1="354" y1="256" x2="394" y2="256" class="svg-edge-warn" marker-end="url(#kray-arrow-warn)"/>
 
                 <rect x="400" y="222" width="332" height="68" rx="10" class="svg-box svg-box-warn"/>
-                <text x="414" y="244" class="svg-box-title">2단: Tail Exemplar 6계층 인과 역추적</text>
+                <text x="414" y="244" class="svg-box-title">2단: Tail Exemplar 7슬롯 인과 역추적</text>
                 <text x="414" y="263" class="svg-code">req_exemplar_map (임계치 / DROP / RETRANS / RST)</text>
                 <text x="414" y="280" class="svg-box-sub">Keep-Alive 분할 쓰기 보호 · 앞선 인그레스 홉 복원</text>
 
@@ -309,18 +358,20 @@
                 <text x="792" y="263" class="svg-code">struct kray_event_t (MPSC 전역 순서 보존)</text>
                 <text x="792" y="280" class="svg-box-sub">cgroup v2 저메모리(&lt;64 MiB) 시 1 MiB 자동 축소</text>
 
-                <rect x="16" y="324" width="1088" height="94" rx="14" class="svg-band"/>
-                <text x="34" y="348" class="svg-band-label">USER SPACE CONSUMPTION &amp; DETERMINISTIC VERDICT (AArch64 ACQUIRE BARRIER)</text>
+                <line x1="560" y1="306" x2="560" y2="334" class="svg-edge-accent" marker-end="url(#kray-arrow-accent)"/>
 
-                <rect x="34" y="360" width="516" height="44" rx="9" class="svg-box svg-box-pass"/>
-                <text x="50" y="380" class="svg-box-title">kray-daemon (musl -static ~1.9 MiB · 공유 라이브러리 0개)</text>
-                <text x="50" y="396" class="svg-code">dmb ishld · 9-Slot 요약(L5 Socket vs L7 App Gap) · p50/p95/p99/p999</text>
+                <rect x="16" y="338" width="1088" height="96" rx="14" class="svg-band"/>
+                <text x="34" y="362" class="svg-band-label">USER SPACE CONSUMPTION &amp; DETERMINISTIC VERDICT (AArch64 ACQUIRE BARRIER)</text>
 
-                <line x1="550" y1="382" x2="588" y2="382" class="svg-edge-pass" marker-end="url(#kray-arrow-pass)"/>
+                <rect x="34" y="374" width="516" height="46" rx="9" class="svg-box svg-box-pass"/>
+                <text x="50" y="394" class="svg-box-title">kray-daemon (musl -static ~1.9 MiB · 공유 라이브러리 0개)</text>
+                <text x="50" y="411" class="svg-code">dmb ishld · 9-Slot 요약(L5 Socket vs L7 App Gap) · p50/p95/p99/p999</text>
 
-                <rect x="594" y="360" width="492" height="44" rx="9" class="svg-box svg-box-accent"/>
-                <text x="610" y="380" class="svg-box-title">kray CLI (Python 3.9+ 무의존성 제어 평면)</text>
-                <text x="610" y="396" class="svg-code">JSONL 파이프 · ai_diagnosis.json · SVG/HTML 대시보드 · 원격 SSH</text>
+                <line x1="550" y1="397" x2="588" y2="397" class="svg-edge-pass" marker-end="url(#kray-arrow-pass)"/>
+
+                <rect x="594" y="374" width="492" height="46" rx="9" class="svg-box svg-box-accent"/>
+                <text x="610" y="394" class="svg-box-title">kray CLI (Python 3.9+ 무의존성 제어 평면)</text>
+                <text x="610" y="411" class="svg-code">JSONL 파이프 · ai_diagnosis.json · SVG/HTML 대시보드 · 원격 SSH</text>
               </svg>
             </div>
           </figure>
@@ -402,7 +453,7 @@
           <h2>실사용 커널 · 명령줄 실행 시나리오 <span id="heading-scenarios">8</span>종 (실제 터미널 녹화)</h2>
           <p>
             선언형 녹화 스크립트(<code>tapes/*.tape</code>)로 Rocky Linux 9.8 가상 머신(<code>ebpf-wire-to-code-tracer</code>)의 실제 출력을 녹화했습니다.
-            <strong>시나리오 02~05</strong>는 모의 서버(<code>mock_server</code>) 없이 실제 Node.js · 자바 가상 머신(<code>OpenJDK 25.0.5</code>) · 네이티브 C · Python 서버를 실행했으며,
+            <strong>시나리오 02~05</strong>는 모의 서버(<code>mock_server</code>) 없이 실제 Node.js · 자바 가상 머신(<code>OpenJDK 25.0.5 LTS</code>) · 네이티브 C · Python 서버(1:1 OS 스레드·순차 HTTP/1.1 기준)를 실행했으며,
             <strong>시나리오 01 · 08</strong>은 사전 진단·프로덕션 명령줄 계약을,
             <strong>시나리오 06~07</strong>은 100대 랩 하네스(<code>mock_server</code> + <code>test_progs</code>)와 오프라인 프로토콜 해부를 실증합니다. 이미지를 누르면 원본 해상도로 확대됩니다.
           </p>
@@ -411,8 +462,8 @@
         <div class="catalog-controls">
           <div class="filter-pills" id="scenario-filter-pills" role="group" aria-label="시나리오 분류 필터">
             <button type="button" class="pill active" data-scenario-cat="all" aria-pressed="true">전체 (<span id="sc-count-all">8</span>)</button>
-            <button type="button" class="pill" data-scenario-cat="kernel-live" aria-pressed="false">실커널 · 비모의 (<span id="sc-count-kernel">3</span>)</button>
-            <button type="button" class="pill" data-scenario-cat="ai-diagnosis" aria-pressed="false">진단 · 대시보드 (<span id="sc-count-diag">1</span>)</button>
+            <button type="button" class="pill" data-scenario-cat="kernel-live" aria-pressed="false">실커널 추적 · 비모의 (<span id="sc-count-kernel">3</span>)</button>
+            <button type="button" class="pill" data-scenario-cat="ai-diagnosis" aria-pressed="false">Python 진단 · 비모의 (<span id="sc-count-diag">1</span>)</button>
             <button type="button" class="pill" data-scenario-cat="verify-100" aria-pressed="false">100/100 검증 (<span id="sc-count-verify">1</span>)</button>
             <button type="button" class="pill" data-scenario-cat="preflight" aria-pressed="false">사전 진단 (<span id="sc-count-preflight">1</span>)</button>
             <button type="button" class="pill" data-scenario-cat="proto-cli" aria-pressed="false">셀프테스트 · CLI (<span id="sc-count-proto">2</span>)</button>
@@ -455,7 +506,7 @@
         <h3 class="sub-heading">Stage 3 · 제작하기 (07~09장 — 커널 .bpf.c 프로브 · 정적 musl C 데몬 · 무의존 Python 제어 평면과 검증 게이트)</h3>
         <div id="learning-build-grid" class="learning-grid"></div>
 
-        <h3 class="sub-heading">엔지니어링 상세 명세 5대 기둥 (일반 원리 · v2.0.3 구현 · M:N 보류 경계 분리) 및 10권 마스터 아카이브</h3>
+        <h3 class="sub-heading">엔지니어링 상세 명세 5대 기둥 (일반 원리 · v<span id="pillars-version">2.0.3</span> 구현 · M:N 보류 경계 분리) 및 10권 마스터 아카이브</h3>
         <div id="pillars-grid" class="learning-grid"></div>
       </div>
     </section>
@@ -471,9 +522,9 @@
 
         <div class="catalog-controls">
           <div class="filter-pills" id="proto-tier-pills" role="group" aria-label="프로토콜 등급 필터">
-            <button type="button" class="pill active" data-proto-tier="all" aria-pressed="true">전체 (<span id="proto-pill-all">-</span>)</button>
-            <button type="button" class="pill" data-proto-tier="core" aria-pressed="false">핵심 22종 (<span id="proto-pill-core">-</span>)</button>
-            <button type="button" class="pill" data-proto-tier="extended" aria-pressed="false">확장 카탈로그 (<span id="proto-pill-ext">-</span>)</button>
+            <button type="button" class="pill active" data-proto-tier="all" aria-pressed="true">전체 (<span id="proto-pill-all">30</span>)</button>
+            <button type="button" class="pill" data-proto-tier="core" aria-pressed="false">핵심 (<span id="proto-pill-core">22</span>)</button>
+            <button type="button" class="pill" data-proto-tier="extended" aria-pressed="false">확장 카탈로그 (<span id="proto-pill-ext">8</span>)</button>
           </div>
           <label class="search-box">
             <span class="sr-only">프로토콜 이름·계층·포트 검색</span>
@@ -531,41 +582,143 @@
       </div>
     </section>
 
-    <section id="standards" class="section">
+    <section id="limits" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>실커널 검증 근거, 명시적 보류(M:N)·적용 한계(Limit) 및 정적 웹 보안 게이트</h2>
-          <p>무엇을 실제 런타임과 커널로 검증했고, 무엇을 의도적 보류 및 한계로 남겨 두었는지 정직하게 명시합니다.</p>
+          <h2>명확한 한계와 미지원 범위 (<code>v<span id="limits-version">2.0.3</span></code> · M:N 사용자 공간 다중화 아직 미지원)</h2>
+          <p>
+            <code>kray</code>가 현재 실커널에서 정격 지원하는 범위와, 아직 미지원이거나 의도적으로 보류·제외한 경계를 숨기지 않고 명시합니다.
+          </p>
+        </div>
+
+        <div class="intent-panel intent-panel-warn" aria-label="M:N 사용자 공간 다중화 아직 미지원 경고">
+          <div class="intent-head">
+            <span class="chip chip-warn">M:N NOT YET SUPPORTED · ADR-02 Proposed</span>
+            <strong>M:N 사용자 공간 다중화는 아직 미지원입니다 (v2.0.3 보류)</strong>
+          </div>
+          <p class="intent-lead">
+            현행 커널 상관 맵(<code>active_ctx_map[tid]</code>, <code>sock_req_map[sk]</code>)은 <strong>운영체제 커널 스레드(<code>TID</code>)와 소켓 1:1 매핑</strong>을 전제로 합니다.
+            커널 스케줄러 개입 없이 동일 운영체제 스레드 위에서 여러 비동기 요청이 번갈아 실행되는 아래 <strong>6대 <code>M:N</code> 런타임·모드</strong>는 아직 지원하지 않으며, 동시 부하 시 요청 간 <code>req_id</code> 교차 오염(Context Bleed)이 발생할 수 있습니다.
+          </p>
+          <div class="chip-row">
+            <span class="chip chip-warn">Go goroutine (runtime.g)</span>
+            <span class="chip chip-warn">Rust Tokio</span>
+            <span class="chip chip-warn">Java 21+ Virtual Thread</span>
+            <span class="chip chip-warn">Java WebFlux / Netty</span>
+            <span class="chip chip-warn">Node.js libuv 동시 인터리빙</span>
+            <span class="chip chip-warn">Python asyncio / FastAPI / Uvicorn 동시 코루틴</span>
+          </div>
+          <p class="table-footnote">
+            ※ 본 페이지의 Node.js · 자바 가상 머신(<code>OpenJDK 25.0.5 LTS</code>) · Python 실커널 녹화는 모두 <strong>1:1 OS 스레드 풀 또는 순차 HTTP/1.1 요청</strong> 기준으로 실측한 결과입니다. 설계 제안서:
+            <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 (Proposed)</a>
+          </p>
+        </div>
+
+        <div class="table-wrap">
+          <table class="catalog-table" aria-label="kray v2.0.3 지원 범위 및 미지원·보류 경계 대조표">
+            <thead>
+              <tr>
+                <th scope="col">구분</th>
+                <th scope="col">대상 런타임 · 프로토콜 · 환경</th>
+                <th scope="col">상태</th>
+                <th scope="col">동작 및 적용 경계</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>정격 지원</strong></td>
+                <td>1:1 OS 스레드(C/C++/Rust · Java Spring Tomcat / OpenJDK HttpServer 플랫폼 스레드) · 순차 HTTP/1.1(Node.js Keep-Alive 분할 쓰기 · Python WSGI/순차) · 64슬롯 워커 풀 핸드오프</td>
+                <td><span class="chip chip-pass">지원 · 실커널 검증</span></td>
+                <td>단일 가상 머신 <code>ebpf-wire-to-code-tracer</code>(Rocky Linux 9.8)에서 비모의 6/6 E2E 및 100/100 랩 통과</td>
+              </tr>
+              <tr>
+                <td><strong>M:N 다중화</strong></td>
+                <td>Go <code>goroutine</code> · Rust <code>Tokio</code> · Java 21+ <code>Virtual Thread</code> · Java <code>WebFlux/Netty</code> · Node.js <code>libuv</code> 동시 인터리빙 · Python <code>asyncio/FastAPI/Uvicorn</code> 동시 코루틴</td>
+                <td><span class="chip chip-warn">아직 미지원 · 보류</span></td>
+                <td>단일 <code>tid</code>에 다중 요청 중첩 시 <code>active_ctx_map[tid]</code> 덮어쓰기 발생 (<code>ADR-02 Proposed</code> 보류)</td>
+              </tr>
+              <tr>
+                <td><strong>다중 스트림 · TLS</strong></td>
+                <td>HTTP/2 · gRPC 단일 TCP 소켓 다중 스트림 인터리빙 · 라이브 커널 TLS 평문 복호화</td>
+                <td><span class="chip chip-warn">아직 미지원 · 보류</span></td>
+                <td><code>sock_req_map</code>은 <code>1 소켓 = 1 req_id</code> 구조; 오프라인 바이트 해부(<code>kray proto inspect http2/tls</code>)만 지원</td>
+              </tr>
+              <tr>
+                <td><strong>환경 · 커널</strong></td>
+                <td><strong>Ubuntu (로컬 VM 미보유)</strong> · 바닐라 <code>Linux 5.8~6.10</code>(<code>rx_sk</code> 부재) · 비특권 컨테이너 · <code>macOS</code> 로컬 커널 적재</td>
+                <td><span class="chip chip-warn">미검증 / 적재 불가</span></td>
+                <td>Ubuntu는 로컬 가상 머신 부재로 결과 제외 · 업스트림 <code>Linux 6.11+</code> 또는 RHEL/Rocky 9 백포트 커널 및 호스트/특권 권한 필요</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="standards-grid limits-grid">
+          <article class="std-card std-card-warn">
+            <h3>실행 환경 · 커널 적재 경계</h3>
+            <ul>
+              <li><strong>Ubuntu 실커널 미검증</strong>: 로컬 UTM에 Ubuntu 가상 머신이 없으므로 모든 실험·녹화·검증은 Rocky Linux 9.8(<code>ebpf-wire-to-code-tracer</code>) 1대만 기준으로 합니다.</li>
+              <li><strong>바닐라 Linux <code>5.8~6.10</code> 적재 불가</strong>: <code>skb:kfree_skb</code>가 <code>args-&gt;rx_sk</code>(Linux 6.11 도입 · RHEL 9.8 백포트)를 직접 참조합니다.</li>
+              <li><strong>권한 및 컨테이너 경계</strong>: 호스트 또는 특권 사이드카(<code>CAP_BPF</code> + <code>CAP_PERFMON</code> + <code>CAP_NET_ADMIN</code>)가 필요하며 <code>macOS</code>는 원격 SSH 제어와 오프라인 해부만 지원합니다.</li>
+            </ul>
+          </article>
+
+          <article class="std-card std-card-warn">
+            <h3>L7 · Always-On · 프로토콜 측정 경계</h3>
+            <ul>
+              <li><strong>L7 Uprobe 네이티브 ELF 전용</strong>: <code>-b -s</code>는 C/C++/Rust ELF 실행 파일·<code>.so</code> 전용(Java JIT · V8 · Python 함수 직접 부착 불가)이며 초당 <code>10,000</code>건 속도 제한이 작동합니다.</li>
+              <li><strong>라이브 스트림 프로토콜 표기</strong>: 커널 라이브 <code>kray-daemon</code>은 포트 <code>80</code>/<code>8080</code>만 휴리스틱 <code>HTTP</code>로 표기합니다(RFC 바이트 판별은 오프라인 <code>kray proto</code> 전용).</li>
+              <li><strong>히스토그램 · 맵 상한</strong>: <code>log2</code> 버킷 보간 근사, <code>req_exemplar_map</code> <code>8,192</code>(저메모리 <code>2,048</code>) LRU 상한, <code>sock_req_map</code> <code>5초</code> TTL, IPv6 32비트 XOR 폴딩 해시 경계가 존재합니다.</li>
+            </ul>
+          </article>
+
+          <article class="std-card std-card-warn">
+            <h3>벤치마크 · 메모리 해석 경계</h3>
+            <ul>
+              <li><strong>잠금 메모리 기준선</strong>: <code>21.21 MiB</code>는 18맵 기준선(<code>DRAFT-2</code>) 실측치이며, 현행 24맵(Always-On 6맵 포함)은 기본 <code>4 MiB</code> 링버퍼 및 <code>MemoryMax=96M</code> cgroup v2 <code>0 ENOMEM</code>으로 검증되었습니다.</li>
+              <li><strong>전수 54훅 ABABAB 꼬리 지연 주의</strong>: 4 vCPU VM 루프백 <code>1,000 RPS</code>에서 BPF CPU는 <code>2.209%</code>(&lt;3%)였으나 순수 서비스 지연 <code>p99.9</code>가 <code>2.442 → 5.000 ms</code>(<code>+104.78%</code>, <code>N=3 vs 3</code> 표본력·VM C-state 지터 포함)로 증가했습니다.</li>
+              <li>운영에서는 <code>-L</code> 선택 계층 격리와 <code>--always-on</code> 모드로 훅 수와 링버퍼 전송량을 줄이는 사용법을 권장합니다.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="standards" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>실커널 검증 근거 (Verify) 및 정적 웹 보안 · 문서 무결성 게이트</h2>
+          <p>모든 정량 수치는 단일 실측 가상 머신(<code>ebpf-wire-to-code-tracer</code>)과 자동화된 무결성 게이트로 검증하며, 미지원·보류 경계는 <a class="inline-link" href="#limits">위 한계 절</a>에 분리 명시했습니다.</p>
         </div>
 
         <div class="standards-grid">
           <article class="std-card">
-            <h3>실커널 · 4대 실제 런타임 검증 근거 (Verify · 단일 VM 고정)</h3>
+            <h3>실커널 · 4대 실제 런타임 검증 근거 (단일 VM 고정)</h3>
             <ul>
-              <li><strong>유일한 실측 실행 가상 머신 (UTM 1대 고정)</strong>: <code>ebpf-wire-to-code-tracer</code> (Rocky Linux 9.8, <code>5.14.0-687.10.1.el9_8.0.1.aarch64</code>, <code>4 vCPU</code>) — 본 페이지의 모든 실험·녹화·검증 결과는 이 가상 머신 안에서 직접 실행한 실측값입니다.</li>
+              <li><strong>유일한 실측 가상 머신 (UTM 1대 고정)</strong>: <code>ebpf-wire-to-code-tracer</code> (Rocky Linux 9.8, <code>5.14.0-687.10.1.el9_8.0.1.aarch64</code>, <code>4 vCPU</code>) — 모든 실험·녹화·검증 결과의 유일한 실행 환경입니다.</li>
               <li><strong>비모의(Non-Mock) 6단계 실사용 E2E</strong>: <code>scripts/verify_real_usage_e2e.py</code> — <code>doctor</code> · <strong>Node.js v24.22.1</strong> · <strong>자바 가상 머신 (OpenJDK 25.0.5 LTS)</strong> · <strong>Python 3.9.25 live agent</strong> · <strong>즉석 컴파일 Native C Uprobe</strong> · CLI 계약 및 누수 0건 (<strong>6/6 PASS</strong>)</li>
               <li><strong>100대 랩 전수 실행</strong>: <code>kray --host ebpf-wire-to-code-tracer verify all-100 --live</code> <strong>100/100 PASS</strong> (실커널 <code>mock_server</code> 추적 59 · C 셀프테스트 7 · 에이전트 라이브 5 · 호스트 실증 6 · 오프라인 프로토콜 23)</li>
-              <li><strong>SLA 성적표 (동일 가상 머신 실측)</strong>: 1,000 RPS <code>2.209%</code> BPF CPU · 18맵 기준선 <code>21.21 MiB</code> 잠금 메모리 · <code>kretprobe nmissed == 0</code></li>
+              <li><strong>서비스 수준 협약 성적표</strong>: 1,000 RPS <code>2.209%</code> BPF CPU · 18맵 기준선 <code>21.21 MiB</code> 잠금 메모리 · <code>kretprobe nmissed == 0</code> · <code>FAIL-01~08</code> <code>160/160 PASS</code></li>
             </ul>
           </article>
 
           <article class="std-card">
-            <h3>미검증 환경 · 명시적 보류 및 적용 경계 (Limit &amp; Deferred)</h3>
-            <ul>
-              <li><strong>Ubuntu 및 타 리눅스 배포판 실커널 — 본 실험에서 미검증</strong>: 로컬에 Ubuntu 가상 머신이 없으므로 Ubuntu 커널 동작은 본 실험·검증 결과로 주장하지 않습니다.</li>
-              <li><strong><code>M:N</code> 사용자 공간 다중화 및 코루틴 귀속 — 명시적 보류 (Deferred · <code>ADR-02 Proposed</code>)</strong>: 동일 운영체제 스레드(<code>TID</code>) 위에서 코루틴이 교체되는 Go <code>runtime.g</code> · Rust <code>Tokio</code> · 자바 <code>Virtual Thread</code> 내부 코루틴 귀속과 HTTP/2 단일 소켓 다중 스트림 인터리빙 분리는 현행 <code>v2.0.3</code>에서 보류 상태로 유지합니다(1:1 운영체제 스레드 모델만 정격 지원).</li>
-              <li><code>skb:kfree_skb rx_sk</code> 백포트가 없는 바닐라 Linux <code>5.8~6.10</code> 커널 및 비특권 컨테이너 내부 단독 적재 불가 (호스트 또는 특권 사이드카 필요)</li>
-              <li><code>-b/-s</code> 미지정 시 앱 내부 함수 대신 <code>L7 (App Processing Gap: recv-&gt;send)</code> 구간으로 집계</li>
-            </ul>
-          </article>
-
-          <article class="std-card">
-            <h3>정적 웹 보안 · 문서 무결성 게이트</h3>
+            <h3>정적 웹 보안 (OWASP ASVS) 게이트</h3>
             <ul>
               <li>엄격한 <code>Content-Security-Policy</code> (외부 스크립트·폰트·스타일·이미지 로드 0건)</li>
               <li><code>docs/app.js</code> 내 <code>innerHTML</code> · <code>eval</code> · 인라인 이벤트 핸들러 0건 (순수 DOM API만 사용)</li>
-              <li><code>scripts/build_site.py --check --strict --json</code>: 코드 정본 동기화 · 8종 GIF89a 구조 · 100/100 증빙 JSON · 로컬 홈 경로 유출 0건 검증</li>
-              <li><code>test_scen_105</code>: 3단계 학습 커리큘럼(<code>docs/learning/01..09</code>) 포함 전 문서 코드 줄·심볼 앵커 자동 검증</li>
+              <li><code>docs/favicon.svg</code> · <code>docs/data.js</code> 스크립트 탈출(<code>&lt;/</code>, <code>&lt;!--</code>, <code>U+2028/2029</code>) 자동 차단</li>
+              <li>모든 외부 링크는 본 저장소 allowlist + <code>rel="noopener noreferrer"</code> 강제</li>
+            </ul>
+          </article>
+
+          <article class="std-card">
+            <h3>문서 · 코드 · 녹화 4중 무결성 게이트</h3>
+            <ul>
+              <li><code>scripts/build_site.py --check --strict --json</code>: 코드 정본 동기화 · 내부 앵커 검증 · 8종 GIF89a 구조 · 100/100 증빙 JSON · <code>docs/</code> 전체 개인 홈 경로 유출 0건 검증</li>
+              <li><code>test_scen_105</code>: 3단계 학습 커리큘럼(<code>docs/learning/01..09</code>)과 5대 명세 기둥 포함 전 문서 코드 줄·심볼 앵커 자동 검증</li>
+              <li><code>vhs validate tapes/*.tape</code> · <code>node --check docs/app.js docs/data.js</code> · <code>docsync check --strict .</code></li>
+              <li><code>tests/test_advanced_quality.py</code>: 아키텍처 적합도 함수(<code>FF-01..09</code>) 및 변이 점수 검증</li>
             </ul>
           </article>
         </div>
@@ -578,7 +731,7 @@
       <p>
         <strong>coralstay / ebpf-wire-to-code-tracer (<code>kray</code>)</strong> · License: <code>GPL-2.0-only</code> ·
         <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">학습 문서 허브</a> ·
-        <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3" target="_blank" rel="noopener noreferrer">Release v2.0.3</a>
+        <a id="footer-release-link" class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3" target="_blank" rel="noopener noreferrer">Release v2.0.3</a>
       </p>
       <p id="footer-meta"></p>
     </div>
@@ -586,7 +739,7 @@
 
   <dialog id="gif-lightbox" class="lightbox" aria-labelledby="lightbox-title">
     <div class="lightbox-head">
-      <strong id="lightbox-title"></strong>
+      <h2 id="lightbox-title" class="dialog-title"></h2>
       <button type="button" id="lightbox-close" class="btn-ghost">닫기</button>
     </div>
     <img id="lightbox-img" alt="">
@@ -594,7 +747,7 @@
 
   <dialog id="doc-reader-dialog" class="doc-reader-dialog" aria-labelledby="doc-reader-title">
     <div class="lightbox-head">
-      <strong id="doc-reader-title"></strong>
+      <h2 id="doc-reader-title" class="dialog-title"></h2>
       <div class="lightbox-head-actions">
         <a id="doc-reader-github" class="btn-primary-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">GitHub 원문 보기</a>
         <button type="button" id="doc-reader-close" class="btn-ghost">닫기</button>

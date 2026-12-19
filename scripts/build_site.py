@@ -178,7 +178,13 @@ def _load_existing_samples() -> dict[str, str]:
 
 
 def _render_data_js(dataset: dict[str, Any]) -> str:
-    encoded = json.dumps(dataset, ensure_ascii=False, indent=2).replace("</", "<\\/")
+    encoded = (
+        json.dumps(dataset, ensure_ascii=False, indent=2)
+        .replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
     return f"{DATA_JS_PREFIX}{encoded};\n"
 
 

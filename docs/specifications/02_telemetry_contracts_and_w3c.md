@@ -54,8 +54,8 @@ struct __attribute__((packed)) kray_event_t {
     u32 pid;           /* [Bytes 32..35] 프로세스 ID (TGID) */
     u32 tid;           /* [Bytes 36..39] 커널 스레드 ID (TID) */
     u32 parent_tid;    /* [Bytes 40..43] 스레드 핸드오프 시 깨워 준 원본 스레드 ID (없으면 0) */
-    u32 src_ip;        /* [Bytes 44..47] 출발지 IPv4 (네트워크 바이트 순서) 또는 IPv6 해시 키 */
-    u32 dst_ip;        /* [Bytes 48..51] 목적지 IPv4 (네트워크 바이트 순서) 또는 IPv6 해시 키 */
+    u32 src_ip;        /* [Bytes 44..47] 출발지 IPv4 (네트워크 바이트 순서) 또는 32비트 XOR 폴딩 IPv6 키(fold_ipv6_addr32; 대칭 워드 충돌 한계 존재) */
+    u32 dst_ip;        /* [Bytes 48..51] 목적지 IPv4 (네트워크 바이트 순서) 또는 32비트 XOR 폴딩 IPv6 키 */
     u16 src_port;      /* [Bytes 52..53] 출발지 포트 (호스트 바이트 순서) */
     u16 dst_port;      /* [Bytes 54..55] 목적지 포트 (호스트 바이트 순서) */
     u8  layer_type;    /* [Byte  56]     1..6 (enum kray_layer_e) */

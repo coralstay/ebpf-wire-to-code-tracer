@@ -4595,9 +4595,9 @@ cc -O2 -Wall -Wextra -Wno-unused-parameter -shared -fPIC -I. kernel_sim_harness.
 ```text
 [flynn_macpro@ebpf-vm]$ ./krayctl selftest l4
 Traceback (most recent call last):
-  File "/home/rocky/ebpf-wire-to-code-tracer-v2.0.0/./krayctl", line 28, in <module>
+  File "~/ebpf-wire-to-code-tracer-v2.0.0/./krayctl", line 28, in <module>
     from kray.verify_scenarios import run_verify
-  File "/home/rocky/ebpf-wire-to-code-tracer-v2.0.0/kray/verify_scenarios.py", line 18, in <module>
+  File "~/ebpf-wire-to-code-tracer-v2.0.0/kray/verify_scenarios.py", line 18, in <module>
     def _lookup_scenario(token: str) -> dict | None:
 TypeError: unsupported operand type(s) for |: 'type' and 'NoneType'
 ```

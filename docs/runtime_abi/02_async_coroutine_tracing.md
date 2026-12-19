@@ -11,7 +11,7 @@
 
 전통적인 1:1 스레드 모델(Tomcat 플랫폼 스레드, C/C++ 워커 풀)에서는 요청 1개가 OS 스레드 1개(`tid`)에 대응되거나, `futex`/`sched_waking`으로 다른 워커 `tid`에 넘겨지므로 `kray`의 `active_ctx_map[tid]` + 64슬롯 `pending_handoff_map`이 정확하게 작동합니다.
 
-반면 단일 OS 스레드 위에서 여러 비동기 요청이 번갈아 실행되는 M:N 런타임(Node.js `libuv`, Python `asyncio`, Java 21 Virtual Threads, Go `goroutine`)에서는 다음과 같은 인터리빙이 발생합니다:
+반면 단일 OS 스레드 위에서 여러 비동기 요청이 번갈아 실행되는 M:N 런타임(Node.js `libuv`, Python `asyncio`/FastAPI/Uvicorn, Java 21+ Virtual Threads, Java WebFlux/Netty, Go `goroutine`, Rust `Tokio`)에서는 다음과 같은 인터리빙이 발생합니다:
 
 ```text
 단일 OS 스레드 TID 1042 타임라인:

@@ -200,7 +200,7 @@ class TestAllCommandScenarios(unittest.TestCase):
         """Scenario 10: 'kray help test' prints test command synopsis and exits 0."""
         res = run_local("help test")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-test", res.stdout)
+        self.assertIn("kray-test", res.stdout)
 
     def test_scen_11_help_trace(self):
         """Scenario 11: 'kray help trace' prints trace command synopsis and exits 0."""
@@ -214,13 +214,13 @@ class TestAllCommandScenarios(unittest.TestCase):
         """Scenario 12: 'kray help proto' prints proto command synopsis and exits 0."""
         res = run_local("help proto")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-proto", res.stdout)
+        self.assertIn("kray-proto", res.stdout)
 
     def test_scen_13_help_selftest(self):
         """Scenario 13: 'kray help selftest' prints selftest synopsis and exits 0."""
         res = run_local("help selftest")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-selftest", res.stdout)
+        self.assertIn("kray-selftest", res.stdout)
 
     def test_scen_14_help_install(self):
         """Scenario 14: 'kray help install' prints install synopsis and exits 0."""
@@ -242,7 +242,7 @@ class TestAllCommandScenarios(unittest.TestCase):
         """Scenario 16: 'kray test -h' prints test help and exits 0."""
         res = run_local("test -h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-test", res.stdout)
+        self.assertIn("kray-test", res.stdout)
 
     def test_scen_17_trace_help_flag(self):
         """Scenario 17: 'kray trace -h' prints trace help and exits 0."""
@@ -254,25 +254,25 @@ class TestAllCommandScenarios(unittest.TestCase):
         """Scenario 18: 'kray proto -h' prints proto help and exits 0."""
         res = run_local("proto -h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-proto", res.stdout)
+        self.assertIn("kray-proto", res.stdout)
 
     def test_scen_19_selftest_help_flag(self):
         """Scenario 19: 'kray selftest -h' prints selftest help and exits 0."""
         res = run_local("selftest -h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-selftest", res.stdout)
+        self.assertIn("kray-selftest", res.stdout)
 
     def test_scen_20_sync_help_flag(self):
         """Scenario 20: 'kray sync -h' prints sync usage and exits 0."""
         res = run_local("sync -h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("Usage: krayctl sync", res.stdout)
+        self.assertIn("Usage: kray sync", res.stdout)
 
     def test_scen_21_build_help_flag(self):
         """Scenario 21: 'kray build -h' prints build usage and exits 0."""
         res = run_local("build -h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("Usage: krayctl build", res.stdout)
+        self.assertIn("Usage: kray build", res.stdout)
 
     def test_scen_22_install_help_flag(self):
         """Scenario 22: 'kray install -h' prints install help and exits 0."""
@@ -490,16 +490,16 @@ class TestAllCommandScenarios(unittest.TestCase):
     # --------------------------------------------------------------------------
 
     def test_scen_84_help_verify(self):
-        """Scenario 84: 'krayctl help verify' prints verify synopsis and exits 0."""
+        """Scenario 84: 'kray help verify' prints verify synopsis and exits 0."""
         res = run_local("help verify")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-verify", res.stdout)
+        self.assertIn("kray-verify", res.stdout)
 
     def test_scen_85_verify_help_flag(self):
-        """Scenario 85: 'krayctl verify -h' prints verify help and exits 0."""
+        """Scenario 85: 'kray verify -h' prints verify help and exits 0."""
         res = run_local("verify -h")
         self.assertEqual(res.returncode, EX_OK)
-        self.assertIn("krayctl-verify", res.stdout)
+        self.assertIn("kray-verify", res.stdout)
 
     def test_scen_86_verify_list(self):
         """Scenario 86: 'krayctl verify list' displays all 5 real-world verification scenarios."""

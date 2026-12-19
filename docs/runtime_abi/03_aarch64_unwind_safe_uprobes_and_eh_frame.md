@@ -34,7 +34,7 @@ AArch64 instructions are fixed 32-bit little-endian words (`insn_off % 4 == 0`).
 | **Conditional Tail-Call** | `B.<cond> <label>` | `(insn & 0xFF000010) == 0x54000000` | `imm19 = ((int32_t)(insn << 8)) >> 13`; `target = pc + imm19 * 4`. Under `-O2`, compilers emit conditional sibling tail-calls jumping outside `[func_start, func_end)`. |
 | **Compare & Branch Tail-Call** | `CBZ` / `CBNZ` | `(insn & 0x7E000000) == 0x34000000` | `imm19 = ((int32_t)(insn << 8)) >> 13`; `target = pc + imm19 * 4`. Exit iff `target` is outside `[func_start, func_end)`. |
 | **Test Bit & Branch Tail-Call** | `TBZ` / `TBNZ` | `(insn & 0x7E000000) == 0x36000000` | `imm14 = ((int32_t)(insn << 13)) >> 18`; `target = pc + imm14 * 4`. Exit iff `target` is outside `[func_start, func_end)`. |
-| **Indirect Tail-Call** | `BR Xn` / `BRAA` / `BRAB` | `(insn & 0xFFFFFC1F) == 0xD61F0000` | **Caution**: `BR Xn` is used for **both** indirect sibling tail-calls (`virtual` fn / PLT `X16`/`X17`) AND intra-function `switch` jump tables! Only treat `BR Xn` as a tail-call exit when `Rn == 16 \|\| Rn == 17` or immediately preceded by stack-frame epilogue (`LDP X29, X30, ...` / `AUTIASP`). |
+| **Indirect Tail-Call** | `BR Xn` *(현재 `BRAA`/`BRAB` 미매칭)* | `(insn & 0xFFFFFC1F) == 0xD61F0000` | **Caution**: `BR Xn` is used for **both** indirect sibling tail-calls (`virtual` fn / PLT `X16`/`X17`) AND intra-function `switch` jump tables! Only treat `BR Xn` as a tail-call exit when `Rn == 16 \|\| Rn == 17` or immediately preceded by stack-frame epilogue (`LDP X29, X30, ...` / `AUTIASP`). |
 
 ---
 
@@ -52,11 +52,11 @@ When a production binary or shared library (`.so`) is stripped (`strip --strip-u
    - `cie_id != 0`: **FDE (Frame Description Entry)**; its associated CIE is at `cie_offset_field_pos - cie_id`.
 3. Inside each **FDE** (immediately following `cie_id`):
    - **`pc_begin`**: Decoded according to `fde_encoding`:
-     - If `(enc & 0x0F) == DW_EH_PE_sdata4 (0x03)` and `(enc & 0x70) == DW_EH_PE_pcrel (0x10)`:
+     - If `(enc & 0x0F) == DW_EH_PE_sdata4 (0x0B)` and `(enc & 0x70) == DW_EH_PE_pcrel (0x10)`:
        `uint64_t func_vaddr = fde_field_vaddr + (int64_t)(*(int32_t *)ptr);`
    - **`pc_range`**: Decoded using `(enc & 0x0F)` (**without** `pcrel` base!):
      - For `sdata4`/`udata4`: `uint64_t func_size = *(uint32_t *)(ptr + 4);`
-   - Convert `func_vaddr` to ELF file offset via the containing `PT_LOAD` (`SHF_EXECINSTR`) segment:
+   - Convert `func_vaddr` to ELF file offset via the containing `PT_LOAD` (`PF_X`) segment (or `SHT_PROGBITS` / `SHF_EXECINSTR` section fallback):
      `func_file_off = func_vaddr - phdr.p_vaddr + phdr.p_offset`.
 
 ### 3.2 Practical Impact for `tracer_daemon`
@@ -77,7 +77,7 @@ When `collect_elf_func_ret_offsets(path, func_file_off, ...)` fails to find `sym
    - What if the **outermost** traced function (`depth 0`) throws an exception caught even higher up in `main()` / framework loop (which was NOT uprobe-attached)? Then `depth 0`'s `RET` uprobe ALSO never fires!
    - Guard on **next** `trace_uprobe_entry` (and on `kprobe__tcp_recvmsg` / `kretprobe__tcp_sendmsg`):
      - Record `fn_sp[0] = PT_REGS_SP(ctx)` at `depth 0` entry.
-     - If a new function entry observes `tctx->call_depth > 0` while `PT_REGS_SP(ctx) >= tctx->fn_sp[0]` (stack pointer has unwound at or above the previous root frame!), reset `tctx->call_depth = 0` before pushing the new frame.
+     - If a new function entry observes deferred post-send teardown (`tctx->req_id != 0 && tctx->in_target_sendmsg == 2 && tctx->fn_sp[0] != 0 && PT_REGS_SP(ctx) >= tctx->fn_sp[0]`, stack pointer has unwound at or above the previous root frame), reset `req_id`, `call_depth`, `in_target_sendmsg`, `handoff_state`, and `deferred_uprobe_mask` to `0` before pushing the new frame.
    - And in `kretprobe__tcp_sendmsg`: do **not** rely solely on `call_depth == 0` forever—pair `sock_req_map` with socket close (`inet_sock_set_state` -> `TCP_CLOSE`) or next ingress `tcp_recvmsg` so an unwound root frame never permanently leaks `active_ctx_map[tid]`.
 3. **Deep Recursion (`call_depth >= MAX_CALL_DEPTH`)**:
    - When `raw_depth >= MAX_CALL_DEPTH (16)`, increment `tctx->call_depth` (`u8` in [`progs/kray_abi.h`](../../progs/kray_abi.h#L266), saturating at `255` in [`progs/tracer_l7_uprobe.bpf.c`](../../progs/tracer_l7_uprobe.bpf.c#L134)) without overwriting `fn_entry_ip[0..15]`. (Widening to `u16` up to `65535` is only needed if traced recursion depth exceeds `255`.)

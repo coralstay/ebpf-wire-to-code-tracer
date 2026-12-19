@@ -30,7 +30,7 @@ SCENARIOS_100 = [
     {
         "id": 1, "aliases": ["ingress", "dwell", "lab1"], "domain": "Domain 1: Core Architecture & SRE",
         "layer": "L4.5 Sock", "title": "Socket Receive Buffer (sk_rcvbuf) Dwell vs App Delay",
-        "symptom": "Client reports 100ms tail latency, but Java/Go server logs 2ms processing time.",
+        "symptom": "Example phantom-latency scenario: client sees ~100ms total wait, while Java/Node.js/Python server logs ~2ms processing.",
         "probe": "dwell_ns = kprobe:tcp_recvmsg(now) - kprobe:tcp_v4_rcv(tcp_rcv_ts) in ingress_flow_map",
         "kind": "trace", "args": ["-L", "5", "-u", "/compute?input=rcvbuf_stall", "-c", "4", "-d", "3"],
         "expect_stdout": ["L5:SOCKET_RECV", "[HTTP Req:"], "expect_stderr": ["[VERDICT]"],
@@ -866,11 +866,11 @@ SCENARIOS_100 = [
     {
         "id": 90, "aliases": ["lab90"], "domain": "Domain 9: Security, FinOps & Production Guardrails",
         "layer": "VM Status", "title": "Target VM Pre-Flight Kernel BTF, Clang/LLVM & bpftool Readiness Audit",
-        "symptom": "Verify target VM kernel version, /sys/kernel/btf/vmlinux size, and core count before triage.",
-        "probe": "kray status pre-flight validator",
+        "symptom": "Verify target VM kernel release, /sys/kernel/btf/vmlinux, /sys/fs/bpf, BPF JIT, Clang, bpftool, and Cgroups v2 before triage.",
+        "probe": "kray/remote_target.py status pre-flight validator",
         "kind": "remote_action", "remote_action": "status",
         "expect_stdout": ["Target VM Readiness: OK"],
-        "manual_cmd": "kray status",
+        "manual_cmd": "ssh ebpf-wire-to-code-tracer 'python3 ~/ebpf-wire-to-code-tracer/kray/remote_target.py status'",
     },
 
     # ==========================================================================

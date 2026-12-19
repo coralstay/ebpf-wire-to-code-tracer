@@ -33,7 +33,7 @@ IANA 포트·프로토콜 번호는 정적 상수 식별자(예: TCP 포트 `80`
 | RFC | 프로토콜 | 핵심 동작 원리 | `kray v2.0.3` 실제 구현 상태 |
 | :--- | :--- | :--- | :--- |
 | **RFC 9293** (구 RFC 793) | TCP | 3-Way Handshake, 4-Way 종료, 혼잡·수신 윈도우, 재전송, 옵션(MSS·WScale·SACK) | **커널 실측 + 오프라인 해부**: `inet_sock_set_state`, `tcp_v4_rcv`/`tcp_v6_rcv`, `tcp_sendmsg`, `tcp_retransmit_skb`, `kfree_skb` |
-| **RFC 9112** (구 RFC 7230) | HTTP/1.1 | `CRLF` 구분, `Content-Length` / `Transfer-Encoding: chunked`, Keep-Alive 연결 재사용 | **커널 Keep-Alive 요청 단위 추적 + 오프라인 해부**: `consume_tcp_recvmsg_ingress`가 Keep-Alive 다음 요청 경계 처리; 프레임 바이트 해부는 `kray proto inspect http1` |
+| **RFC 9112** (구 RFC 7230) | HTTP/1.1 | `CRLF` 구분, `Content-Length` / `Transfer-Encoding: chunked`, Keep-Alive 연결 재사용 | **커널 Keep-Alive 순차 요청 단위 추적 + 오프라인 해부**: `consume_tcp_recvmsg_ingress`가 Keep-Alive 다음 요청 경계 처리(라이브 `kray-daemon`은 커널에서 L7 페이로드를 복호화하지 않고 포트 `80`/`8080`만 휴리스틱 `HTTP` 표기); 프레임 바이트 해부는 `kray proto inspect http1` |
 | **RFC 9113** (구 RFC 7540) | HTTP/2 | 9바이트 이진 헤더(Length·Type·Flags·Stream ID), HPACK, 단일 TCP 다중 스트림 | **오프라인 해부만 구현 (`kray proto inspect http2`)**: 커널 eBPF의 단일 소켓 다중 `Stream ID` 분리는 `ADR-01` 의도적 비목표 |
 | **RFC 8446** | TLS 1.3 | 레코드 계층(`0x16` Handshake / `0x17` AppData), ClientHello SNI/ALPN | **오프라인 해부만 구현 (`kray proto inspect tls`)**: `libssl.so` 평문 복호화 Uprobe는 자동 부착하지 않음(사용자가 `-b libssl.so -s SSL_write`로 수동 함수 지연만 계측 가능) |
 | **RFC 9000 / 9001** | QUIC | UDP 기반 Connection ID 다중화 | **이론 참고 전용**: 현재 `kray` 커널·오프라인 해부기 구현 범위 밖 |
@@ -50,11 +50,11 @@ IANA 포트·프로토콜 번호는 정적 상수 식별자(예: TCP 포트 `80`
 ```
 
 - **불변식**: `SYN`, `ESTABLISHED`, `FIN_WAIT`, `TIME_WAIT` 같은 TCP 상태 전이는 **연결 생명주기**에 속하며, 응용 요청 건수나 L7 처리 시간으로 오인하지 않습니다.
-- 정상 TCP 연결 종료 시 커널이 수신 큐 잔여 패킷을 비우며 호출하는 `SKB_DROP_REASON_QUEUE_PURGE`는 [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c#L643-L654)에서 CO-RE enum 조회로 제외하여 정상 종료가 패킷 드롭으로 오집계되지 않게 합니다.
+- 정상 TCP 연결 종료 시 커널이 수신 큐 잔여 패킷을 비우며 호출하는 `SKB_DROP_REASON_QUEUE_PURGE`는 [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c#L641-L664)에서 CO-RE enum 조회로 제외하여 정상 종료가 패킷 드롭으로 오집계되지 않게 합니다.
 
 ### 3.2 HTTP/1.1 Keep-Alive 분할 쓰기(Split-Write) 처리 (RFC 9112)
 - 단일 TCP 4-튜플 연결에서 여러 순차 HTTP 요청이 재사용되며, 서버(Node.js·Nginx 등)는 응답 헤더와 본문을 `tcp_sendmsg` 2회 이상으로 나누어 보냅니다.
-- `kray`는 첫 번째 `tcp_sendmsg` 직후 `req_exemplar_map[req_id]`를 조기 삭제하지 않고, 다음 인바운드 요청이 [`consume_tcp_recvmsg_ingress`](../../progs/tracer_l5_syscall.bpf.c#L180)에 도착할 때 이전 요청 엔트리를 정리합니다.
+- `kray`는 첫 번째 `tcp_sendmsg` 직후 `req_exemplar_map[req_id]`를 조기 삭제하지 않고, 다음 인바운드 요청이 [`consume_tcp_recvmsg_ingress`](../../progs/tracer_l5_syscall.bpf.c#L13-L71)에 도착할 때 이전 요청 엔트리를 정리합니다.
 
 ### 3.3 HTTP/2 이진 다중화 경계 (RFC 9113)
 - HTTP/2는 단일 TCP 소켓 위에서 수십 개 스트림이 31비트 `Stream ID`로 인터리빙됩니다.

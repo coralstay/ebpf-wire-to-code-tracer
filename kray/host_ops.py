@@ -225,7 +225,7 @@ def cmd_status(args: list[str]) -> int:
 
 def cmd_sync(args: list[str]) -> int:
     if has_help_flag(args):
-        print("Usage: krayctl sync")
+        print("Usage: kray sync")
         print("Synchronize workspace files to remote target VM.")
         return EX_OK
     return sync_workspace(quiet_stdout=False)
@@ -233,7 +233,7 @@ def cmd_sync(args: list[str]) -> int:
 
 def cmd_build(args: list[str]) -> int:
     if has_help_flag(args):
-        print("Usage: krayctl build")
+        print("Usage: kray build")
         print("Compile BPF programs, skeletons, and binaries on remote target VM.")
         return EX_OK
     target_host = _active_target_host()
@@ -343,7 +343,7 @@ def cmd_proto(args: list[str]) -> int:
 
 def cmd_chaos(args: list[str]) -> int:
     if has_help_flag(args):
-        print("Usage: krayctl chaos")
+        print("Usage: kray chaos")
         print("Execute chaos & fuzzing stress test suite.")
         return EX_OK
     palette = ColorPolicy.palette_for(sys.stdout)

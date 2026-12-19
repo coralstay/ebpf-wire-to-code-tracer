@@ -1242,7 +1242,7 @@ _No visible assistant text output recorded for this turn._
 * **SSH 접속 별칭 (`~/.ssh/config.d/ebpf-tracer-v2.0.0`)**:
   * `ssh ebpf-wire-to-code-tracer-v2.0.0`
   * `ssh ebpf-tracer-v2.0.0`
-* **타겟 머신 내 프로젝트 경로**: `/home/rocky/ebpf-wire-to-code-tracer-v2.0.0`
+* **타겟 머신 내 프로젝트 경로**: `~/ebpf-wire-to-code-tracer-v2.0.0`
 
 ---
 

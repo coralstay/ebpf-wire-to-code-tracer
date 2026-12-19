@@ -42,7 +42,7 @@ python3 playground/play.py verify-all --sample 50         # 10개 트랙 균등 
 | **`L5`** | `PLAY-0401`..`0500` | 100 | `OFFLINE_SIM` (시뮬 파이프라인) | `LIVE_REMOTE_KERNEL` | `epoll_pwait`, `skb_copy_datagram_iter`, `handle_mm_fault`, `blk-mq` `fsync` 디스크 I/O |
 | **`L6`** | `PLAY-0501`..`0600` | 100 | `OFFLINE_SIM` (시뮬 파이프라인) | `LIVE_REMOTE_KERNEL` | `futex` 경합(GIL/Lock), 64슬롯 락프리 핸드오프, `runqlat`, 코어 이주, `cgroup v2` |
 | **`L7`** | `PLAY-0601`..`0700` | 100 | `OFFLINE_SIM` (시뮬 파이프라인) | `LIVE_REMOTE_KERNEL` | `.symtab`/`.dynsym` 자동 해석, 16단계 Shadow Stack, `On/Off-CPU` 분리, `ARM64 .eh_frame` |
-| **`Always-On`** | `PLAY-0701`..`0800` | 100 | `OFFLINE_SIM` (커널 `log2` 수식+파이프라인) | `LIVE_REMOTE_KERNEL` | 32버킷 `log2(µs)`, 94~98% 억제, Tail Exemplar, `DROP`/`RETRANS`/`RST` 강제 통과 |
+| **`Always-On`** | `PLAY-0701`..`0800` | 100 | `OFFLINE_SIM` (커널 `log2` 수식+파이프라인) | `LIVE_REMOTE_KERNEL` | 32버킷 `log2(µs)`, 정상 요청 100% 억제 (`0 B`; 통제 `250+5` `95.49%`), Tail Exemplar, `DROP`/`RETRANS`/`RST` 강제 통과 |
 | **`Proto`** | `PLAY-0801`..`0900` | 100 | **`LIVE_PROTO` (100% 실제 즉시 실행)** | **`LIVE_PROTO`** | 등록된 30종 전체 프로토콜 표준 해부·Hex덤프·4B 절단 방어·자동 탐지(`detect_protocol`) |
 | **`CLI`** | `PLAY-0901`..`1000` | 100 | **`LIVE_CLI` (100% 실제 즉시 실행)** | **`LIVE_CLI`** | `kray`/`krayctl` 도움말·`doctor`·자동완성·BSD 종료코드(`0/2/64`)·`ref/`·`prompts/`·실전 60랩 |
 

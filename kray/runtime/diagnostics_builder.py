@@ -95,7 +95,7 @@ _NET_LAYER_PREFIXES: dict[str, tuple[str, ...]] = {
     "socket": ("L4_5_SOCKET_QUEUE",),
     "syscall": ("L5_SYSCALL_MEM",),
     "sched": ("L6_PRE_COMPUTE_GATE",),
-    "l7": ("L7_COMPUTE_ALU",),
+    "l7": ("L7_COMPUTE_ALU", "L7_APP_PROCESSING_GAP"),
 }
 
 _WIRE_SYMBOL_PROFILES: dict[tuple[str, bool], dict[str, Any]] = {
@@ -548,6 +548,22 @@ def _assemble_hop_specs(
         )
     if show_sched_gate and not gate_inserted:
         specs.append(sched_spec)
+    if not filtered_app_hops and totals.get("app_gap_ms", 0.0) > 0.0:
+        specs.append(
+            HopSpec(
+                LAYER_USER_FUNC,
+                "L7_APP_PROCESSING_GAP",
+                "app_processing_gap(recv->send)",
+                "userspace:app_gap",
+                metrics.effective_worker_tid,
+                sched_parent,
+                totals["app_gap_ms"],
+                totals["app_gap_ms"],
+                0,
+                stripped=False,
+                flags=FLAG_NONE,
+            )
+        )
     specs.extend(
         _build_egress_hop_specs(metrics, wire, totals, effective_iface, sched_parent)
     )
@@ -628,6 +644,16 @@ def _apply_net_layer_timeline_filter(
     return filtered
 
 
+def _is_extractable_symbol(hop: dict[str, Any], evidence: dict[str, Any]) -> bool:
+    symbol_name = hop["symbol_or_probe"]
+    return (
+        hop.get("module") != "userspace:app_gap"
+        and not hop.get("stripped", False)
+        and "+0x" not in symbol_name
+        and symbol_name not in evidence
+    )
+
+
 def _collect_source_evidence(
     symbolicator: BinarySymbolicator,
     filtered_app_hops: list[dict[str, Any]],
@@ -642,20 +668,11 @@ def _collect_source_evidence(
         )
     else:
         for app_hop in filtered_app_hops:
-            symbol_name = app_hop["symbol_or_probe"]
-            if (
-                not app_hop.get("stripped", False)
-                and "+0x" not in symbol_name
-                and symbol_name not in evidence
-            ):
+            if _is_extractable_symbol(app_hop, evidence):
+                symbol_name = app_hop["symbol_or_probe"]
                 evidence[symbol_name] = symbolicator.extract_cpp_source_evidence(symbol_name)
-    primary_symbol = primary_hop["symbol_or_probe"]
-    if (
-        primary_hop["layer_type"] == LAYER_USER_FUNC
-        and not primary_hop.get("stripped", False)
-        and "+0x" not in primary_symbol
-        and primary_symbol not in evidence
-    ):
+    if primary_hop["layer_type"] == LAYER_USER_FUNC and _is_extractable_symbol(primary_hop, evidence):
+        primary_symbol = primary_hop["symbol_or_probe"]
         evidence[primary_symbol] = symbolicator.extract_cpp_source_evidence(primary_symbol)
     return evidence
 
@@ -678,7 +695,10 @@ def _compute_totals(
     sched_runq_ms = metrics.to_milliseconds(metrics.sched_runq_ns)
     sched_lock_ms = metrics.to_milliseconds(metrics.sched_lock_ns)
     sched_total_ms = metrics.to_milliseconds(metrics.sched_runq_ns + metrics.sched_lock_ns)
-    sys_out_ms = metrics.to_milliseconds(metrics.sys_out_ns)
+    raw_sys_out_ms = metrics.to_milliseconds(metrics.sys_out_ns)
+    app_gap_ms = raw_sys_out_ms if (not filtered_app_hops and raw_sys_out_ms > 0.0) else 0.0
+    sys_out_ms = 0.0 if app_gap_ms > 0.0 else raw_sys_out_ms
+    l7_total_ms = round(l7_total_ms + app_gap_ms, 3)
     sock_out_ms = metrics.to_milliseconds(metrics.sock_out_ns)
     l4_out_ms = metrics.to_milliseconds(metrics.l4_out_ns)
     l3_out_ms = metrics.to_milliseconds(metrics.l3_out_ns)
@@ -700,6 +720,7 @@ def _compute_totals(
         "sched_lock_ms": sched_lock_ms,
         "sched_total_ms": sched_total_ms,
         "storage_block_io_ms": metrics.to_milliseconds(metrics.storage_block_io_ns),
+        "app_gap_ms": app_gap_ms,
         "sys_out_ms": sys_out_ms,
         "sock_out_ms": sock_out_ms,
         "l4_out_ms": l4_out_ms,

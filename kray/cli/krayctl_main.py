@@ -89,7 +89,7 @@ def _dispatch_help(rest: list[str]) -> int:
     sys.stderr.write(
         f"{error_palette.red}Error: Unknown help topic '{topic}'{error_palette.reset}\n"
     )
-    sys.stderr.write("Try 'krayctl --help' for available commands.\n")
+    sys.stderr.write("Try 'kray --help' for available commands.\n")
     return EX_CLI_USAGE_ERROR
 
 
@@ -135,7 +135,7 @@ def main(argv: list[str]) -> int:
     sys.stderr.write(
         f"{error_palette.red}Error: Unknown command or option '{command}'{error_palette.reset}\n"
     )
-    sys.stderr.write("Try 'krayctl --help' for available commands.\n")
+    sys.stderr.write("Try 'kray --help' for available commands.\n")
     return EX_CLI_USAGE_ERROR
 
 

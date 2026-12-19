@@ -56,7 +56,8 @@ def print_kray_usage(exit_code: int = EX_OK) -> int:
         ("trace [options]", "Live 7-layer eBPF trace (--always-on, -p, -t, -b, -s, -L, -j)"),
         ("doctor [--json]", "Check kernel BTF, BPF JIT, tracefs, privileges & kray-daemon"),
         ("status", "Show target Linux kernel readiness summary"),
-        ("proto <subcmd>", "22-protocol wire frame dissector (list, ports, ieee, test, inspect)"),
+        ("proto <subcmd>", "22-protocol wire frame dissector (list, ports, ieee, frame, test, inspect)"),
+        ("frame <spec>", "IEEE 802.3/802.1Q/802.1ad/802.11/stack bit-level frame audit"),
         ("agent [options]", "AI diagnosis JSON, Graphviz SVG/HTML dashboard, MCP/REST gateway, TUI"),
         ("bench [options]", "Linux standard BPF profiling & Open-Loop Zero-Drop SLA benchmark"),
         ("dashboard [options]", "Generate trace HTML dashboard & SVG architecture diagrams"),
@@ -104,14 +105,19 @@ def print_kray_help_trace() -> int:
         ("-s, --symbol <NAME>", "Auto-resolve function symbol(s) via .symtab/.dynsym"),
         ("-o, --offset <HEX>", "Attach L7 Uprobe directly at hex file offset (stripped binaries)"),
         ("-m, --min-latency-us <US>", "Tail-latency threshold in microseconds (default 10000 with --always-on)"),
-        ("-d, --duration <SEC>", "Auto-stop capture after N seconds (0 = until Ctrl-C)"),
+        ("-d, --duration <SEC>", "Auto-stop capture after N seconds (1..86400; omit to run until Ctrl-C)"),
         ("-c, --max-events <NUM>", "Auto-stop after capturing N events"),
         ("--ringbuf-mb <MB>", "BPF RingBuf size in MiB (power of 2: 1..256, default: 4)"),
         ("-j, --json", "Emit pure JSON Lines (+ kernel_histogram summary) on stdout"),
+        ("-v, --verbose", "Enable verbose libbpf & daemon diagnostic logs"),
         ("--demo", "Run the built-in mock_server lab traffic workflow instead of production mode"),
     )
     for opt, desc in opts:
         print(f"  {opt:<28} {desc}")
+    print(f"\n{bold}LIMITS{reset}")
+    print("  v2.0.3 supports 1:1 OS threads & sequential HTTP/1.1 Keep-Alive; concurrent M:N")
+    print("  user-space multiplexing (Go/Tokio/Virtual Thread/asyncio/libuv/Netty) and HTTP/2")
+    print("  single-socket multi-stream interleaving are deferred (ADR-02 Proposed).")
     return EX_OK
 
 

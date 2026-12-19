@@ -43,4 +43,4 @@ events.ringbuf_submit(ev, 0);       /* 커널 측 smp_store_release 보장 */
 ## 3. LRU 해시 맵 자동 퇴거와 Always-On 2단 구조
 
 - `kray`는 12개의 상태 상관 맵(`ingress_flow_map`, `active_ctx_map`, `sock_req_map`, `req_exemplar_map` 등)에 `BPF_MAP_TYPE_LRU_HASH`를 사용해 연결 종료 패킷이 유실되더라도 맵 포화로 추적이 멈추지 않게 합니다.
-- 동시에 Always-On 모드(`--always-on`)에서는 정상 패킷을 `BPF_PERCPU_ARRAY` 히스토그램(`layer_hist_map`)에만 누적하고 링버퍼 전송을 `94~98%` 억제해, 고부하에서도 링버퍼 오버런(`RingBuf Drops: 0`)을 유지합니다.
+- 동시에 Always-On 모드(`--always-on`)에서는 임계치 미만의 정상 고속 요청을 `BPF_PERCPU_ARRAY` 히스토그램(`layer_hist_map`)에만 누적해 정상 경로 링버퍼 전송을 100% 억제(`0 B`)합니다(전체 혼합 트래픽 억제율은 고속 요청 비중에 비례: `250` 고속 + `5` 스파이크 통제 실험 `95.49%`, 소규모 5건 Node.js `91.4%` · OpenJDK 25 `83.9%`). 대가로 `log2` 버킷 보간 해상도와 `req_exemplar_map` `8,192`(`cgroup v2` 저메모리 시 `2,048`) LRU 조기 퇴거 한계가 있습니다.

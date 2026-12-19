@@ -23,11 +23,13 @@
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from collections.abc import Mapping, Sequence
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from showcase_scenarios import (
     BLOB_BASE,
@@ -131,6 +133,38 @@ _EXPECTED_DATASET_KEYS: frozenset[str] = frozenset({
     "learning_docs",
     "reference_pillars",
 })
+_UNSAFE_SVG_RE = re.compile(
+    r"<\s*(?:script|foreignobject)\b"
+    r"|\bon[a-z]+\s*="
+    r"|\bjavascript\s*:"
+    r"|\bdata\s*:"
+    r"|\b(?:xlink:)?(?:href|src)\s*=\s*['\"]?\s*(?:https?:)?//"
+    r"|\burl\s*\(",
+    re.IGNORECASE,
+)
+_MD_LINK_RE = re.compile(r"\[((?:[^\[\]]|\[[^\]]*\])+)\]\([^)]+\)")
+_RAW_MD_META_RE = re.compile(r"`|\*\*|\]\(")
+_TRACKED_STATIC_TEXT_IDS: frozenset[str] = frozenset({
+    "hero-version",
+    "learning-version",
+    "pillars-version",
+    "limits-version",
+    "nav-scenarios",
+    "nav-learning",
+    "proto-core-count",
+    "proto-total-count",
+    "labs-total-count",
+    "kpi-bpf-mods",
+    "kpi-bpf-maps",
+    "kpi-refs",
+})
+_PILLAR_SUBDIRS: tuple[str, ...] = (
+    "specifications",
+    "kernel_architecture",
+    "ebpf_internals",
+    "runtime_abi",
+    "audit_and_verification",
+)
 _VERIFY_PASS_RE = re.compile(r"^\[PASS #(\d{3})/100\]\s+\[([^\]]+)\]\s+(.+?)\s+->\s+\(([^)]+)\)$")
 _TIER_LABELS: dict[str, str] = {
     "live_ebpf_trace": "실커널 eBPF 추적 (mock_server)",
@@ -181,6 +215,19 @@ def _has_unsafe_css_resource(css_text: str) -> bool:
     return False
 
 
+def _strip_inline_markdown(raw_text: str) -> str:
+    """Convert inline Markdown links, bold, italic, and inline code spans to clean display text."""
+    text = _MD_LINK_RE.sub(r"\1", raw_text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"\*(?!\s)([^*]+?)(?<!\s)\*", r"\1", text)
+    return text.strip()
+
+
+def _has_unsafe_svg(svg_text: str) -> bool:
+    return bool(_UNSAFE_SVG_RE.search(svg_text))
+
+
 def _has_unsafe_js_sink(script_text: str) -> bool:
     if _UNSAFE_JS_RE.search(script_text):
         return True
@@ -204,12 +251,15 @@ class _StaticHtmlAuditor(HTMLParser):
         self.forbidden_tags: list[str] = []
         self.script_srcs: list[str] = []
         self.element_ids: set[str] = set()
+        self.internal_anchors: list[str] = []
+        self.id_texts: dict[str, str] = {}
         self.inline_scripts = 0
         self.inline_styles = 0
         self._in_script = False
         self._script_has_src = False
         self._in_head = False
         self._inert_depth = 0
+        self._capture_id_stack: list[str] = []
 
     def _check_resource_url(self, tag: str, attr: str, raw: str) -> None:
         norm = _normalize_uri(raw)
@@ -221,9 +271,23 @@ class _StaticHtmlAuditor(HTMLParser):
     def _check_anchor_href(self, first_attrs: Mapping[str, str]) -> None:
         raw_href = first_attrs.get("href", "")
         norm = _normalize_uri(raw_href)
-        if not norm or norm.startswith("#"):
+        if not norm:
             return
-        if norm.startswith(ALLOWED_EXTERNAL_LINK_PREFIX) or norm == REPO_URL:
+        if norm.startswith("#"):
+            if len(norm) > 1:
+                self.internal_anchors.append(norm[1:])
+            return
+        parts = urlsplit(norm)
+        canon_path = posixpath.normpath(parts.path or "/")
+        in_repo = (
+            parts.scheme.lower() == "https"
+            and parts.netloc.lower() == "github.com"
+            and (
+                canon_path == "/coralstay/ebpf-wire-to-code-tracer"
+                or canon_path.startswith("/coralstay/ebpf-wire-to-code-tracer/")
+            )
+        )
+        if in_repo:
             rel_tokens = set(first_attrs.get("rel", "").lower().split())
             if not {"noopener", "noreferrer"}.issubset(rel_tokens):
                 self.unsafe_links.append(f"<a href={norm}> missing rel='noopener noreferrer'")
@@ -261,8 +325,16 @@ class _StaticHtmlAuditor(HTMLParser):
         elif low in ("base", "form"):
             self.forbidden_tags.append(f"<{low}>")
         first = self._inspect_attrs(low, attrs)
-        if first.get("id", "").strip():
-            self.element_ids.add(first["id"].strip())
+        elem_id = first.get("id", "").strip()
+        if elem_id:
+            self.element_ids.add(elem_id)
+            if elem_id in _TRACKED_STATIC_TEXT_IDS:
+                self._capture_id_stack.append(elem_id)
+                self.id_texts.setdefault(elem_id, "")
+            else:
+                self._capture_id_stack.append("")
+        else:
+            self._capture_id_stack.append("")
         if low == "a":
             self._check_anchor_href(first)
         elif low == "meta":
@@ -282,9 +354,14 @@ class _StaticHtmlAuditor(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._in_script and not self._script_has_src and data.strip():
             self.inline_scripts += 1
+        if self._capture_id_stack and self._capture_id_stack[-1]:
+            cur_id = self._capture_id_stack[-1]
+            self.id_texts[cur_id] = self.id_texts.get(cur_id, "") + data
 
     def handle_endtag(self, tag: str) -> None:
         low = tag.lower()
+        if self._capture_id_stack:
+            self._capture_id_stack.pop()
         if low == "script":
             self._in_script = False
             self._script_has_src = False
@@ -407,11 +484,11 @@ def _load_learning_chapters(repo_root: Path) -> list[dict[str, Any]]:
         headings: list[str] = []
         for line in lines:
             if line.startswith("# ") and title == md_path.stem:
-                title = line[2:].strip()
+                title = _strip_inline_markdown(line[2:].strip())
             elif line.startswith("> ") and not summary:
-                summary = re.sub(r"\*\*([^*]+)\*\*", r"\1", line[2:].strip())
+                summary = _strip_inline_markdown(line[2:].strip())
             elif line.startswith("## "):
-                headings.append(line[3:].strip())
+                headings.append(_strip_inline_markdown(line[3:].strip()))
         rel_path = f"docs/learning/{md_path.name}"
         order = int(md_path.name[:2])
         stage, stage_label = _classify_learning_stage(md_path.stem, order)
@@ -651,13 +728,18 @@ def _check_static_web_security(docs_dir: Path) -> list[dict[str, str]]:
     styles_path = docs_dir / "styles.css"
     if not (docs_dir / ".nojekyll").is_file():
         findings.append({"code": "MISSING_NOJEKYLL", "path": str(docs_dir / ".nojekyll"), "message": "docs/.nojekyll is missing"})
-    if not (docs_dir / "favicon.svg").is_file():
-        findings.append({"code": "MISSING_FAVICON", "path": str(docs_dir / "favicon.svg"), "message": "docs/favicon.svg is missing"})
+    favicon_path = docs_dir / "favicon.svg"
+    if not favicon_path.is_file():
+        findings.append({"code": "MISSING_FAVICON", "path": str(favicon_path), "message": "docs/favicon.svg is missing"})
+    elif _has_unsafe_svg(favicon_path.read_text(encoding="utf-8")):
+        findings.append({"code": "UNSAFE_FAVICON_SVG", "path": str(favicon_path), "message": "Unsafe script/handler/external ref in docs/favicon.svg"})
     if not index_path.is_file():
         return findings + [{"code": "MISSING_INDEX", "path": str(index_path), "message": "docs/index.html is missing"}]
     parser = _StaticHtmlAuditor()
     parser.feed(index_path.read_text(encoding="utf-8"))
     findings.extend(_validate_csp(parser.csp_contents, index_path))
+    for anchor_id in sorted(set(parser.internal_anchors) - parser.element_ids):
+        findings.append({"code": "BROKEN_INTERNAL_ANCHOR", "path": str(index_path), "message": f"Broken internal anchor '#{anchor_id}'"})
     checks = (
         (bool(parser.duplicate_attributes), "DUPLICATE_HTML_ATTRIBUTE", f"Duplicate attr: {parser.duplicate_attributes[:1]}"),
         (bool(parser.forbidden_tags), "UNSAFE_HTML_SINK", f"Forbidden tag: {parser.forbidden_tags[:1]}"),
@@ -704,25 +786,69 @@ def _check_gifs_and_tapes(docs_dir: Path) -> list[dict[str, str]]:
     return findings
 
 
+def _check_static_html_fallbacks(docs_dir: Path, expected_dataset: Mapping[str, Any]) -> list[dict[str, str]]:
+    index_path = docs_dir / "index.html"
+    if not index_path.is_file():
+        return []
+    parser = _StaticHtmlAuditor()
+    parser.feed(index_path.read_text(encoding="utf-8"))
+    counts = expected_dataset.get("counts", {})
+    version = str(expected_dataset.get("tool_version", ""))
+    expected_texts = {
+        "hero-version": version,
+        "learning-version": version,
+        "pillars-version": version,
+        "limits-version": version,
+        "nav-scenarios": str(counts.get("scenarios", "")),
+        "nav-learning": str(counts.get("learning_chapters", "")),
+        "proto-core-count": str(counts.get("core_protocols", "")),
+        "proto-total-count": str(counts.get("catalog_protocols", "")),
+        "labs-total-count": str(counts.get("labs_total", "")),
+        "kpi-bpf-mods": str(counts.get("bpf_modules", "")),
+        "kpi-bpf-maps": str(counts.get("bpf_maps", "")),
+        "kpi-refs": str(counts.get("ref_sources", "")),
+    }
+    findings: list[dict[str, str]] = []
+    for elem_id, exp_val in expected_texts.items():
+        actual = parser.id_texts.get(elem_id, "").strip()
+        if actual != exp_val:
+            findings.append({
+                "code": "STATIC_HTML_DRIFT",
+                "path": str(index_path),
+                "message": f"Static fallback '#{elem_id}' is '{actual}', expected '{exp_val}'",
+            })
+    return findings
+
+
 def _check_privacy_leaks(docs_dir: Path, strict: bool) -> list[dict[str, str]]:
     repo_root = docs_dir.parent
     targets = [docs_dir / n for n in ("index.html", "app.js", "styles.css", "data.json", "data.js")]
     if strict:
         targets.extend(sorted((repo_root / "tapes").glob("*.tape")))
         targets.extend(sorted((docs_dir / "learning").glob("*.md")))
+        for subdir in _PILLAR_SUBDIRS:
+            sub_path = docs_dir / subdir
+            if sub_path.is_dir():
+                targets.extend(sorted(p for p in sub_path.rglob("*") if p.is_file() and p.suffix in (".md", ".json")))
+        samples_dir = docs_dir / "samples"
+        if samples_dir.is_dir():
+            targets.extend(sorted(p for p in samples_dir.rglob("*") if p.is_file() and p.suffix in (".html", ".json", ".dot", ".svg", ".md")))
+        arch_dir = docs_dir / "experiment_archives"
+        if arch_dir.is_dir():
+            targets.extend(sorted(p for p in arch_dir.rglob("*") if p.is_file() and p.suffix in (".md", ".json", ".jsonl")))
+        targets.append(docs_dir / "COMPLETE_LEARNING_REFERENCE.md")
         targets.append(docs_dir / "assets" / "captured-samples.json")
         targets.append(docs_dir / "assets" / "verify_100_live_report.json")
-        targets.append(docs_dir / "samples" / "trace_dashboard.html")
         targets.append(docs_dir / "README.md")
         targets.append(repo_root / "README.md")
     findings: list[dict[str, str]] = []
     for fpath in targets:
         if not fpath.is_file():
             continue
-        text = fpath.read_text(encoding="utf-8")
+        text = fpath.read_text(encoding="utf-8", errors="ignore")
         if _HOME_PATH_RE.search(text):
             findings.append({"code": "LOCAL_HOME_PATH_LEAK", "path": str(fpath), "message": f"Local home path leaked in {fpath.name}"})
-        if _SECRET_LEAK_RE.search(text):
+        if fpath.suffix != ".jsonl" and _SECRET_LEAK_RE.search(text):
             findings.append({"code": "SECRET_LEAK", "path": str(fpath), "message": f"Potential secret leaked in {fpath.name}"})
     return findings
 
@@ -731,11 +857,11 @@ def _check_data_js_parity(data_js: Path, dataset: Mapping[str, Any]) -> list[dic
     if not data_js.is_file():
         return [{"code": "MISSING_DATA_JS", "path": str(data_js), "message": "docs/data.js is missing"}]
     raw = data_js.read_text(encoding="utf-8")
-    if "</" in raw or "<!--" in raw:
+    if "</" in raw or "<!--" in raw or "\u2028" in raw or "\u2029" in raw:
         return [{"code": "UNSAFE_DATA_JS_BREAKOUT", "path": str(data_js), "message": "Unescaped script breakout in docs/data.js"}]
     if not raw.startswith(DATA_JS_PREFIX) or not raw.rstrip().endswith(";"):
         return [{"code": "INVALID_DATA_JS", "path": str(data_js), "message": "Invalid docs/data.js wrapper"}]
-    embedded = raw[len(DATA_JS_PREFIX) :].rstrip()[:-1].replace("<\\/", "</")
+    embedded = raw[len(DATA_JS_PREFIX) :].rstrip()[:-1].replace("<\\/", "</").replace("<\\!--", "<!--")
     try:
         parsed = json.loads(embedded)
     except json.JSONDecodeError as exc:
@@ -743,6 +869,50 @@ def _check_data_js_parity(data_js: Path, dataset: Mapping[str, Any]) -> list[dic
     if parsed != dataset:
         return [{"code": "DATA_JS_DRIFT", "path": str(data_js), "message": "docs/data.js does not match docs/data.json"}]
     return []
+
+
+def _check_strict_content_gates(repo_root: Path, loaded: Mapping[str, Any], data_json: Path) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+    for sc in loaded.get("scenarios", []):
+        if not str(sc.get("sample_output", "")).strip():
+            findings.append({"code": "EMPTY_SAMPLE_OUTPUT", "path": str(data_json), "message": f"Scenario '{sc.get('id')}' has empty sample_output"})
+    v100 = loaded.get("verify_100_summary", {})
+    total = int(v100.get("total", 0))
+    passed = int(v100.get("passed", 0))
+    bd_sum = sum(int(v) for v in dict(v100.get("breakdown", {})).values())
+    if total != 100 or passed != total or bd_sum != total:
+        findings.append({
+            "code": "INCOMPLETE_VERIFY_100",
+            "path": str(data_json),
+            "message": f"verify_100_summary incomplete: passed={passed}, total={total}, breakdown_sum={bd_sum}",
+        })
+    for ch in loaded.get("learning_docs", []):
+        for field_name in ("title", "summary"):
+            if _RAW_MD_META_RE.search(str(ch.get(field_name, ""))):
+                findings.append({
+                    "code": "RAW_MARKDOWN_CARD_METADATA",
+                    "path": str(data_json),
+                    "message": f"Raw Markdown token in learning_docs[{ch.get('id')}].{field_name}",
+                })
+        for heading in ch.get("headings", []):
+            if _RAW_MD_META_RE.search(str(heading)):
+                findings.append({
+                    "code": "RAW_MARKDOWN_CARD_METADATA",
+                    "path": str(data_json),
+                    "message": f"Raw Markdown token in learning_docs[{ch.get('id')}].headings: {heading}",
+                })
+        rel_p = str(ch.get("path", ""))
+        if not (repo_root / rel_p).is_file():
+            findings.append({"code": "MISSING_REFERENCED_PATH", "path": str(repo_root / rel_p), "message": f"Missing chapter: {rel_p}"})
+    for layer in loaded.get("kernel_layers", []):
+        src_p = str(layer.get("source_path", ""))
+        if not (repo_root / src_p).is_file():
+            findings.append({"code": "MISSING_REFERENCED_PATH", "path": str(repo_root / src_p), "message": f"Missing layer source: {src_p}"})
+    for pillar in loaded.get("reference_pillars", []):
+        pil_p = str(pillar.get("path", ""))
+        if not (repo_root / pil_p).is_file():
+            findings.append({"code": "MISSING_REFERENCED_PATH", "path": str(repo_root / pil_p), "message": f"Missing pillar doc: {pil_p}"})
+    return findings
 
 
 def verify_site_artifacts(
@@ -754,6 +924,7 @@ def verify_site_artifacts(
     """Verify static web security, GIF89a integrity, privacy sanitization, and data.json/data.js SSOT parity."""
     docs_dir = repo_root / "docs"
     findings = _check_static_web_security(docs_dir)
+    findings.extend(_check_static_html_fallbacks(docs_dir, expected_dataset))
     findings.extend(_check_gifs_and_tapes(docs_dir))
     findings.extend(_check_privacy_leaks(docs_dir, strict=strict))
     data_json = docs_dir / "data.json"
@@ -783,7 +954,5 @@ def verify_site_artifacts(
         if loaded.get(key) != expected_dataset.get(key):
             findings.append({"code": "DATASET_DRIFT", "path": str(data_json), "message": f"docs/data.json '{key}' drifted from repo SSOT"})
     if strict:
-        for sc in loaded.get("scenarios", []):
-            if not str(sc.get("sample_output", "")).strip():
-                findings.append({"code": "EMPTY_SAMPLE_OUTPUT", "path": str(data_json), "message": f"Scenario '{sc.get('id')}' has empty sample_output"})
+        findings.extend(_check_strict_content_gates(repo_root, loaded, data_json))
     return findings

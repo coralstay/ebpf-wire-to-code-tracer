@@ -3,6 +3,7 @@
 
   const SAFE_GIF_PATH_RE = /^assets\/gifs\/[a-z0-9][a-z0-9._-]*\.gif$/;
   const SAFE_GITHUB_URL_PREFIX = "https://github.com/coralstay/ebpf-wire-to-code-tracer/";
+  const DEFAULT_DOC_GITHUB_URL = SAFE_GITHUB_URL_PREFIX + "blob/main/docs/README.md";
   const LAB_PAGE_SIZE = 15;
 
   const state = {
@@ -37,7 +38,21 @@
   }
 
   function isSafeRepoUrl(url) {
-    return typeof url === "string" && url.indexOf(SAFE_GITHUB_URL_PREFIX) === 0;
+    if (typeof url !== "string" || url.indexOf("\\") !== -1) {
+      return false;
+    }
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:" || parsed.origin !== "https://github.com") {
+        return false;
+      }
+      return (
+        parsed.pathname === "/coralstay/ebpf-wire-to-code-tracer" ||
+        parsed.pathname.indexOf("/coralstay/ebpf-wire-to-code-tracer/") === 0
+      );
+    } catch (_err) {
+      return false;
+    }
   }
 
   function setText(id, value) {
@@ -118,9 +133,53 @@
     }
   }
 
-  function appendInlineMarkdown(parent, rawText) {
-    const text = String(rawText || "").replace(/\[((?:[^\[\]]|\[[^\]]*\])+)\]\(([^)]+)\)/g, "$1");
-    const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+  function resolveRelativeRepoPath(baseDocPath, targetHref) {
+    const cleanTarget = String(targetHref || "").trim();
+    if (!cleanTarget || cleanTarget.indexOf("#") === 0 || cleanTarget.indexOf("\\") !== -1) {
+      return null;
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(cleanTarget) || cleanTarget.indexOf("//") === 0) {
+      return null;
+    }
+    const hashPos = cleanTarget.indexOf("#");
+    const relPathPart = hashPos === -1 ? cleanTarget : cleanTarget.slice(0, hashPos);
+    const fragPart = hashPos === -1 ? "" : cleanTarget.slice(hashPos);
+    const baseParts = String(baseDocPath || "docs/learning/01.md").split("/");
+    baseParts.pop();
+    const segments = baseParts.concat(relPathPart.split("/"));
+    const resolved = [];
+    for (let i = 0; i < segments.length; i += 1) {
+      const seg = segments[i];
+      if (!seg || seg === ".") {
+        continue;
+      }
+      if (seg === "..") {
+        if (resolved.length === 0) {
+          return null;
+        }
+        resolved.pop();
+      } else {
+        resolved.push(seg);
+      }
+    }
+    return { path: resolved.join("/"), fragment: fragPart };
+  }
+
+  function findLearningChapterByPath(repoRelPath) {
+    const chapters = state.dataset && Array.isArray(state.dataset.learning_docs)
+      ? state.dataset.learning_docs
+      : [];
+    for (let i = 0; i < chapters.length; i += 1) {
+      if (chapters[i] && chapters[i].path === repoRelPath) {
+        return chapters[i];
+      }
+    }
+    return null;
+  }
+
+  function appendInlineMarkdown(parent, rawText, currentDocPath) {
+    const text = String(rawText || "");
+    const tokenRe = /(`[^`]+`|\*\*(?:`[^`]+`|\[(?:[^\[\]]|\[[^\]]*\])+\]\([^)\s]+\)|[^*`]+|\*(?!\*))+\*\*|\[((?:[^\[\]]|\[[^\]]*\])+)\]\(([^)\s]+)\)|\*(?!\s)(?:`[^`]+`|[^*`])+?(?<!\s)\*)/g;
     let lastIndex = 0;
     let match = tokenRe.exec(text);
     while (match !== null) {
@@ -130,8 +189,45 @@
       const token = match[0];
       if (token.charAt(0) === "`") {
         parent.appendChild(el("code", "", token.slice(1, -1)));
+      } else if (token.indexOf("**") === 0) {
+        const strongNode = document.createElement("strong");
+        appendInlineMarkdown(strongNode, token.slice(2, -2), currentDocPath);
+        parent.appendChild(strongNode);
+      } else if (match[2] !== undefined && match[3] !== undefined) {
+        const labelText = match[2];
+        const hrefText = match[3];
+        const resolved = resolveRelativeRepoPath(currentDocPath, hrefText);
+        const siblingChapter = resolved ? findLearningChapterByPath(resolved.path) : null;
+        if (siblingChapter) {
+          const navBtn = el("button", "doc-chapter-link");
+          navBtn.type = "button";
+          appendInlineMarkdown(navBtn, labelText, currentDocPath);
+          navBtn.addEventListener("click", function () {
+            openDocReader(siblingChapter);
+          });
+          parent.appendChild(navBtn);
+        } else if (resolved && resolved.path) {
+          const ghHref = SAFE_GITHUB_URL_PREFIX + "blob/main/" + resolved.path + resolved.fragment;
+          const link = el("a", "inline-link");
+          link.href = ghHref;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          appendInlineMarkdown(link, labelText, currentDocPath);
+          parent.appendChild(link);
+        } else if (isSafeRepoUrl(hrefText)) {
+          const extLink = el("a", "inline-link");
+          extLink.href = hrefText;
+          extLink.target = "_blank";
+          extLink.rel = "noopener noreferrer";
+          appendInlineMarkdown(extLink, labelText, currentDocPath);
+          parent.appendChild(extLink);
+        } else {
+          appendInlineMarkdown(parent, labelText, currentDocPath);
+        }
       } else {
-        parent.appendChild(el("strong", "", token.slice(2, -2)));
+        const emNode = document.createElement("em");
+        appendInlineMarkdown(emNode, token.slice(1, -1), currentDocPath);
+        parent.appendChild(emNode);
       }
       lastIndex = tokenRe.lastIndex;
       match = tokenRe.exec(text);
@@ -149,21 +245,69 @@
     return /^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(line.trim());
   }
 
-  function renderMarkdownSafe(container, markdownText) {
+  function countLeadingSpaces(line) {
+    let idx = 0;
+    let spaces = 0;
+    while (idx < line.length) {
+      const ch = line.charAt(idx);
+      if (ch === " ") {
+        spaces += 1;
+      } else if (ch === "\t") {
+        spaces += 2;
+      } else {
+        break;
+      }
+      idx += 1;
+    }
+    return spaces;
+  }
+
+  function stripIndent(line, indent) {
+    if (indent <= 0) {
+      return line;
+    }
+    let idx = 0;
+    let removed = 0;
+    while (idx < line.length && removed < indent) {
+      if (line.charAt(idx) === " ") {
+        removed += 1;
+        idx += 1;
+      } else if (line.charAt(idx) === "\t") {
+        removed += 2;
+        idx += 1;
+      } else {
+        break;
+      }
+    }
+    return line.slice(idx);
+  }
+
+  function renderMarkdownSafe(container, markdownText, currentDocPath, isNested) {
     clearChildren(container);
     const lines = String(markdownText || "").split("\n");
     let inFence = false;
+    let fenceIndent = 0;
+    let fenceTarget = container;
     let fenceLines = [];
-    let currentList = null;
-    let currentListTag = "";
+    let listStack = [];
     let tableRows = [];
+    let bqLines = [];
+    let skippedTopH1 = Boolean(isNested);
 
-    function flushList() {
-      if (currentList) {
-        container.appendChild(currentList);
-        currentList = null;
-        currentListTag = "";
+    function flushBlockquote() {
+      if (bqLines.length === 0) {
+        return;
       }
+      const bqNode = document.createElement("blockquote");
+      renderMarkdownSafe(bqNode, bqLines.join("\n"), currentDocPath, true);
+      if (bqNode.childNodes.length > 0) {
+        container.appendChild(bqNode);
+      }
+      bqLines = [];
+    }
+
+    function flushLists() {
+      listStack = [];
     }
 
     function flushTable() {
@@ -179,7 +323,7 @@
         const cellTag = rowIdx === 0 ? "th" : "td";
         cells.forEach(function (cellText) {
           const cell = document.createElement(cellTag);
-          appendInlineMarkdown(cell, cellText);
+          appendInlineMarkdown(cell, cellText, currentDocPath);
           tr.appendChild(cell);
         });
         if (rowIdx === 0) {
@@ -195,91 +339,142 @@
       tableRows = [];
     }
 
+    function appendListItem(tagName, indent, contentText) {
+      while (listStack.length > 0 && indent < listStack[listStack.length - 1].indent) {
+        listStack.pop();
+      }
+      let top = listStack.length > 0 ? listStack[listStack.length - 1] : null;
+      if (top && indent === top.indent && top.tag !== tagName) {
+        listStack.pop();
+        top = listStack.length > 0 ? listStack[listStack.length - 1] : null;
+      }
+      if (!top || indent > top.indent) {
+        const newList = document.createElement(tagName);
+        if (top && top.lastLi) {
+          top.lastLi.appendChild(newList);
+        } else {
+          container.appendChild(newList);
+        }
+        top = { tag: tagName, indent: indent, node: newList, lastLi: null };
+        listStack.push(top);
+      }
+      const li = document.createElement("li");
+      appendInlineMarkdown(li, contentText, currentDocPath);
+      top.node.appendChild(li);
+      top.lastLi = li;
+    }
+
     lines.forEach(function (rawLine) {
-      if (rawLine.trim().indexOf("```") === 0) {
-        flushList();
+      const trimmed = rawLine.trim();
+      const indent = countLeadingSpaces(rawLine);
+
+      if (trimmed.indexOf("```") === 0) {
+        flushBlockquote();
         flushTable();
         if (!inFence) {
           inFence = true;
+          fenceIndent = indent;
           fenceLines = [];
+          const topList = listStack.length > 0 ? listStack[listStack.length - 1] : null;
+          if (indent >= 2 && topList && topList.lastLi) {
+            fenceTarget = topList.lastLi;
+          } else {
+            flushLists();
+            fenceTarget = container;
+          }
         } else {
           const pre = document.createElement("pre");
           pre.appendChild(el("code", "", fenceLines.join("\n")));
-          container.appendChild(pre);
+          fenceTarget.appendChild(pre);
           inFence = false;
+          fenceIndent = 0;
+          fenceTarget = container;
           fenceLines = [];
         }
         return;
       }
+
       if (inFence) {
-        fenceLines.push(rawLine);
+        fenceLines.push(stripIndent(rawLine, fenceIndent));
         return;
       }
-      const trimmed = rawLine.trim();
-      if (!trimmed || trimmed === "---") {
-        flushList();
+
+      if (!trimmed) {
+        flushBlockquote();
         flushTable();
+        flushLists();
         return;
       }
+
+      if (trimmed === "---") {
+        flushBlockquote();
+        flushTable();
+        flushLists();
+        container.appendChild(document.createElement("hr"));
+        return;
+      }
+
+      if (trimmed === ">" || trimmed.indexOf("> ") === 0) {
+        flushTable();
+        flushLists();
+        bqLines.push(trimmed === ">" ? "" : trimmed.slice(2));
+        return;
+      }
+
+      flushBlockquote();
+
       if (trimmed.charAt(0) === "|" && trimmed.charAt(trimmed.length - 1) === "|") {
-        flushList();
+        flushLists();
         if (!isTableDivider(trimmed)) {
           tableRows.push(parseTableRow(trimmed));
         }
         return;
       }
       flushTable();
-      if (trimmed.indexOf("### ") === 0) {
-        flushList();
-        const h3 = document.createElement("h3");
-        appendInlineMarkdown(h3, trimmed.slice(4));
-        container.appendChild(h3);
+
+      if (trimmed.indexOf("#### ") === 0) {
+        flushLists();
+        const h5 = document.createElement("h5");
+        appendInlineMarkdown(h5, trimmed.slice(5), currentDocPath);
+        container.appendChild(h5);
+      } else if (trimmed.indexOf("### ") === 0) {
+        flushLists();
+        const h4 = document.createElement("h4");
+        appendInlineMarkdown(h4, trimmed.slice(4), currentDocPath);
+        container.appendChild(h4);
       } else if (trimmed.indexOf("## ") === 0) {
-        flushList();
-        const h2 = document.createElement("h2");
-        appendInlineMarkdown(h2, trimmed.slice(3));
-        container.appendChild(h2);
+        flushLists();
+        const h3 = document.createElement("h3");
+        appendInlineMarkdown(h3, trimmed.slice(3), currentDocPath);
+        container.appendChild(h3);
       } else if (trimmed.indexOf("# ") === 0) {
-        flushList();
-        const h1 = document.createElement("h1");
-        appendInlineMarkdown(h1, trimmed.slice(2));
-        container.appendChild(h1);
-      } else if (trimmed.indexOf("> ") === 0) {
-        flushList();
-        const bq = document.createElement("blockquote");
-        appendInlineMarkdown(bq, trimmed.slice(2));
-        container.appendChild(bq);
+        flushLists();
+        if (!skippedTopH1) {
+          skippedTopH1 = true;
+          return;
+        }
+        const h3Alt = document.createElement("h3");
+        appendInlineMarkdown(h3Alt, trimmed.slice(2), currentDocPath);
+        container.appendChild(h3Alt);
       } else if (trimmed.indexOf("- ") === 0 || trimmed.indexOf("* ") === 0) {
-        if (!currentList || currentListTag !== "ul") {
-          flushList();
-          currentList = document.createElement("ul");
-          currentListTag = "ul";
-        }
-        const li = document.createElement("li");
-        appendInlineMarkdown(li, trimmed.slice(2));
-        currentList.appendChild(li);
+        appendListItem("ul", indent, trimmed.slice(2));
       } else if (/^\d+\.\s+/.test(trimmed)) {
-        if (!currentList || currentListTag !== "ol") {
-          flushList();
-          currentList = document.createElement("ol");
-          currentListTag = "ol";
-        }
-        const li = document.createElement("li");
-        appendInlineMarkdown(li, trimmed.replace(/^\d+\.\s+/, ""));
-        currentList.appendChild(li);
+        appendListItem("ol", indent, trimmed.replace(/^\d+\.\s+/, ""));
       } else {
-        flushList();
+        flushLists();
         const p = document.createElement("p");
-        appendInlineMarkdown(p, trimmed);
+        appendInlineMarkdown(p, trimmed, currentDocPath);
         container.appendChild(p);
       }
     });
-    flushList();
+
+    flushBlockquote();
+    flushLists();
     flushTable();
     if (inFence && fenceLines.length > 0) {
       const pre = document.createElement("pre");
       pre.appendChild(el("code", "", fenceLines.join("\n")));
-      container.appendChild(pre);
+      fenceTarget.appendChild(pre);
     }
   }
 
@@ -292,41 +487,66 @@
       return;
     }
     titleNode.textContent = chapter.title;
-    if (isSafeRepoUrl(chapter.github_url)) {
-      ghLink.href = chapter.github_url;
-    }
-    renderMarkdownSafe(bodyNode, chapter.markdown);
-    if (typeof dialog.showModal === "function") {
+    ghLink.href = isSafeRepoUrl(chapter.github_url) ? chapter.github_url : DEFAULT_DOC_GITHUB_URL;
+    renderMarkdownSafe(bodyNode, chapter.markdown, chapter.path || "docs/learning/01.md");
+    if (typeof dialog.showModal === "function" && !dialog.open) {
       dialog.showModal();
     }
+    dialog.scrollTop = 0;
+    bodyNode.scrollTop = 0;
   }
 
   function renderHeroAndMeta(data) {
     const counts = data.counts || {};
     const metrics = data.metrics || {};
-    setText("hero-version", data.tool_version || "2.0.3");
-    setText("learning-version", data.tool_version || "2.0.3");
-    setText("nav-scenarios", counts.scenarios || 0);
-    setText("heading-scenarios", counts.scenarios || 0);
-    setText("nav-learning", counts.learning_chapters || 0);
-    setText("heading-learning", counts.learning_chapters || 0);
+    const version = data.tool_version || "2.0.3";
+    setText("hero-version", version);
+    setText("learning-version", version);
+    setText("pillars-version", version);
+    setText("limits-version", version);
 
-    setText("kpi-bpf-progs", String(counts.bpf_programs || 0) + "개");
-    setText("kpi-bpf-mods", counts.bpf_modules || 0);
-    setText("kpi-bpf-maps", counts.bpf_maps || 0);
-    setText("kpi-suppression", String(metrics.always_on_suppression_pct || 95.49) + "%");
-    setText("kpi-bpf-cpu", String(metrics.bpf_cpu_1000rps_pct || 2.209) + "%");
-    setText("kpi-memlock", String(metrics.memlock_mib || 21.21) + " MiB");
-    setText("kpi-protos", String(counts.core_protocols || 22) + " / " + String(counts.catalog_protocols || 30));
-    setText("kpi-labs", String(counts.labs_passed || 0) + " / " + String(counts.labs_total || 100));
-    setText("kpi-refs", counts.ref_sources || 116);
+    const footerReleaseLink = document.getElementById("footer-release-link");
+    if (footerReleaseLink) {
+      const tagHref = SAFE_GITHUB_URL_PREFIX + "releases/tag/v" + version;
+      if (isSafeRepoUrl(tagHref)) {
+        footerReleaseLink.href = tagHref;
+      }
+      footerReleaseLink.textContent = "Release v" + version;
+    }
 
-    setText("proto-core-count", counts.core_protocols || 22);
-    setText("proto-total-count", counts.catalog_protocols || 30);
-    setText("labs-total-count", counts.labs_total || 100);
-    setText("proto-pill-all", counts.catalog_protocols || 30);
-    setText("proto-pill-core", counts.core_protocols || 22);
-    setText("proto-pill-ext", (counts.catalog_protocols || 30) - (counts.core_protocols || 22));
+    const scenariosCount = counts.scenarios != null ? counts.scenarios : 0;
+    const chaptersCount = counts.learning_chapters != null ? counts.learning_chapters : 0;
+    const bpfProgs = counts.bpf_programs != null ? counts.bpf_programs : 0;
+    const bpfMods = counts.bpf_modules != null ? counts.bpf_modules : 0;
+    const bpfMaps = counts.bpf_maps != null ? counts.bpf_maps : 0;
+    const coreProtos = counts.core_protocols != null ? counts.core_protocols : 22;
+    const catProtos = counts.catalog_protocols != null ? counts.catalog_protocols : 30;
+    const labsPassed = counts.labs_passed != null ? counts.labs_passed : 0;
+    const labsTotal = counts.labs_total != null ? counts.labs_total : 100;
+    const refSources = counts.ref_sources != null ? counts.ref_sources : 116;
+
+    setText("nav-scenarios", scenariosCount);
+    setText("heading-scenarios", scenariosCount);
+    setText("nav-learning", chaptersCount);
+    setText("heading-learning", chaptersCount);
+
+    setText("kpi-bpf-progs", String(bpfProgs) + "개");
+    setText("kpi-bpf-mods", bpfMods);
+    setText("kpi-bpf-maps", bpfMaps);
+    setText("kpi-suppression", String(metrics.always_on_suppression_pct != null ? metrics.always_on_suppression_pct : 95.49) + "%");
+    setText("kpi-bpf-cpu", String(metrics.bpf_cpu_1000rps_pct != null ? metrics.bpf_cpu_1000rps_pct : 2.209) + "%");
+    setText("kpi-memlock-maps", metrics.memlock_baseline_maps != null ? metrics.memlock_baseline_maps : 18);
+    setText("kpi-memlock", String(metrics.memlock_mib != null ? metrics.memlock_mib : 21.21) + " MiB");
+    setText("kpi-protos", String(coreProtos) + " / " + String(catProtos));
+    setText("kpi-labs", String(labsPassed) + " / " + String(labsTotal));
+    setText("kpi-refs", refSources);
+
+    setText("proto-core-count", coreProtos);
+    setText("proto-total-count", catProtos);
+    setText("labs-total-count", labsTotal);
+    setText("proto-pill-all", catProtos);
+    setText("proto-pill-core", coreProtos);
+    setText("proto-pill-ext", Math.max(0, catProtos - coreProtos));
 
     const scenarios = Array.isArray(data.scenarios) ? data.scenarios : [];
     setText("sc-count-all", scenarios.length);
@@ -338,9 +558,9 @@
 
     setText(
       "footer-meta",
-      "v" + (data.tool_version || "2.0.3") + " · BPF " + (counts.bpf_programs || 54) + " progs / " +
-      (counts.bpf_maps || 24) + " maps · E2E " + (metrics.non_mock_e2e_gates || "6/6 PASS") +
-      " · 100-Lab " + (counts.labs_passed || 0) + "/" + (counts.labs_total || 100)
+      "v" + version + " · BPF " + bpfProgs + " progs / " +
+      bpfMaps + " maps · E2E " + (metrics.non_mock_e2e_gates || "6/6 PASS") +
+      " · 100-Lab " + labsPassed + "/" + labsTotal + " · M:N 보류"
     );
   }
 
@@ -461,7 +681,7 @@
     const chipCls = ch.part === "build" ? "chip chip-warn" : (ch.part === "use" ? "chip" : "chip chip-pass");
     meta.appendChild(el("span", chipCls, ch.part_label || "v2.0.3 코드 동기화"));
     card.appendChild(meta);
-    card.appendChild(el("h3", "", ch.title));
+    card.appendChild(el("h4", "", ch.title));
     card.appendChild(el("p", "learning-summary", ch.summary));
 
     if (Array.isArray(ch.headings) && ch.headings.length > 0) {
@@ -515,7 +735,7 @@
         const meta = el("div", "learning-meta");
         meta.appendChild(el("span", "scenario-badge", pillar.badge));
         card.appendChild(meta);
-        card.appendChild(el("h3", "", pillar.title));
+        card.appendChild(el("h4", "", pillar.title));
         card.appendChild(el("p", "learning-summary", pillar.summary));
         const actions = el("div", "learning-actions");
         actions.appendChild(createSafeExternalLink(pillar.github_url, pillar.path + " 열기", "btn-ghost"));
@@ -549,7 +769,7 @@
       tr.appendChild(el("td", "cmd-name", item.id));
       tr.appendChild(el("td", "", item.name));
       const tierCell = document.createElement("td");
-      tierCell.appendChild(el("span", item.tier === "core" ? "chip chip-pass" : "chip", item.tier === "core" ? "핵심 22종" : "확장"));
+      tierCell.appendChild(el("span", item.tier === "core" ? "chip chip-pass" : "chip", item.tier === "core" ? "핵심" : "확장"));
       tr.appendChild(tierCell);
       tr.appendChild(el("td", "", item.osi));
       tr.appendChild(el("td", "", (item.ports && item.ports.length) ? item.ports.join(", ") : "-"));
@@ -568,20 +788,22 @@
       return;
     }
     clearChildren(banner);
+    const passed = summary.passed != null ? summary.passed : 0;
+    const total = summary.total != null ? summary.total : 100;
     const title = el(
       "strong",
       "",
-      "실커널 전수 검증 결과: " + String(summary.passed || 0) + " / " + String(summary.total || 100) +
+      "실커널 전수 검증 결과: " + String(passed) + " / " + String(total) +
       " PASS (" + (summary.host || "ebpf-wire-to-code-tracer") + " · " + (summary.kernel || "") + ")"
     );
     banner.appendChild(title);
     const bd = summary.breakdown || {};
     const chips = el("div", "verify-proof-chips");
-    chips.appendChild(el("span", "chip chip-pass", "실커널 eBPF 추적 (mock_server): " + String(bd.live_ebpf_trace || 0)));
-    chips.appendChild(el("span", "chip chip-pass", "BPF 셀프테스트: " + String(bd.live_bpf_selftest || 0)));
-    chips.appendChild(el("span", "chip chip-pass", "Agent 라이브: " + String(bd.live_agent || 0)));
-    chips.appendChild(el("span", "chip", "호스트·실증 점검: " + String(bd.live_host_checks || 0)));
-    chips.appendChild(el("span", "chip", "오프라인 프로토콜: " + String(bd.offline_proto || 0)));
+    chips.appendChild(el("span", "chip chip-pass", "실커널 eBPF 추적 (mock_server): " + String(bd.live_ebpf_trace != null ? bd.live_ebpf_trace : 0)));
+    chips.appendChild(el("span", "chip chip-pass", "BPF 셀프테스트: " + String(bd.live_bpf_selftest != null ? bd.live_bpf_selftest : 0)));
+    chips.appendChild(el("span", "chip chip-pass", "Agent 라이브: " + String(bd.live_agent != null ? bd.live_agent : 0)));
+    chips.appendChild(el("span", "chip", "호스트·실증 점검: " + String(bd.live_host_checks != null ? bd.live_host_checks : 0)));
+    chips.appendChild(el("span", "chip", "오프라인 프로토콜: " + String(bd.offline_proto != null ? bd.offline_proto : 0)));
     banner.appendChild(chips);
   }
 
@@ -644,6 +866,26 @@
       nextBtn.disabled = state.labPage >= totalPages - 1;
     }
     status.textContent = "일치 랩: " + state.filteredLabs.length + " / 전체 " + allLabs.length + "대 랩";
+  }
+
+  function bindDialogBackdropClose(dialog) {
+    if (!dialog) {
+      return;
+    }
+    dialog.addEventListener("click", function (ev) {
+      if (ev.target !== dialog || (ev.clientX === 0 && ev.clientY === 0)) {
+        return;
+      }
+      const rect = dialog.getBoundingClientRect();
+      const outside =
+        ev.clientX < rect.left ||
+        ev.clientX > rect.right ||
+        ev.clientY < rect.top ||
+        ev.clientY > rect.bottom;
+      if (outside) {
+        dialog.close();
+      }
+    });
   }
 
   function setupInteractions() {
@@ -721,12 +963,14 @@
     if (lbClose && lbDialog) {
       lbClose.addEventListener("click", function () { lbDialog.close(); });
     }
+    bindDialogBackdropClose(lbDialog);
 
     const docClose = document.getElementById("doc-reader-close");
     const docDialog = document.getElementById("doc-reader-dialog");
     if (docClose && docDialog) {
       docClose.addEventListener("click", function () { docDialog.close(); });
     }
+    bindDialogBackdropClose(docDialog);
   }
 
   function renderAll(data) {

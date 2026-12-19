@@ -1196,9 +1196,9 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
         self.assertEqual(kray_log2_bucket(12000), 14)
 
         # Host validation rejects shell metacharacters and non-loopback bind
-        self.assertEqual(validate_host_token("ebpf-vm"), "ebpf-vm")
+        self.assertEqual(validate_host_token("ebpf-wire-to-code-tracer"), "ebpf-wire-to-code-tracer")
         with self.assertRaises(ValueError):
-            validate_host_token("ebpf-vm; rm -rf /")
+            validate_host_token("ebpf-wire-to-code-tracer; rm -rf /")
         with self.assertRaises(ValueError):
             create_playground_server("0.0.0.0", 0)
 
@@ -1215,7 +1215,7 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
 
         # Exercise Functional Core HTTP handler deterministically (works in strict sandboxes too)
         tok = "test-csrf-token-123"
-        html_bytes = render_playground_html(tok, "ebpf-vm").encode("utf-8")
+        html_bytes = render_playground_html(tok, "ebpf-wire-to-code-tracer").encode("utf-8")
 
         st, ctype, body = handle_playground_request("GET", "/", {}, b"", csrf_token=tok, index_html_bytes=html_bytes)
         self.assertEqual(st, 200)
@@ -1367,7 +1367,7 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             "run",
             return_value=subprocess.CompletedProcess(["kray"], 0, "", "Always-On Mode: ENABLED\n"),
         ):
-            res_zero = pg_runner.run_scenario("PLAY-0001", live_host="ebpf-vm")
+            res_zero = pg_runner.run_scenario("PLAY-0001", live_host="ebpf-wire-to-code-tracer")
         self.assertFalse(res_zero.passed)
         self.assertEqual(res_zero.execution_badge, "LIVE_REMOTE_KERNEL")
         self.assertEqual(res_zero.structured_output["events_observed"], 0)
@@ -1378,7 +1378,7 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             "run",
             return_value=subprocess.CompletedProcess(["kray"], 0, f"{sample_ev}\n", ""),
         ):
-            res_ok = pg_runner.run_scenario("PLAY-0001", live_host="ebpf-vm")
+            res_ok = pg_runner.run_scenario("PLAY-0001", live_host="ebpf-wire-to-code-tracer")
         self.assertTrue(res_ok.passed)
         self.assertEqual(res_ok.structured_output["events_observed"], 1)
 

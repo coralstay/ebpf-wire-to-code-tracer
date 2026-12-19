@@ -12,7 +12,7 @@
 | **2** | 128개 동시 블로킹 `tcp_recvmsg`에서 `kretprobe` 풀 고갈(`maxactive=10`)로 **`nmissed=54` 유실** | **`fentry` / `fexit` BPF 트램펄린 (`BPF_PROG_TYPE_TRACING`)** — 풀 고갈 0 · 낮은 호출 비용 · 진입 인자 보존 | `ebpfio_prog_tracing`, `kernel_libbpf_prog_types` |
 | **3** | `ARM64` `uretprobe`가 Link Register(`X30`)를 덮어써 C++ 예외 시 **`SIGABRT (-6)` 크래시** | `DWARF 5` `.eh_frame` FDE 직접 파싱 + 명령어 수준 리턴 `uprobe` + **`Parca Agent`** 커널 내 DWARF 스택 언와인딩 | `dwarf5_std`, `linux_hdr_arm64_brk`, `oss_parca_agent` |
 | **4** | `Rocky 9.8` (`5.14`)에 `5.15`/`5.17`/`6.11` 기능이 백포트되어 커널 버전 번호 분기가 무력화됨 | **`CO-RE` 런타임 기능 탐지** (`bpf_core_field_exists`, `___flavor` 무시 접미사 규칙) + 구형 커널용 **`BTFHub Archive`** | `nakryiko_core_reference`, `ebpfio_core`, `oss_btfhub_archive` |
-| **5** | 18~24개 `LRU_HASH` 맵 수동 관리, 퇴거(Eviction)·좀비 스위퍼 구현, `21.21 MiB` 고정 메모리 소모 | 커널이 자동 회수(Garbage Collection)하는 **`BPF_MAP_TYPE_SK_STORAGE`** · **`BPF_MAP_TYPE_TASK_STORAGE`** + **`BPF_PROG_TYPE_SOCK_OPS`** | `kernel_map_sk_storage`, `ebpfio_map_task_storage`, `ebpfio_prog_sock_ops` |
+| **5** | 총 24개 BPF 맵(그중 `LRU_HASH` 12개) 수동 관리, 퇴거(Eviction)·좀비 스위퍼 구현, 18맵 기준선 `21.21 MiB` 고정 메모리 소모 | 커널이 자동 회수(Garbage Collection)하는 **`BPF_MAP_TYPE_SK_STORAGE`** · **`BPF_MAP_TYPE_TASK_STORAGE`** + **`BPF_PROG_TYPE_SOCK_OPS`** | `kernel_map_sk_storage`, `ebpfio_map_task_storage`, `ebpfio_prog_sock_ops` |
 | **6** | `512 B` 스택 상한, Verifier 1M 명령어 압박, 64-슬롯 링 초기화(`zero_ring_map`)·수동 루프 언롤링 | `.rodata` `const volatile` 기반 **Verifier 죽은 코드 제거 (Dead-Code Elimination)** + **`bpf_loop()`** + **`kfuncs`** + **`RFC 9669` BPF 명령어 집합 표준** | `nakryiko_core_reference`, `ebpfio_helper_bpf_loop`, `kernel_bpf_kfuncs`, `rfc9669_bpf_isa` |
 | **7** | VM 부팅·`rsync`·빌드·재실행의 긴 피드백 루프와 관측자 효과(`+2.9ms Δp99.9`) 튜닝 | **`bpftrace`** 30초 가설 검증 ➔ **`BPF_PROG_RUN` (`BPF_PROG_TEST_RUN`)** 밀리초 단위 테스트 ➔ **`virtme-ng`** 2초 멀티 커널 부팅 + `veristat` | `oss_bpftrace`, `kernel_bpf_prog_run`, `oss_virtme_ng` |
 | **8** | `glibc` 배포판 종속, `PT_GNU_STACK RWE`, `sudo` 루트 소유 `__pycache__`로 제거 실패 | Alpine `musl` 정적 빌드·링커 하드닝·3-게이트 CI·`SLSA` 증명, 그리고 다음 프로젝트용 **`cilium/ebpf` (Go)** · **`aya` (Rust)** 선택 기준 | `alpine_about`, `slsa_overview`, `oss_cilium_ebpf`, `oss_aya` |
@@ -23,10 +23,10 @@
 ## 시행착오 1. 다중 훅 해제 시 `synchronize_rcu()` 누적 8~15초 지연
 
 ### 우리가 겪은 문제 (Actual Pain)
-- [references/ebpf_internals/03_rhel9_multi_attach_rcu_and_lockless_handoff.md](../references/ebpf_internals/03_rhel9_multi_attach_rcu_and_lockless_handoff.md)에 기록된 대로, `tracer_daemon`이 ~48개 개별 `kprobe`/`tracepoint`를 `bpf_program__attach()`로 붙이고 종료 시 `bpf_link__destroy()`를 직렬 루프로 호출하자 각 해제마다 커널의 `synchronize_rcu()` 유예 기간(약 150~250ms)이 누적되어 **종료에만 8~15초**가 걸렸고 상위 CLI 타임아웃을 유발했습니다.
+- [docs/ebpf_internals/03_rhel9_multi_attach_rcu_and_lockless_handoff.md](../docs/ebpf_internals/03_rhel9_multi_attach_rcu_and_lockless_handoff.md)에 기록된 대로, `tracer_daemon`이 ~48개 개별 `kprobe`/`tracepoint`를 `bpf_program__attach()`로 붙이고 종료 시 `bpf_link__destroy()`를 직렬 루프로 호출하자 각 해제마다 커널의 `synchronize_rcu()` 유예 기간(약 150~250ms)이 누적되어 **종료에만 8~15초**가 걸렸고 상위 CLI 타임아웃을 유발했습니다.
 
 ### 미리 알았으면 빨랐을 지식 · 커널 기능
-1. **로드 전 `bpf_program__set_autoload(prog, false)` 차단**: 부착(`attach`)만 생략하면 여전히 Verifier 검증 시간과 파일 디스크립터를 소비합니다. 로드(`load`) 이전에 비활성 계층·프로토콜 프로그램을 `set_autoload(false)`로 끄면 검증·메모리·해제 RCU 비용이 동시에 0이 됩니다(현재 [tracer_daemon.c](../tracer_daemon.c#L508-L514)에 적용).
+1. **로드 전 `bpf_program__set_autoload(prog, false)` 차단**: 부착(`attach`)만 생략하면 여전히 Verifier 검증 시간과 파일 디스크립터를 소비합니다. 로드(`load`) 이전에 비활성 계층·프로토콜 프로그램을 `set_autoload(false)`로 끄면 검증·메모리·해제 RCU 비용이 동시에 0이 됩니다(현재 [daemon/tracer_daemon.c](../daemon/tracer_daemon.c#L508-L514)에 적용).
 2. **`kprobe.multi` / `uprobe.multi` (`BPF_TRACE_KPROBE_MULTI` · `BPF_TRACE_UPROBE_MULTI`)**: Linux 5.18(`kprobe.multi`)과 Linux 6.6(`uprobe.multi`)에서 도입된 다중 부착 인터페이스는 수십~수백 개 커널·유저 함수를 **단 하나의 `bpf_link`와 단 한 번의 RCU 유예 기간**으로 일괄 부착·해제하며, 함수 식별은 `bpf_get_attach_cookie()`로 O(1) 분기합니다.
 - **로컬 원전**: `ref/snapshots/kernel_libbpf_prog_types.txt` (`L612`, `L623`), `ref/snapshots/ebpfio_prog_kprobe.txt` (`bpf_program__attach_kprobe_multi_opts`, `bpf_program__attach_uprobe_multi`)
 
@@ -35,8 +35,8 @@
 ## 시행착오 2. `kretprobe` 인스턴스 풀 고갈(`nmissed=54`)과 높은 트랩 비용
 
 ### 우리가 겪은 문제 (Actual Pain)
-- [references/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md](../references/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md)에서 128개 동시 블로킹 `tcp_recvmsg` 소켓을 열었을 때 기본 `kretprobe` 인스턴스 풀(`maxactive=10`)이 고갈되어 **`54`건의 복귀 이벤트가 유실(`nmissed=54`)** 되었습니다.
-- [daemon/daemon_sweeper.h](../daemon/daemon_sweeper.h#L159-L171)에서 `r2048` 튜닝으로 임시 해결했지만, `kprobe`/`kretprobe` 자체의 호출당 평균 실행 시간(`tcp_recvmsg` ~4,070 ns, `tcp_sendmsg` ~4,220 ns)이 여전히 컸습니다.
+- [docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md](../docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md)에서 `64`/`128`개 동시 블로킹 `tcp_recvmsg` 소켓을 열었을 때 기본 `kretprobe` 인스턴스 풀(`maxactive=10`)이 고갈되어(`@64` 기준) **`54`건의 복귀 이벤트가 유실(`nmissed=54`)** 되었습니다.
+- [daemon/daemon_sweeper.h](../daemon/daemon_sweeper.h#L159-L222)에서 `r2048` 튜닝으로 임시 해결했지만, `kprobe`/`kretprobe` 자체의 호출당 평균 실행 시간(`tcp_recvmsg` ~4,070 ns, `tcp_sendmsg` ~4,220 ns)이 여전히 컸습니다.
 
 ### 미리 알았으면 빨랐을 지식 · 커널 기능
 - **`fentry` / `fexit` BPF 트램펄린 (`BPF_PROG_TYPE_TRACING`)**:
@@ -50,8 +50,8 @@
 ## 시행착오 3. `ARM64` `uretprobe`의 C++ 예외 크래시(`SIGABRT`)와 스트립된 심볼 복원
 
 ### 우리가 겪은 문제 (Actual Pain)
-- [references/runtime_abi/03_aarch64_unwind_safe_uprobes_and_eh_frame.md](../references/runtime_abi/03_aarch64_unwind_safe_uprobes_and_eh_frame.md)에서 확인했듯, `ARM64`에서 커널 `uretprobe`는 함수 진입 시 Link Register(`X30`)를 `[uprobes]` 커널 트램펄린 주소로 치환합니다. 이때 C++ 예외가 발생하면 `libgcc_s` 언와인더가 `[uprobes]` 주소에 해당하는 `.eh_frame` Frame Description Entry (프레임 기술 항목, FDE)를 찾지 못해 대상 프로세스를 **`SIGABRT (-6)`으로 강제 종료**시켰습니다.
-- 이를 해결하기 위해 [daemon/daemon_preflight.h](../daemon/daemon_preflight.h#L906-L970)에 `.eh_frame` 파서와 `RET`/`RETAA`/`RETAB` 및 꼬리 호출(Tail-Call) 분기 명령어 스캐너를 직접 구현했습니다.
+- [docs/runtime_abi/03_aarch64_unwind_safe_uprobes_and_eh_frame.md](../docs/runtime_abi/03_aarch64_unwind_safe_uprobes_and_eh_frame.md)에서 확인했듯, `ARM64`에서 커널 `uretprobe`는 함수 진입 시 Link Register(`X30`)를 `[uprobes]` 커널 트램펄린 주소로 치환합니다. 이때 C++ 예외가 발생하면 `libgcc_s` 언와인더가 `[uprobes]` 주소에 해당하는 `.eh_frame` Frame Description Entry (프레임 기술 항목, FDE)를 찾지 못해 대상 프로세스를 **`SIGABRT (-6)`으로 강제 종료**시켰습니다.
+- 이를 해결하기 위해 [daemon/daemon_elf_ehframe.h](../daemon/daemon_elf_ehframe.h)에 `.eh_frame` 파서와 `RET`/`RETAA`/`RETAB` 및 꼬리 호출(Tail-Call) 분기 명령어 스캐너를 직접 구현했습니다.
 
 ### 미리 알았으면 빨랐을 지식 · 오픈소스
 1. **`DWARF 5` Call Frame Information (호출 프레임 정보, `.eh_frame`)의 불변성**: `.symtab`이 제거된 스트립 바이너리라도 예외를 지원하는 C++/Rust 바이너리는 실행 메모리에 `PT_GNU_EH_FRAME`(`.eh_frame` + `.eh_frame_hdr`)을 반드시 유지합니다. 처음부터 `.eh_frame`을 함수 경계 복원의 1차 정본으로 설계했다면 `uretprobe` 크래시와 스트립 `.so` 경계 탐색을 한 번에 해결할 수 있었습니다.
@@ -75,10 +75,10 @@
 
 ---
 
-## 시행착오 5. 수동 `LRU_HASH` 맵 24개 · 스위퍼 · 고정 메모리 대신 커널 로컬 스토리지
+## 시행착오 5. 총 24개 수동 BPF 맵(`LRU_HASH` 12개) · 스위퍼 · 고정 메모리 대신 커널 로컬 스토리지
 
 ### 우리가 겪은 문제 (Actual Pain)
-- `kray`는 소켓별 요청 ID(`sock_req_map`), 소켓 역할(`sock_role_map`), 스레드별 컨텍스트(`active_ctx_map`)를 모두 `BPF_MAP_TYPE_LRU_HASH`로 직접 관리합니다. 이 때문에 (a) 동시 접속 급증 시 LRU 퇴거(Eviction) 위험, (b) 연결·스레드 종료 시 누수 방지를 위한 사용자 공간 스위퍼([daemon/daemon_sweeper.h](../daemon/daemon_sweeper.h)), (c) 18~24개 맵이 상시 잠그는 `20.82 MiB` 커널 고정 메모리(`bytes_memlock`)를 직접 떠안았습니다.
+- `kray`는 소켓별 요청 ID(`sock_req_map`), 소켓 역할(`sock_role_map`), 스레드별 컨텍스트(`active_ctx_map`)를 모두 `BPF_MAP_TYPE_LRU_HASH`로 직접 관리합니다. 이 때문에 (a) 동시 접속 급증 시 LRU 퇴거(Eviction) 위험, (b) 연결·스레드 종료 시 누수 방지를 위한 사용자 공간 스위퍼([daemon/daemon_sweeper.h](../daemon/daemon_sweeper.h)), (c) 총 24개 BPF 맵(그중 `LRU_HASH` 12개; `DRAFT-2` 18맵 기준선 기준 `20.82 MiB`, 프로그램 합산 `21.21 MiB`)이 상시 잠그는 커널 고정 메모리(`bytes_memlock`)를 직접 떠안았습니다.
 
 ### 미리 알았으면 빨랐을 지식 · 커널 기능
 1. **`BPF_MAP_TYPE_SK_STORAGE` (Linux 5.2+)**:

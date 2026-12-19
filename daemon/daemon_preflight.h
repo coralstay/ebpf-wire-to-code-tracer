@@ -7,7 +7,7 @@
  * - Pre-flight privilege verification: Michael Kerrisk TLPI Chapter 38 (Capabilities)
  * - sysexits status codes: <sysexits.h> EX_NOPERM (77) & EX_UNAVAILABLE (69)
  * - BTF availability: ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/
- * - Cgroups v2 memory limits: README.md#section-5
+ * - Cgroups v2 memory limits: docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md
  * ==============================================================================
  */
 #ifndef KRAY_DAEMON_PREFLIGHT_H

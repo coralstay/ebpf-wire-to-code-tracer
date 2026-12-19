@@ -183,7 +183,7 @@ def help_trace() -> int:
 def help_proto() -> int:
     return _print_help_sections(
         [
-            ("NAME", ["krayctl-proto — Multi-protocol data frame dissector and IEEE 802 inspector"]),
+            ("NAME", ["kray-proto — Multi-protocol data frame dissector and IEEE 802 inspector"]),
             ("SYNOPSIS", ["kray proto <ACTION> [ARGUMENTS] [--json | --format text|json|ndjson]"]),
             (
                 "ACTIONS",
@@ -206,8 +206,8 @@ def help_proto() -> int:
 def help_selftest() -> int:
     return _print_help_sections(
         [
-            ("NAME", ["krayctl-selftest — Run kernel-style BPF skeleton verification selftests"]),
-            ("SYNOPSIS", ["krayctl selftest [LAYER]"]),
+            ("NAME", ["kray-selftest — Run kernel-style BPF skeleton verification selftests"]),
+            ("SYNOPSIS", ["kray selftest [LAYER]"]),
             (
                 "ARGUMENTS",
                 [
@@ -222,13 +222,14 @@ def help_selftest() -> int:
 def help_install() -> int:
     return _print_help_sections(
         [
-            ("NAME", ["krayctl-install — Install krayctl CLI to system PATH"]),
-            ("SYNOPSIS", ["krayctl install [OPTIONS]"]),
+            ("NAME", ["kray-install — Install kray CLI to system PATH"]),
+            ("SYNOPSIS", ["kray install [OPTIONS]"]),
             (
                 "OPTIONS",
                 [
                     "--user                     Install to ~/.local/bin (default for non-root)",
                     "--system, -s               Install to /usr/local/bin (requires root/sudo)",
+                    "--prefix <DIR>             Install to <DIR>/bin",
                     "-h, --help                 Display this help and exit",
                 ],
             ),
@@ -239,8 +240,8 @@ def help_install() -> int:
 def help_test() -> int:
     return _print_help_sections(
         [
-            ("NAME", ["krayctl-test — Execute real wire packet transmission & eBPF experiments"]),
-            ("SYNOPSIS", ["krayctl test [OPTIONS]"]),
+            ("NAME", ["kray-test — Execute real wire packet transmission & eBPF experiments"]),
+            ("SYNOPSIS", ["kray test [OPTIONS]"]),
             (
                 "OPTIONS",
                 [
@@ -260,8 +261,8 @@ def help_test() -> int:
 def help_verify() -> int:
     return _print_help_sections(
         [
-            ("NAME", ["krayctl-verify — Real-world I/O & kernel latency verification scenarios (Beyond Java/Go I/O APIs)"]),
-            ("SYNOPSIS", ["krayctl verify [SCENARIO] [OPTIONS]"]),
+            ("NAME", ["kray-verify — Real-world I/O & kernel latency verification scenarios (Beyond High-Level Runtime I/O APIs)"]),
+            ("SYNOPSIS", ["kray verify [SCENARIO] [OPTIONS]"]),
             (
                 "SCENARIOS (100 REAL-WORLD SINGLE-VM HANDS-ON PRODUCTION LABS: 1..100)",
                 [
@@ -289,7 +290,7 @@ def help_verify() -> int:
 
 def cmd_inspect(args: list[str]) -> int:
     if has_help_flag(args):
-        print("Usage: krayctl inspect")
+        print("Usage: kray inspect")
         print("Display native Linux CLI inspection commands cheat-sheet.")
         return EX_OK
     pal = ColorPolicy.palette_for(sys.stdout)
@@ -299,10 +300,10 @@ def cmd_inspect(args: list[str]) -> int:
     print(f"{pal.yellow}1. eBPF Program Inspection (via bpftool):{pal.reset}")
     print(f'   ssh {target_host} "sudo bpftool prog show"')
     print(f'   ssh {target_host} "sudo bpftool prog dump xlated name xdp_ingress_filter"\n')
-    print(f"{pal.yellow}2. eBPF Map State & Flow Inspection:{pal.reset}")
+    print(f"{pal.yellow}2. eBPF Map State & Flow Inspection (kernel BPF_OBJ_NAME_LEN=15 names):{pal.reset}")
     print(f'   ssh {target_host} "sudo bpftool map show"')
-    print(f'   ssh {target_host} "sudo bpftool map dump name ingress_flow_map"')
-    print(f'   ssh {target_host} "sudo bpftool map dump name active_ctx_map"\n')
+    print(f'   ssh {target_host} "sudo bpftool map dump name __bpf_map_ingre"')
+    print(f'   ssh {target_host} "sudo bpftool map dump name __bpf_map_activ"\n')
     print(f"{pal.yellow}3. Network Interface & Attached XDP Hooks:{pal.reset}")
     print(f'   ssh {target_host} "sudo bpftool net show"')
     print(f'   ssh {target_host} "ip link show lo"\n')
@@ -311,7 +312,7 @@ def cmd_inspect(args: list[str]) -> int:
     print(f"{pal.yellow}5. Live Manual Request Generation:{pal.reset}")
     print(f'   ssh {target_host} "curl -i http://127.0.0.1:8080/compute?input=hello"\n')
     print(f"{pal.yellow}6. Kernel Tracing Pipe (Printk Debug Logs):{pal.reset}")
-    print(f'   ssh {target_host} "sudo cat /sys/kernel/debug/tracing/trace_pipe"\n')
+    print(f'   ssh {target_host} "sudo cat /sys/kernel/tracing/trace_pipe"\n')
     print(f"{pal.yellow}7. Real-World I/O & Kernel Verification Scenarios:{pal.reset}")
     print("   kray verify list")
     print("   kray verify 1          # Socket Queue Dwell (sk_rcvbuf) vs JVM GC/EventLoop Delay")

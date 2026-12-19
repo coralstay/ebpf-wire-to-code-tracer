@@ -189,10 +189,10 @@ class TestRound5SecurityAuditRegressions(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad_host):
                 ssh_transport.build_remote_ssh_command("uname", host=bad_host)
 
-        prefix = ssh_transport.build_ssh_prefix("ebpf-vm")
-        self.assertEqual(prefix[-2:], ["--", "ebpf-vm"])
-        cmd = ssh_transport.build_remote_ssh_command("uname", host="user@ebpf-vm")
-        self.assertEqual(cmd[-3:], ["--", "user@ebpf-vm", "uname"])
+        prefix = ssh_transport.build_ssh_prefix("ebpf-wire-to-code-tracer")
+        self.assertEqual(prefix[-2:], ["--", "ebpf-wire-to-code-tracer"])
+        cmd = ssh_transport.build_remote_ssh_command("uname", host="user@ebpf-wire-to-code-tracer")
+        self.assertEqual(cmd[-3:], ["--", "user@ebpf-wire-to-code-tracer", "uname"])
 
         # ControlPath escapes '%' -> '%%' and rejects whitespace/quotes/newlines
         with mock.patch.object(ssh_transport, "get_private_ssh_control_dir", return_value=Path("/tmp/d%h_kray")):
