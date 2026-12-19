@@ -28,6 +28,9 @@
       "vmtest-skeleton",
       "vmtest-trace"
     ],
+    "python": {
+      "requires_python": ">=3.9"
+    },
     "workflow_pins": {}
   },
   "overall_status": "PASS",
