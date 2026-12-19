@@ -53,6 +53,14 @@ static __always_inline void consume_tcp_recvmsg_ingress(
         tctx->handoff_state = 2;
     }
 
+    {
+        u64 sk_k = (u64)sk;
+        struct sock_req_state_t *prev_sreq = sock_req_map.lookup(&sk_k);
+        if (prev_sreq && prev_sreq->req_id != 0 && prev_sreq->req_id != state->req_id) {
+            u64 old_rid = prev_sreq->req_id;
+            req_exemplar_map.delete(&old_rid);
+        }
+    }
     record_sock_req(sk, state->req_id, sreq_now, tgid, tid, 0, tid, IPPROTO_TCP, key->family);
     record_meta_maps(state->req_id, key->saddr, key->daddr, key->sport, key->dport, key->family, IPPROTO_TCP);
     emit_kray_event(
@@ -364,9 +372,11 @@ TRACEPOINT_PROBE(syscalls, sys_exit_epoll_wait)
 
 TRACEPOINT_PROBE(syscalls, sys_enter_write)
 {
+    /* Preserve existing last_stage_ts from tcp_recvmsg / skb_copy / uprobe_return so
+     * stdout/stderr logging or socket write() does not erase userspace app latency. */
     u32 tid = (u32)bpf_get_current_pid_tgid();
     struct tid_ctx_t *tctx = active_ctx_map.lookup(&tid);
-    if (tctx && tctx->req_id != 0)
+    if (tctx && tctx->req_id != 0 && tctx->last_stage_ts == 0)
         tctx->last_stage_ts = bpf_ktime_get_ns();
     return 0;
 }
@@ -524,8 +534,6 @@ static __always_inline void cleanup_completed_tcp_sendmsg(
         eg_key.family = AF_INET6;
         egress_flow_map.delete(&eg_key);
     }
-    if (completed_req_id != 0)
-        req_exemplar_map.delete(&completed_req_id);
 
     struct flow_key_t ing_key = {};
     ing_key.saddr  = tctx->daddr;

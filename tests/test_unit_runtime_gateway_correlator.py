@@ -144,6 +144,9 @@ class TestRenderDashboardAndTextExporters(unittest.TestCase):
             self.assertEqual(script_section.count("</script>"), 1)
             self.assertIn("\\u003c/script\\u003e", script_section)
             self.assertNotIn("<!--", script_section)
+            self.assertIn("const KRAY_API_TOKEN = \"__KRAY_API_TOKEN__\";", script_section)
+            self.assertIn("hopMatchesLayer(", script_section)
+            self.assertIn("triggerTraceAction(", script_section)
 
             # Non-None comparison is embedded and escaped
             out_cmp = Path(td) / "dash_cmp.html"
@@ -581,6 +584,10 @@ class TestGatewayRestStateAndMcp(unittest.TestCase):
             self.assertEqual(proc.handle_get("/", get_hdrs)[2], b"<html>ALT</html>")
             (work / "trace_dashboard.html").write_bytes(b"<html>MAIN</html>")
             self.assertEqual(proc.handle_get("/", get_hdrs)[2], b"<html>MAIN</html>")
+            fake_gw.snapshot_diagnosis.side_effect = None
+            fake_gw.snapshot_diagnosis.return_value = {"req_id": "r2"}
+            (work / "trace_dashboard.html").write_bytes(b"<html>__KRAY_API_TOKEN__</html>")
+            self.assertEqual(proc.handle_get("/", get_hdrs)[2], f"<html>{proc.api_token}</html>".encode())
 
             # PUT defaults, 413 oversized body (kills err-masking into 400), & errors
             self.assertEqual(proc.handle_put("/api/v1/other", b"{}", mut_hdrs)[0], 404)

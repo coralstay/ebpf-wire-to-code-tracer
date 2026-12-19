@@ -168,11 +168,23 @@ TRACEPOINT_PROBE(sched, sched_waking)
     if (existing_tctx && existing_tctx->req_id != 0 && existing_tctx->in_target_sendmsg != 2)
         return 0;
     char waker_comm[16] = {};
+    char target_comm[16] = {};
     bpf_get_current_comm(&waker_comm, sizeof(waker_comm));
-    if (!(existing_tctx && existing_tctx->pid == wctx->pid) &&
-        !(waker_comm[0] != 0 && waker_comm[0] == args->comm[0] &&
-          waker_comm[1] == args->comm[1] && waker_comm[2] == args->comm[2] &&
-          waker_comm[3] == args->comm[3]))
+    bpf_probe_read_kernel(target_comm, sizeof(target_comm), args->comm);
+    /* Never hand off a traced application's req_id to kray-daemon / tracer_daemon itself
+     * (e.g., when bpf_ringbuf_submit() wakes the collector daemon from epoll_wait). */
+    u64 w0 = 0, w1 = 0, t0 = 0, t1 = 0;
+    __builtin_memcpy(&w0, waker_comm, 8);
+    __builtin_memcpy(&w1, waker_comm + 8, 8);
+    __builtin_memcpy(&t0, target_comm, 8);
+    __builtin_memcpy(&t1, target_comm + 8, 8);
+    /* "kray-dae" (0x6561642d7961726bULL) / "tracer_d" (0x645f726563617274ULL) in little-endian */
+    if (t0 == 0x6561642d7961726bULL || t0 == 0x645f726563617274ULL)
+        return 0;
+
+    bool same_tgid = (existing_tctx && existing_tctx->pid == wctx->pid);
+    bool same_comm = (waker_comm[0] != 0 && w0 == t0 && w1 == t1);
+    if (!same_tgid && !same_comm)
         return 0;
     u64 saved_futex_ts = existing_tctx ? existing_tctx->futex_enter_ts : 0;
 

@@ -638,9 +638,34 @@ static __always_inline void kfree_skb_try_skb_headers(struct sk_buff *skb, u64 r
     }
 }
 
+#if defined(KRAY_BPF_CORE) && defined(__bpf__)
+enum skb_drop_reason___kray {
+    SKB_DROP_REASON_QUEUE_PURGE___kray = 97,
+};
+#endif
+
+static __always_inline bool is_benign_skb_drop_reason(int reason)
+{
+    if (reason <= 2)
+        return true;
+#if defined(KRAY_BPF_CORE) && defined(__bpf__)
+    if (bpf_core_enum_value_exists(enum skb_drop_reason___kray, SKB_DROP_REASON_QUEUE_PURGE___kray)) {
+        if ((u64)reason == bpf_core_enum_value(enum skb_drop_reason___kray, SKB_DROP_REASON_QUEUE_PURGE___kray))
+            return true;
+    }
+#elif defined(KRAY_BPF_CORE)
+    if (reason == SKB_DROP_REASON_QUEUE_PURGE)
+        return true;
+#else
+    if (reason == 97)
+        return true;
+#endif
+    return false;
+}
+
 TRACEPOINT_PROBE(skb, kfree_skb)
 {
-    if (args->reason <= 2)
+    if (is_benign_skb_drop_reason((int)args->reason))
         return 0;
 
     u64 now = bpf_ktime_get_ns();

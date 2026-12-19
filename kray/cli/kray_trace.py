@@ -37,7 +37,12 @@ from kray.cli.daemon_locator import (
     resolve_daemon_binary,
 )
 from kray.cli.kray_help import print_kray_help_trace
-from kray.cli.trace_args import has_help_flag, parse_trace_cli_options
+from kray.cli.trace_args import (
+    DEFAULT_TRACE_URL,
+    TraceCliOptions,
+    has_help_flag,
+    parse_trace_cli_options,
+)
 from kray.transport.cli_policy import ColorPolicy
 from kray.transport.process_runner import sudo_prefix
 from kray.transport.ssh_transport import build_ssh_prefix, validate_ssh_host
@@ -187,6 +192,25 @@ def _run_demo_trace(daemon_args: list[str], target_host: str | None) -> int:
                 os.environ["KRAY_HOST"] = prev_host
 
 
+def _reject_demo_only_flags_in_production(parsed: TraceCliOptions) -> str | None:
+    if parsed.no_autostart:
+        return (
+            "Option '--no-autostart' is only used in lab mode ('kray trace --demo'); "
+            "production 'kray trace' never auto-starts mock_server."
+        )
+    if parsed.proto_filter != "all":
+        return (
+            f"Option '--proto {parsed.proto_filter}' is not supported by kray-daemon in direct trace mode. "
+            "Pass '--demo' for the built-in lab workflow, or filter protocols via 'kray agent --proto ...'."
+        )
+    if parsed.custom_url != DEFAULT_TRACE_URL:
+        return (
+            f"Option '-u/--url {parsed.custom_url}' is only supported in lab mode ('kray trace --demo'); "
+            "production 'kray trace' traces live traffic passively."
+        )
+    return None
+
+
 def run_kray_trace(
     args: list[str],
     host: str | None = None,
@@ -199,13 +223,17 @@ def run_kray_trace(
         daemon_args, target_host, daemon_override, demo_mode, json_mode = split_kray_trace_wrapper_args(
             args, default_host=host, default_daemon=explicit_daemon
         )
-        parse_trace_cli_options(daemon_args)
+        parsed = parse_trace_cli_options(daemon_args)
     except ValueError as exc:
         sys.stderr.write(f"Error: {exc}\n")
         return EX_USAGE
 
     if demo_mode:
         return _run_demo_trace(daemon_args, target_host)
+    demo_err = _reject_demo_only_flags_in_production(parsed)
+    if demo_err is not None:
+        sys.stderr.write(f"Error: {demo_err}\n")
+        return EX_USAGE
     if target_host:
         return _run_remote_linux_trace(target_host, daemon_args, daemon_override, json_mode)
     if sys.platform.startswith("linux"):

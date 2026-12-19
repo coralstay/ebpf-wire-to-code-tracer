@@ -349,12 +349,13 @@ static void print_startup_banner(void)
         return;
     fprintf(stderr, "================================================================================\n");
     fprintf(stderr, " [tracer_daemon] Starting 7-Layer Wire-to-Code eBPF Telemetry Collector\n");
+    const char *iface_label = config.iface ? config.iface : "none (tracepoint-only; pass -i <dev> for XDP)";
     if (config.filter_layer > 0) {
         fprintf(stderr, " Target Port: %u | Target PID: %u | Layer Filter: L%u Only | Interface: %s\n",
-                config.target_port, config.target_pid, config.filter_layer, config.iface ? config.iface : "auto/lo");
+                config.target_port, config.target_pid, config.filter_layer, iface_label);
     } else {
         fprintf(stderr, " Target Port: %u | Target PID: %u | Layer Filter: All 7 Layers | Interface: %s\n",
-                config.target_port, config.target_pid, config.iface ? config.iface : "auto/lo");
+                config.target_port, config.target_pid, iface_label);
     }
     if (config.always_on) {
         fprintf(stderr, " Always-On Mode: ENABLED (In-Kernel log2 Histogram + Exemplar >= %llu us / DROP|RETRANS|RST)\n",

@@ -38,10 +38,12 @@ static __always_inline u32 kray_latency_bucket(u64 dur_ns)
     return b;
 }
 
-static __always_inline u32 kray_hist_layer_idx(u8 layer_type, u8 call_depth)
+static __always_inline u32 kray_hist_layer_idx(u8 layer_type, u8 call_depth, u8 is_return)
 {
     if (layer_type == LAYER_USER_FUNC)
-        return 6U; /* L7_APP */
+        return 6U; /* L7_APP (native Uprobe/Uretprobe) */
+    if (layer_type == LAYER_USER_EXIT && is_return == 0)
+        return 6U; /* L7_APP (userspace recvmsg -> sendmsg processing gap) */
     if (call_depth == OSI_L2_DATALINK)
         return 0U; /* L2_DATALINK */
     if (call_depth == OSI_L3_IP)
@@ -49,7 +51,7 @@ static __always_inline u32 kray_hist_layer_idx(u8 layer_type, u8 call_depth)
     if (call_depth == OSI_L4_TCP)
         return 2U; /* L4_TRANSPORT */
     if (call_depth == OSI_L4_SOCKET)
-        return 3U; /* L4.5_SOCKET */
+        return 3U; /* L4.5_SOCKET (sk_rcvbuf dwell / sk_sndbuf send wait) */
     if (call_depth == OSI_L5_SYSCALL_MEM)
         return 4U; /* L5_SYSCALL */
     if (call_depth == OSI_L6_PRE_COMPUTE)
@@ -162,7 +164,7 @@ static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
     if (st)
         st->total_observed++;
 
-    u32 layer_idx = kray_hist_layer_idx(ev->layer_type, ev->call_depth);
+    u32 layer_idx = kray_hist_layer_idx(ev->layer_type, ev->call_depth, ev->is_return);
     if (layer_idx >= KRAY_HIST_LAYERS)
         layer_idx = 0U;
 
@@ -190,6 +192,9 @@ static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
     bool is_anomaly = (((u32)eff_flags & flag_mask) != 0);
 
     u64 req_id = ev->req_id;
+    u64 prev_stage3_ns = 0;
+    u64 prev_stage6_ns = 0;
+    bool is_egress_ev = (ev->layer_type == LAYER_USER_EXIT || ev->layer_type == LAYER_EGRESS_NIC);
     struct kray_req_exemplar_t *ex = NULL;
     if (req_id != 0) {
         ex = req_exemplar_map.lookup(&req_id);
@@ -201,23 +206,31 @@ static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
             }
         }
         if (ex) {
-            if (layer_idx == 0)      { ex->stage_ns[0] += dur_ns; ex->stage_mask |= (1U << 0); }
-            else if (layer_idx == 1) { ex->stage_ns[1] += dur_ns; ex->stage_mask |= (1U << 1); }
-            else if (layer_idx == 2) { ex->stage_ns[2] += dur_ns; ex->stage_mask |= (1U << 2); }
-            else if (layer_idx == 3) { ex->stage_ns[3] += dur_ns; ex->stage_mask |= (1U << 3); }
-            else if (layer_idx == 4) { ex->stage_ns[4] += dur_ns; ex->stage_mask |= (1U << 4); }
-            else if (layer_idx == 5) { ex->stage_ns[5] += dur_ns; ex->stage_mask |= (1U << 5); }
-            else                     { ex->stage_ns[6] += dur_ns; ex->stage_mask |= (1U << 6); }
+            prev_stage3_ns = ex->stage_ns[3];
+            prev_stage6_ns = ex->stage_ns[6];
+            if (!is_egress_ev) {
+                if (layer_idx == 0)      { ex->stage_ns[0] += dur_ns; ex->stage_mask |= (1U << 0); }
+                else if (layer_idx == 1) { ex->stage_ns[1] += dur_ns; ex->stage_mask |= (1U << 1); }
+                else if (layer_idx == 2) { ex->stage_ns[2] += dur_ns; ex->stage_mask |= (1U << 2); }
+                else if (layer_idx == 3) { ex->stage_ns[3] += dur_ns; ex->stage_mask |= (1U << 3); }
+                else if (layer_idx == 4) { ex->stage_ns[4] += dur_ns; ex->stage_mask |= (1U << 4); }
+                else if (layer_idx == 5) { ex->stage_ns[5] += dur_ns; ex->stage_mask |= (1U << 5); }
+                else                     { ex->stage_ns[6] += dur_ns; ex->stage_mask |= (1U << 6); }
+            }
 
             if (ev->layer_type == LAYER_USER_FUNC && ev->ip != 0)
                 ex->l7_ip = ev->ip;
             if (ev->pid != 0)        ex->pid = ev->pid;
             if (ev->tid != 0)        ex->tid = ev->tid;
             if (ev->parent_tid != 0) ex->parent_tid = ev->parent_tid;
-            if (ev->src_ip != 0)     ex->saddr = ev->src_ip;
-            if (ev->dst_ip != 0)     ex->daddr = ev->dst_ip;
-            if (ev->src_port != 0)   ex->sport = ev->src_port;
-            if (ev->dst_port != 0)   ex->dport = ev->dst_port;
+            /* Preserve ingress 4-tuple direction (client -> server) for causal backfill;
+             * never let egress LAYER_USER_EXIT / LAYER_EGRESS_NIC populate ingress backfill tuple. */
+            if (!is_egress_ev) {
+                if (ev->src_ip != 0)     ex->saddr = ev->src_ip;
+                if (ev->dst_ip != 0)     ex->daddr = ev->dst_ip;
+                if (ev->src_port != 0)   ex->sport = ev->src_port;
+                if (ev->dst_port != 0)   ex->dport = ev->dst_port;
+            }
             if (is_anomaly)          ex->anomaly_flags |= eff_flags;
         }
     }
@@ -226,7 +239,7 @@ static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
     if (ex) {
         total_req_ns = ex->stage_ns[0] + ex->stage_ns[1] + ex->stage_ns[2] +
                        ex->stage_ns[3] + ex->stage_ns[4] + ex->stage_ns[5] +
-                       ex->stage_ns[6];
+                       ex->stage_ns[6] + (is_egress_ev ? dur_ns : 0ULL);
     }
     u64 thresh = acfg->min_latency_ns;
     bool is_tail_spike = (thresh > 0) &&
@@ -237,8 +250,8 @@ static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
     if (!is_anomaly && !is_tail_spike && !already_triggered) {
         if (st)
             st->suppressed_events++;
-        if (is_final_egress)
-            req_exemplar_map.delete(&req_id);
+        /* Keep untriggered exemplar in LRU across split-write chunks; cleared on next Keep-Alive
+         * request in consume_tcp_recvmsg_ingress() or evicted automatically by BPF_LRU_HASH. */
         return 0;
     }
 
@@ -246,20 +259,27 @@ static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
         ex->triggered = 1;
         u64 ts = ev->timestamp;
         u8 smask = ex->stage_mask;
+        bool is_user_exit = (ev->layer_type == LAYER_USER_EXIT);
         if (layer_idx != 0 && (smask & (1U << 0)) && kray_emit_backfill_stage(req_id, ts, 0, ex->stage_ns[0], ex) && st)
             st->exemplar_emitted++;
         if (layer_idx != 1 && (smask & (1U << 1)) && kray_emit_backfill_stage(req_id, ts, 1, ex->stage_ns[1], ex) && st)
             st->exemplar_emitted++;
         if (layer_idx != 2 && (smask & (1U << 2)) && kray_emit_backfill_stage(req_id, ts, 2, ex->stage_ns[2], ex) && st)
             st->exemplar_emitted++;
-        if (layer_idx != 3 && (smask & (1U << 3)) && kray_emit_backfill_stage(req_id, ts, 3, ex->stage_ns[3], ex) && st)
-            st->exemplar_emitted++;
+        if ((layer_idx != 3 || is_user_exit) && (smask & (1U << 3))) {
+            u64 s3_dur = (layer_idx == 3) ? prev_stage3_ns : ex->stage_ns[3];
+            if (kray_emit_backfill_stage(req_id, ts, 3, s3_dur, ex) && st)
+                st->exemplar_emitted++;
+        }
         if (layer_idx != 4 && (smask & (1U << 4)) && kray_emit_backfill_stage(req_id, ts, 4, ex->stage_ns[4], ex) && st)
             st->exemplar_emitted++;
         if (layer_idx != 5 && (smask & (1U << 5)) && kray_emit_backfill_stage(req_id, ts, 5, ex->stage_ns[5], ex) && st)
             st->exemplar_emitted++;
-        if (layer_idx != 6 && (smask & (1U << 6)) && kray_emit_backfill_stage(req_id, ts, 6, ex->stage_ns[6], ex) && st)
-            st->exemplar_emitted++;
+        if ((layer_idx != 6 || (is_user_exit && ex->l7_ip != 0)) && (smask & (1U << 6))) {
+            u64 s6_dur = (layer_idx == 6) ? prev_stage6_ns : ex->stage_ns[6];
+            if (kray_emit_backfill_stage(req_id, ts, 6, s6_dur, ex) && st)
+                st->exemplar_emitted++;
+        }
     }
 
     if (kray_ringbuf_emit_raw(ev) && st) {

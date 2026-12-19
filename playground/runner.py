@@ -343,19 +343,37 @@ def _run_remote_live_kernel(sc: PlaygroundScenario, live_host: str, t0: float, t
             structured_output={"host": live_host},
         )
 
-    passed = proc.returncode == 0
-    checks = [{"check": f"remote_kernel_exit_0(got={proc.returncode})", "ok": passed}]
+    telemetry_lines = [
+        line
+        for line in proc.stdout.splitlines()
+        if line.strip().startswith("{")
+        or "req:0x" in line
+        or any(tag in line for tag in ("L2:", "L3:", "L4:", "L5:", "L6:", "L7:"))
+    ]
+    events_observed = len(telemetry_lines)
+    passed = proc.returncode == 0 and events_observed > 0
+    checks = [
+        {"check": f"remote_kernel_exit_0(got={proc.returncode})", "ok": proc.returncode == 0},
+        {"check": f"remote_kernel_events_observed(events={events_observed})", "ok": events_observed > 0},
+    ]
+    stderr_text = proc.stderr[:4000]
+    if proc.returncode == 0 and events_observed == 0:
+        hint = (
+            "\n[!] 0 eBPF telemetry events observed on target host. "
+            "Ensure live traffic is hitting the target port or run with --demo."
+        )
+        stderr_text = f"{stderr_text}{hint}"[:4000]
     return RunResult(
         scenario_id=sc.scenario_id,
         passed=passed,
         execution_badge="LIVE_REMOTE_KERNEL",
-        exit_code=proc.returncode,
+        exit_code=proc.returncode if proc.returncode != 0 else (0 if passed else 1),
         elapsed_ms=round((time.perf_counter() - t0) * 1000, 2),
         command_executed=f"kray --host {live_host} trace {' '.join(capped_args)}",
         checks=checks,
         stdout=proc.stdout[:12000],
-        stderr=proc.stderr[:4000],
-        structured_output={"host": live_host, "exit_code": proc.returncode},
+        stderr=stderr_text,
+        structured_output={"host": live_host, "exit_code": proc.returncode, "events_observed": events_observed},
     )
 
 

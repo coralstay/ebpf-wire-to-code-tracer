@@ -288,7 +288,8 @@ class RestRequestProcessor:
                 errors="replace",
             )
             if safe_html is not None:
-                return 200, "text/html; charset=utf-8", safe_html.encode("utf-8")
+                served_html = safe_html.replace("__KRAY_API_TOKEN__", self.api_token)
+                return 200, "text/html; charset=utf-8", served_html.encode("utf-8")
         return 200, "text/html; charset=utf-8", b"<html><body>OK</body></html>"
 
     def handle_put(

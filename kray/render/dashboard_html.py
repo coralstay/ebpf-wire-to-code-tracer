@@ -58,26 +58,76 @@ _DASHBOARD_CONTROLS = """    <div class="hot-reload-bar" style="display:flex;gap
       <input id="zoom-symbol" type="text" placeholder="--focus-symbol regex" style="width:130px;background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:3px 6px;font-size:12px;" />
       <input id="zoom-offset" type="text" placeholder="--uprobe-offset mod:0x..." style="width:150px;background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:3px 6px;font-size:12px;" />
       <button class="pill" onclick="applyZoomInProbe()">Apply Zoom-In Probe</button>
-      <button class="pill active" onclick="filterLayer('all')">Run Baseline Trace</button>
-      <button class="pill" onclick="filterLayer('fast')">Run Optimized (--fast-mode) Trace</button>
-      <button class="pill" onclick="filterLayer('overflow')">Simulate RingBuf Overflow (128 Drops)</button>
+      <button class="pill active" onclick="triggerTraceAction('baseline')">Run Baseline Trace</button>
+      <button class="pill" onclick="triggerTraceAction('fast')">Run Optimized (--fast-mode) Trace</button>
+      <button class="pill" onclick="triggerTraceAction('overflow')">Simulate RingBuf Overflow (128 Drops)</button>
+      <span id="dashboard-status" style="font-size:12px;color:#93c5fd;"></span>
     </div>"""
 
 _DASHBOARD_PILLS = """  <div class="pill-bar" id="layer-filter-pills">
-    <button class="pill active" onclick="filterLayer('all')">All Layers</button>
-    <button class="pill" onclick="filterLayer('L2')">L2: NIC / XDP</button>
-    <button class="pill" onclick="filterLayer('L3')">L3: IP Routing</button>
-    <button class="pill" onclick="filterLayer('L4')">L4: TCP Transport</button>
-    <button class="pill" onclick="filterLayer('SOCKET')">Socket Queue</button>
-    <button class="pill" onclick="filterLayer('SYSCALL')">L5: Syscall / Mem / Block I/O</button>
-    <button class="pill" onclick="filterLayer('SCHED')">L6: Pre-Compute Sched Gate</button>
-    <button class="pill" onclick="filterLayer('L7')">L7: App ALU</button>
+    <button class="pill active" data-layer="all" onclick="filterLayer('all')">All Layers</button>
+    <button class="pill" data-layer="L2" onclick="filterLayer('L2')">L2: NIC / XDP</button>
+    <button class="pill" data-layer="L3" onclick="filterLayer('L3')">L3: IP Routing</button>
+    <button class="pill" data-layer="L4" onclick="filterLayer('L4')">L4: TCP Transport</button>
+    <button class="pill" data-layer="SOCKET" onclick="filterLayer('SOCKET')">Socket Queue</button>
+    <button class="pill" data-layer="SYSCALL" onclick="filterLayer('SYSCALL')">L5: Syscall / Mem / Block I/O</button>
+    <button class="pill" data-layer="SCHED" onclick="filterLayer('SCHED')">L6: Pre-Compute Sched Gate</button>
+    <button class="pill" data-layer="L7" onclick="filterLayer('L7')">L7: App ALU</button>
   </div>"""
 
-_DASHBOARD_SCRIPT_TAIL = """    let SELECTED_HOP_SYMBOL = DIAGNOSIS_DATA.bottleneck_summary.primary_suspect;
+_DASHBOARD_SCRIPT_TAIL = """    const KRAY_API_TOKEN = "__KRAY_API_TOKEN__";
+    let SELECTED_HOP_SYMBOL = DIAGNOSIS_DATA.bottleneck_summary.primary_suspect;
+    let HOP_BY_NODE_ID = new Map();
+
+    function setDashboardStatus(message) {
+      const el = document.getElementById("dashboard-status");
+      if (el) el.textContent = message;
+    }
+
+    function apiHeaders() {
+      const hdrs = { "Content-Type": "application/json" };
+      if (KRAY_API_TOKEN && KRAY_API_TOKEN !== "__KRAY_API_" + "TOKEN__") {
+        hdrs["Authorization"] = "Bearer " + KRAY_API_TOKEN;
+      }
+      return hdrs;
+    }
+
+    function hopMatchesLayer(hop, layer) {
+      if (!layer || layer === "all") return true;
+      const osi = String(hop.osi_layer || "").toUpperCase();
+      const probe = String(hop.symbol_or_probe || "").toUpperCase();
+      const target = String(layer).toUpperCase();
+      if (target === "SOCKET") return osi.includes("SOCKET") || probe.includes("SOCKET") || probe.includes("RECV") || probe.includes("SEND");
+      if (target === "SYSCALL") return osi.includes("L5") || osi.includes("SYSCALL") || probe.includes("COPY") || probe.includes("FAULT");
+      if (target === "SCHED") return osi.includes("L6") || osi.includes("SCHED") || probe.includes("FUTEX") || probe.includes("SCHED");
+      return osi.includes(target);
+    }
 
     function filterLayer(layer) {
-      console.log("Selected layer filter:", layer);
+      const pills = document.querySelectorAll("#layer-filter-pills .pill");
+      pills.forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-layer") === layer);
+      });
+      const matchedHops = [];
+      const svgNodes = document.querySelectorAll("#topology-svg g.node");
+      svgNodes.forEach((nodeEl) => {
+        const titleEl = nodeEl.querySelector("title");
+        const nodeId = titleEl && titleEl.textContent ? titleEl.textContent.trim() : "";
+        const hop = HOP_BY_NODE_ID.get(nodeId);
+        if (!hop) return;
+        const matched = hopMatchesLayer(hop, layer);
+        nodeEl.style.opacity = matched ? "1" : "0.18";
+        if (matched) matchedHops.push(hop);
+      });
+      const kernelView = document.getElementById("kernel-packet-view");
+      if (kernelView) {
+        kernelView.textContent = JSON.stringify(
+          layer === "all" ? DIAGNOSIS_DATA.network_layer_diagnostics.layers : matchedHops,
+          null,
+          2
+        );
+      }
+      setDashboardStatus("Layer filter: " + layer + " (" + matchedHops.length + " hops)");
     }
 
     async function applyHotReloadConfig() {
@@ -87,14 +137,20 @@ _DASHBOARD_SCRIPT_TAIL = """    let SELECTED_HOP_SYMBOL = DIAGNOSIS_DATA.bottlen
         iface: document.getElementById("cfg-iface").value || "lo",
         capture_enabled: true
       };
+      if (window.location.protocol === "file:") {
+        setDashboardStatus("Offline static HTML (start 'kray agent --ui web' for live PUT /api/v1/config)");
+        return;
+      }
       try {
-        await fetch("/api/v1/config", {
+        const resp = await fetch("/api/v1/config", {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: apiHeaders(),
           body: JSON.stringify(payload)
         });
+        const body = await resp.json();
+        setDashboardStatus(resp.ok ? ("Config epoch " + body.config_epoch + " applied") : ("Config error: " + (body.error || resp.status)));
       } catch (err) {
-        console.log("Offline HTML mode config update:", payload);
+        setDashboardStatus("Config request failed: " + err);
       }
     }
 
@@ -112,14 +168,55 @@ _DASHBOARD_SCRIPT_TAIL = """    let SELECTED_HOP_SYMBOL = DIAGNOSIS_DATA.bottlen
       if (symInput) symInput.value = SELECTED_HOP_SYMBOL;
     }
 
-    function applyZoomInProbe() {
-      console.log("Zoom-In probe requested for:", SELECTED_HOP_SYMBOL);
+    async function applyZoomInProbe() {
+      const symVal = (document.getElementById("zoom-symbol") || {}).value || SELECTED_HOP_SYMBOL;
+      const offVal = (document.getElementById("zoom-offset") || {}).value || "";
+      if (window.location.protocol === "file:") {
+        setDashboardStatus("Offline static HTML (start 'kray agent --ui web' for live Zoom-In Probe)");
+        return;
+      }
+      const payload = {};
+      if (symVal) payload.focus_symbol = symVal;
+      if (offVal) payload.uprobe_offset = offVal;
+      try {
+        const resp = await fetch("/api/v1/traces", {
+          method: "POST",
+          headers: apiHeaders(),
+          body: JSON.stringify(payload)
+        });
+        const body = await resp.json();
+        setDashboardStatus(resp.ok ? ("Zoom-In trace captured (req=" + body.req_id + ")") : ("Zoom-In error: " + (body.error || resp.status)));
+      } catch (err) {
+        setDashboardStatus("Zoom-In request failed: " + err);
+      }
+    }
+
+    async function triggerTraceAction(kind) {
+      if (window.location.protocol === "file:") {
+        setDashboardStatus("Offline static HTML (start 'kray agent --ui web' to trigger traces)");
+        return;
+      }
+      const payload = kind === "overflow"
+        ? { mode: "baseline", simulate_drops: 128 }
+        : { mode: kind === "fast" ? "fast" : "baseline" };
+      try {
+        const resp = await fetch("/api/v1/traces", {
+          method: "POST",
+          headers: apiHeaders(),
+          body: JSON.stringify(payload)
+        });
+        const body = await resp.json();
+        setDashboardStatus(resp.ok ? ("Trace '" + kind + "' RTT=" + body.total_rtt_ms + " ms") : ("Trace error: " + (body.error || resp.status)));
+      } catch (err) {
+        setDashboardStatus("Trace request failed: " + err);
+      }
     }
 
     document.addEventListener("DOMContentLoaded", () => {
       const hopByNodeId = new Map(
         (DIAGNOSIS_DATA.hop_timeline || []).map((hop) => ["hop_" + hop.hop_index, hop])
       );
+      HOP_BY_NODE_ID = hopByNodeId;
       const svgNodes = document.querySelectorAll("#topology-svg g.node");
       svgNodes.forEach((nodeEl) => {
         const titleEl = nodeEl.querySelector("title");

@@ -61,8 +61,6 @@ def build_agent_arg_parser(
     default_lib: str | None = None,
 ) -> argparse.ArgumentParser:
     """Build the POSIX argument parser for `kray agent` / `tracer_agent.py`."""
-    binary_default = _default_binary_path("mock_server") if default_binary is None else default_binary
-    lib_default = _default_binary_path("libcrypto_mock.so") if default_lib is None else default_lib
     parser = argparse.ArgumentParser(
         prog=prog_name,
         description="eBPF-WireToCode-Tracer Unified Runtime (AI Diagnosis, SVG/HTML, MCP/REST, TUI)",
@@ -78,8 +76,8 @@ def build_agent_arg_parser(
     parser.add_argument("--ui-port", "--rest-port", dest="ui_port", type=int, default=8090)
     parser.add_argument("--html-out", default="trace_dashboard.html")
     parser.add_argument("--pid", type=int, default=0)
-    parser.add_argument("--binary", default=binary_default)
-    parser.add_argument("--lib", default=lib_default)
+    parser.add_argument("--binary", default=default_binary)
+    parser.add_argument("--lib", default=default_lib)
     parser.add_argument("--port", default="8080")
     parser.add_argument("--iface", default="lo")
     parser.add_argument("--out", default="trace_output")
@@ -219,6 +217,10 @@ def run_agent_cli(
         default_lib=default_lib,
     )
     args = parse_args_posix(parser, argv)
+    if args.binary is None:
+        args.binary = _default_binary_path("mock_server") if args.mode == "simulate" else ""
+    if args.lib is None:
+        args.lib = _default_binary_path("libcrypto_mock.so") if args.mode == "simulate" else ""
     if args.discover_ports:
         print(json.dumps(discover_ports_and_protocols(), indent=2, allow_nan=False))
         return 0

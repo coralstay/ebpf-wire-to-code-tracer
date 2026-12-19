@@ -1768,6 +1768,41 @@ def test_adv_01_native_c_kernel_hook_emulation():
     drop_only_ex = _drain_sim_events(lib, tracer_agent)
     assert len(drop_only_ex) >= 1 and any((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in drop_only_ex)
 
+    # 10h. Benign SKB_DROP_REASON_QUEUE_PURGE (97) on normal close is filtered, while real NETFILTER_DROP (11) fires
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58922, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
+    lib.sim_kfree_skb_test(saddr, daddr, 58922, dport, 97, 2)
+    assert lib.sim_pending_events_count() == 0, "Benign SKB_DROP_REASON_QUEUE_PURGE (97) falsely emitted SKB drop!"
+    lib.sim_kfree_skb_test(saddr, daddr, 58922, dport, 11, 2)
+    real_drop_ex = _drain_sim_events(lib, tracer_agent)
+    assert len(real_drop_ex) >= 1 and any((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in real_drop_ex)
+
+    # 10i. Always-On triggered by L5:SOCKET_SEND (app gap without Uprobes) preserves ingress 4-tuple & L5:SOCKET_RECV backfill
+    lib.sim_reset_all()
+    lib.sim_configure_runtime(6100, 18089, 1, 1)
+    lib.sim_configure_always_on(1, 10_000_000, 0)
+    lib.sim_set_context(6100, 6100, 0)
+    lib.sim_set_clock_ns(2_000_000_000)
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 44970, 18089, 5, 96, 0, 1, 1, 0, 0, 0, 1, 1)
+    lib.sim_set_clock_ns(2_000_020_000)  # +20 us sk_rcvbuf dwell
+    lib.sim_tcp_recvmsg_call(saddr, daddr, 44970, 18089, 96, 0)
+    lib.sim_set_clock_ns(2_000_025_000)
+    lib.sim_skb_copy_and_faults(96, 0)
+    assert lib.sim_pending_events_count() == 0, "Fast ingress must remain suppressed before app delay"
+    lib.sim_set_clock_ns(2_030_025_000)  # +30 ms userspace app processing gap (no Uprobe)
+    lib.sim_tcp_egress_pipeline(daddr, saddr, 18089, 44970, 128, 0)
+    app_gap_evs = _drain_sim_events(lib, tracer_agent)
+    ingress_backfills = [e for e in app_gap_evs if e.layer_type in (2, 3)]
+    assert any(e.layer_type == 3 and e.call_depth == 5 for e in ingress_backfills), "Missing L5:SOCKET_RECV backfill!"
+    assert all(e.src_port == 44970 and e.dst_port == 18089 for e in ingress_backfills), (
+        f"Reversed ingress backfill tuple: {[(e.layer_type, e.src_port, e.dst_port) for e in ingress_backfills]}"
+    )
+    h_sock = SimLayerHist()
+    h_app = SimLayerHist()
+    lib.sim_get_layer_hist(3, ctypes.byref(h_sock))
+    lib.sim_get_layer_hist(6, ctypes.byref(h_app))
+    assert h_sock.max_ns < 5_000_000, f"L4.5_SOCKET histogram polluted by 30ms app gap: {h_sock.max_ns}"
+    assert h_app.max_ns >= 25_000_000, f"L7_APP histogram missed 30ms app gap: {h_app.max_ns}"
+
     assert lib.sim_verify_zero_templates_untouched() == 1, "zero_exemplar_map or zero template was mutated!"
     lib.sim_configure_always_on(0, 0, 0)
     lib.sim_reset_all()

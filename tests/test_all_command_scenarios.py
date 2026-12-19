@@ -609,9 +609,14 @@ class TestAllCommandScenarios(unittest.TestCase):
         """Scenario 105: Enforce docs/code link integrity, zero symlink paths, strict #L bounds, filename-label parity & semantic symbol anchors."""
         import re
         doc_path = ROOT_DIR / "README.md"
+        ref_book_path = ROOT_DIR / "docs" / "COMPLETE_LEARNING_REFERENCE.md"
         self.assertTrue(doc_path.exists(), "Missing unified master document: README.md")
+        self.assertTrue(ref_book_path.exists(), "Missing 10-book reference document: docs/COMPLETE_LEARNING_REFERENCE.md")
         content = doc_path.read_text(encoding="utf-8")
-        # 1. Verify all 10 consolidated Books and 5 verification scenarios exist in unified README.md
+        self.assertIn("docs/COMPLETE_LEARNING_REFERENCE.md", content)
+        self.assertIn("GPL-2.0-only", content)
+        ref_content = ref_book_path.read_text(encoding="utf-8")
+        # 1. Verify all 10 consolidated Books and 5 verification scenarios exist in COMPLETE_LEARNING_REFERENCE.md
         for required_token in [
             "[Book I]", "[Book II]", "[Book III]", "[Book IV]", "[Book V]",
             "[Book VI]", "[Book VII]", "[Book VIII]", "[Book IX]", "[Book X]",
@@ -619,13 +624,13 @@ class TestAllCommandScenarios(unittest.TestCase):
             "kernel-5.14.0-687.10.1.el9_8.0.1.src.rpm",
             "Apple Virtualization.framework", "utmctl start", "Rocky-9.8-aarch64-minimal.iso",
         ]:
-            self.assertIn(required_token, content, f"README.md missing required token: {required_token}")
+            self.assertIn(required_token, ref_content, f"COMPLETE_LEARNING_REFERENCE.md missing required token: {required_token}")
         # 2. Verify no fragmented root .md files remain outside README.md
         root_mds = [p.name for p in ROOT_DIR.glob("*.md")]
         self.assertEqual(root_mds, ["README.md"], f"Expected only README.md in root, found: {root_mds}")
 
         # 3. Collect all active docs + root & subdirectory code/test files (strictly excluding *.bak and historical 01..03 logs)
-        active_md_files = [doc_path]
+        active_md_files = [doc_path, ref_book_path]
         docs_readme = ROOT_DIR / "docs" / "README.md"
         if docs_readme.is_file():
             active_md_files.append(docs_readme)
@@ -726,12 +731,12 @@ class TestAllCommandScenarios(unittest.TestCase):
         for src_path in active_md_files + code_files:
             rel_src = str(src_path.relative_to(ROOT_DIR))
             src_lines = _get_lines(src_path)
-            is_readme = (src_path == doc_path)
+            is_book_doc = src_path in (doc_path, ref_book_path)
             is_md = (src_path.suffix == ".md")
             in_book_x = False
 
             for lno, line in enumerate(src_lines, 1):
-                if is_readme and line.startswith("# [Book X]"):
+                if is_book_doc and line.startswith("# [Book X]"):
                     in_book_x = True
 
                 # Invariant A: Zero old symlink paths anywhere in active docs or code/test files
@@ -757,7 +762,10 @@ class TestAllCommandScenarios(unittest.TestCase):
                         raw_path, _, frag = target.partition("#")
                         if not raw_path:
                             continue
-                        target_file = Path(os.path.normpath(str(src_path.parent / raw_path)))
+                        base_dir = ROOT_DIR if src_path == ref_book_path else src_path.parent
+                        target_file = Path(os.path.normpath(str(base_dir / raw_path)))
+                        if not target_file.exists() and src_path == ref_book_path:
+                            target_file = Path(os.path.normpath(str(src_path.parent / raw_path)))
                         raw_path = str(target_file)
                     else:
                         continue

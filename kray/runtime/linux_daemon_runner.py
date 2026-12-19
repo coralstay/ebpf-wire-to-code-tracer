@@ -296,16 +296,21 @@ def run_local_linux_capture(
 ) -> tuple[list[dict[str, Any]], list[KrayEvent], str]:
     """Validate local Linux binaries, build Uprobe flags, and execute kray-daemon/tracer_daemon."""
     daemon_bin = resolve_daemon_binary()
+    has_explicit_target = bool(config.binary_path)
     server_bin = (
         Path(config.binary_path).resolve()
-        if config.binary_path
+        if has_explicit_target
         else (ROOT_DIR / "mock_server").resolve()
     )
-    if config.binary_path and not server_bin.exists():
+    if has_explicit_target and not server_bin.exists():
         raise FileNotFoundError(f"Live target binary not found: {server_bin}")
     if daemon_bin is None or not daemon_bin.exists():
         raise FileNotFoundError(
             "Compiled kray-daemon/tracer_daemon binary not found (run './install.sh' or 'make install')"
         )
-    uprobe_args = build_local_uprobe_args(config, server_bin, symbolicator, parsed_mod, parsed_hex)
+    uprobe_args = (
+        build_local_uprobe_args(config, server_bin, symbolicator, parsed_mod, parsed_hex)
+        if (has_explicit_target or parsed_hex)
+        else []
+    )
     return run_local_linux_daemon(config, daemon_bin, server_bin, uprobe_args)

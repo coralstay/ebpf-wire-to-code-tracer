@@ -56,10 +56,10 @@ def _append_remote_uprobe_args(
         hex_val = normalize_hex_offset(valid_hex)
         remote_cmd.extend(["-b", remote_mod, "-o", hex_val])
         return
-    remote_bin = "./mock_server"
-    if config.binary_path:
-        remote_bin = to_remote_linux_path(config.binary_path, Path(config.binary_path).name)
-        remote_cmd.extend(["-b", remote_bin])
+    if not config.binary_path:
+        return
+    remote_bin = to_remote_linux_path(config.binary_path, Path(config.binary_path).name)
+    remote_cmd.extend(["-b", remote_bin])
     text_funcs = symbolicator.load_elf_text_functions(mode="live").get(Path(remote_bin).name, [])
     chosen = select_live_uprobe_symbol(Path(remote_bin), text_funcs, config.focus_symbol, symbolicator)
     if chosen:
@@ -73,7 +73,35 @@ def _resolve_krayctl_trace_prefix() -> list[str]:
     installed_kray = shutil.which("kray")
     if installed_kray:
         return [installed_kray, "trace"]
-    return [sys.executable, "-m", "kray", "trace", "--demo"]
+    return [sys.executable, "-m", "kray", "trace"]
+
+
+def _fetch_remote_proc_maps(events: list[KrayEvent], explicit_pid: int) -> str:
+    target_pid = explicit_pid if explicit_pid > 0 else next(
+        (int(ev.pid) for ev in events if int(ev.pid) > 0), 0
+    )
+    if target_pid > 0:
+        cmd = f"sudo -n cat -- /proc/{target_pid}/maps 2>/dev/null || cat -- /proc/{target_pid}/maps 2>/dev/null || true"
+        try:
+            proc_maps = subprocess.check_output(
+                build_remote_ssh_cmd(cmd),
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=15.0,
+            )
+            if proc_maps.strip():
+                return proc_maps
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        return subprocess.check_output(
+            build_remote_ssh_cmd(f"{remote_cd_prefix()} && cat -- live_trace.maps 2>/dev/null || true"),
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=20.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def run_remote_macos_trace(
@@ -82,7 +110,7 @@ def run_remote_macos_trace(
     parsed_mod: str | None,
     parsed_hex: str | None,
 ) -> tuple[list[dict[str, Any]], list[KrayEvent], str]:
-    """Execute krayctl trace -j targeting the remote Linux VM and fetch live_trace.maps."""
+    """Execute standalone `kray trace -j` targeting the remote Linux host and fetch /proc/<pid>/maps."""
     if config.binary_path:
         remote_bin_check = to_remote_linux_path(config.binary_path, Path(config.binary_path).name)
         if not symbolicator.check_and_preload_remote_binary(remote_bin_check, timeout=20.0):
@@ -91,13 +119,12 @@ def run_remote_macos_trace(
     remote_cmd = [
         *_resolve_krayctl_trace_prefix(),
         "-j",
-        "--no-autostart",
         "-p",
         str(int(config.port)),
         "-i",
         safe_iface,
-        "--proto",
-        str(config.proto).lower(),
+        "-d",
+        "3",
     ]
     if int(config.pid) > 0:
         remote_cmd.extend(["-t", str(int(config.pid))])
@@ -111,14 +138,7 @@ def run_remote_macos_trace(
         raise RuntimeError(f"Remote live trace failed (rc={trace_process.returncode}): {detail}")
     raw_records, events, _ = parse_live_jsonl_events(trace_process.stdout)
     try:
-        live_maps = subprocess.check_output(
-            build_remote_ssh_cmd(f"{remote_cd_prefix()} && cat -- live_trace.maps 2>/dev/null || true"),
-            text=True,
-            stderr=subprocess.DEVNULL,
-            timeout=20.0,
-        )
-    except (OSError, subprocess.SubprocessError):
-        live_maps = ""
+        live_maps = _fetch_remote_proc_maps(events, int(config.pid))
     finally:
         try:
             subprocess.run(

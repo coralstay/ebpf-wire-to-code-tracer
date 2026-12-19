@@ -131,7 +131,15 @@ def _collect_macos_checks() -> list[dict[str, Any]]:
         {"name": "local_cli_tools", "ok": True, "required": True, "detail": "proto, agent (simulate/SVG/HTML/MCP), completion ready"},
         {"name": "ssh_client", "ok": ssh_bin is not None, "required": False, "detail": ssh_bin or "missing"},
         {"name": "graphviz_dot", "ok": dot_bin is not None, "required": False, "detail": dot_bin or "optional (install graphviz for SVG)"},
-        {"name": "remote_target", "ok": True, "required": False, "detail": f"default host={resolve_target_host()} (override with --host or KRAY_HOST)"},
+        {
+            "name": "remote_target",
+            "ok": True,
+            "required": False,
+            "detail": (
+                f"default host={resolve_target_host()} "
+                f"(not probed locally; run 'kray doctor --host {resolve_target_host()}' to verify Linux kernel)"
+            ),
+        },
     ]
 
 

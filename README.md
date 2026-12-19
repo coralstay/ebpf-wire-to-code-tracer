@@ -19,10 +19,10 @@
 >
 > **워크스페이스 역할 ([coralstay](https://github.com/coralstay))**: 애플리케이션 로그와 APM이 놓치는 리눅스 커널 내부 지연(*“클라이언트 100ms vs 서버 로그 2ms”*)을 `L2`~`L7`·`Egress` 전 구간에서 나노초 단위로 실측해 원인을 규명합니다.
 
-- **전 계층 단일 `req_id` 추적**: `54개 BPF 프로그램(6 마이크로 모듈)`과 `24개 BPF 맵`으로 NIC 수신(`XDP`), IP/TCP(`kfree_skb` 드롭 사유·재전송), 소켓 큐 체류(`sk_rcvbuf dwell_ns`), `futex`/스케줄러 런큐(`sched_switch`), 유저 함수 `On-CPU`/`Off-CPU` 분리를 하나의 64비트 `req_id`로 연결합니다.
-- **Always-On 커널 내 히스토그램**: 정상 빠른 요청은 커널 내부 7계층 × 32버킷 `log2(us)` 히스토그램으로 집계해 링버퍼 전송량을 **94~98% 억제**하고, 임계치 초과·드롭·재전송·`RST` 꼬리 이상(`Tail Exemplar`)만 사용자 공간으로 올립니다.
+- **전 계층 단일 `req_id` 추적**: `54개 BPF 프로그램(6 마이크로 모듈)`과 `24개 BPF 맵`으로 NIC 수신(`XDP`, `-i <iface>` 지정 시), IP/TCP(`kfree_skb` 드롭 사유·재전송), 소켓 큐 체류(`sk_rcvbuf dwell_ns`), `futex`/스케줄러 런큐(`sched_switch`), 유저 처리 구간(`recv→send` 애플리케이션 지연 및 `-b -s` 지정 시 네이티브 `Uprobe` `On-CPU`/`Off-CPU` 분리)을 하나의 64비트 `req_id`로 연결합니다.
+- **Always-On 커널 내 히스토그램**: 정상 빠른 요청은 커널 내부 7계층 × 32버킷 `log2(us)` 히스토그램으로 집계해 링버퍼 전송량을 **94~98% 억제**하고, 임계치 초과·드롭·재전송·`RST` 꼬리 이상(`Tail Exemplar`)만 인그레스 원인 구간 역추적(Backfill)과 함께 사용자 공간으로 올립니다.
 - **이원화 경량 아키텍처**: `Alpine 3.21` 기반 `musl -static` 정적 C 데몬(`kray-daemon`, `~1.9 MiB`, 공유 라이브러리 의존성 `0`개)과 외부 패키지 `0`개 `Python 3.9+` 제어 평면(`kray`/`krayctl`)으로 분리되어, 대상 리눅스 서버에 `clang`/`gcc`/`libbpf-devel` 없이 바로 실행됩니다.
-- **ARM64 · 프로덕션 안전성 하드닝**: `Rocky Linux 9.8 aarch64`(`5.14` 백포트)와 `Linux 7.0` 실커널 검증, `AArch64` 약한 메모리 순서(`__ATOMIC_ACQUIRE`/`dmb ishld`) 및 `.eh_frame` 언와인드 안전 `Uprobe`, `cgroup v2` 메모리 자동 축소, `8대 실패 조건(FAIL-01~08)` `160/160 PASS`를 통과했습니다.
+- **ARM64 · 프로덕션 안전성 하드닝**: `Rocky Linux 9.8 aarch64`(`5.14` 백포트)와 `Ubuntu 24.04`(`Linux 7.0`) 실커널 검증, `AArch64` 약한 메모리 순서(`__ATOMIC_ACQUIRE`/`dmb ishld`) 및 `.eh_frame` 언와인드 안전 `Uprobe`, `cgroup v2` 메모리 자동 축소, `8대 실패 조건(FAIL-01~08)` `160/160 PASS`를 통과했습니다.
 
 ---
 
@@ -48,13 +48,18 @@ curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/
 
 # 2) 사전 환경 진단 (BTF · BPF JIT · 권한 · kray-daemon)
 kray doctor
+kray doctor --host prod-api-01   # macOS에서 원격 리눅스 커널 직접 점검
 
-# 3) 프로덕션 상시 관측 (Always-On 히스토그램 + 10ms 초과 꼬리 지연/드롭/재전송만 추출)
+# 3) 프로덕션 상시 관측 (기본 트레이스포인트; L2 XDP는 -i <iface>, 네이티브 L7 Uprobe는 -b -s 추가)
 sudo kray trace --always-on -p 8080 -d 10
+sudo kray trace --always-on -i eth0 -p 8080 -b /usr/local/bin/app -s handle_req -d 10
 
-# 4) macOS 단말에서 원격 리눅스 서버 SSH 스트리밍 및 오프라인 22종 프로토콜 해부
+# 4) macOS 단말에서 원격 리눅스 서버 SSH 스트리밍 및 오프라인 22종 핵심(30종 카탈로그) 프로토콜 해부
 kray --host prod-api-01 trace --always-on -p 443 -d 15
 kray proto inspect http2
+
+# 5) 논목(Non-Mock) 실사용 CLI 녹화 및 커널 검증 게이트 (vhs + script)
+python3 scripts/verify_real_usage_e2e.py --host ebpf-vm
 ```
 
 ---
@@ -63,9 +68,9 @@ kray proto inspect http2
 
 | 대상 환경 | 실측 커널 · 배포판 | 검증 상태 및 경계 |
 | :--- | :--- | :--- |
-| **Linux `x86_64` · `aarch64`** | 업스트림 `Linux 6.11+` 또는 RHEL/Rocky/Alma 9 (`5.14` 백포트, `CONFIG_DEBUG_INFO_BTF=y`)<br>실측: `Rocky 9.8 (5.14)`, `Ubuntu 24.04 (7.0.0)`, `Alpine 3.21`, `Debian 12` | CI 실커널 5단계 게이트 + 3대 배포판 설치/변조 차단 통과. 가상 NIC/`lo`는 `XDP_SKB`(Generic) 자동 폴백 |
-| **macOS `arm64` · `x86_64`** | `Python 3.9+` (`darwin-universal`) | 원격 `--host` SSH 제어, `doctor`, 22종 프로토콜 해부, HTML 대시보드 생성 (커널 적재는 Linux 전용) |
-| **명시적 한계 (`Limit`)** | `rx_sk` 백포트 없는 바닐라 `Linux 5.8~6.10` / 컨테이너 비특권 환경 / 유저스페이스 코루틴 | `kfree_skb` `rx_sk` 미지원 커널 적재 불가 · 호스트 또는 특권 사이드카 필요 · 단일 스레드 코루틴 내부 전환은 런타임 Uprobe 추가 필요 |
+| **Linux `x86_64` · `aarch64`** | 업스트림 `Linux 6.11+` 또는 RHEL/Rocky/Alma 9 (`5.14` 백포트, `CONFIG_DEBUG_INFO_BTF=y`)<br>실커널 검증: `Rocky 9.8 (5.14 백포트)`, `Ubuntu 24.04 (Linux 7.0)`<br>배포판 컨테이너 설치 검증: `Alpine 3.21`, `Debian 12`, `Rocky 9` (호스트 커널 공유) | CI 실커널 5단계 게이트 + 3대 배포판 설치/변조 차단 통과. `-i <iface>` 지정 시 가상 NIC/`lo`는 `XDP_SKB`(Generic) 자동 폴백 |
+| **macOS `arm64` · `x86_64`** | `Python 3.9+` (`darwin-universal`) | 원격 `--host` SSH 제어, `doctor --host`, 22종 핵심(30종 카탈로그) 프로토콜 해부, HTML 대시보드 생성 (커널 적재는 Linux 전용) |
+| **명시적 한계 (`Limit`)** | `rx_sk` 백포트 없는 바닐라 `Linux 5.8~6.10` / 컨테이너 비특권 환경 / 유저스페이스 코루틴 | `kfree_skb` `rx_sk` 미지원 커널 적재 불가 · 호스트 또는 특권 사이드카 필요 · `-b -s` 미지정 시 앱 내부 함수 대신 `recv→send` 처리 구간으로 집계 · 단일 스레드 코루틴 내부 전환은 런타임 Uprobe 추가 필요 |
 
 ---
 

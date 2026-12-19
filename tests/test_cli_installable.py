@@ -762,7 +762,7 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             ):
                 self.assertEqual(
                     remote_vm_capture._resolve_krayctl_trace_prefix(),
-                    [sys.executable, "-m", "kray", "trace", "--demo"],
+                    [sys.executable, "-m", "kray", "trace"],
                 )
 
         # 5) agent_cli validation checks
@@ -1259,6 +1259,128 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
         batch = json.loads(body)["results"]
         self.assertEqual(len(batch), 2)
         self.assertTrue(all(r["passed"] for r in batch))
+
+    def test_20_production_cli_contract_remote_capture_and_playground_zero_event_fail(self) -> None:
+        """Production kray trace rejects demo-only flags, remote capture uses valid daemon flags, and playground fails on 0 events."""
+        from kray.runtime import remote_vm_capture
+        from playground import runner as pg_runner
+
+        # 1) Production kray trace rejects demo-only flags cleanly with EX_USAGE (64)
+        for bad_args, needle in (
+            (["--no-autostart", "-p", "8080"], "--no-autostart"),
+            (["--proto", "tcp", "-p", "8080"], "--proto"),
+            (["-u", "/health", "-p", "8080"], "-u/--url"),
+        ):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = kray_trace.run_kray_trace(bad_args)
+            self.assertEqual(rc, EX_USAGE, bad_args)
+            self.assertIn(needle, err_buf.getvalue())
+            self.assertIn("--demo", err_buf.getvalue())
+
+        # 2) License metadata and proto error remediation align with GPL-2.0-only & `kray proto`
+        ver_res = subprocess.run(
+            [sys.executable, str(KRAY_BIN), "--version"],
+            capture_output=True,
+            text=True,
+            env=_clean_env(),
+            check=False,
+        )
+        self.assertEqual(ver_res.returncode, EX_OK)
+        self.assertIn("License: GPL-2.0-only", ver_res.stdout)
+        self.assertNotIn("AGPL-3.0", ver_res.stdout)
+
+        bad_proto = subprocess.run(
+            [sys.executable, str(KRAY_BIN), "proto", "inspect", "nonexistent_proto_xyz"],
+            capture_output=True,
+            text=True,
+            env=_clean_env(),
+            check=False,
+        )
+        self.assertEqual(bad_proto.returncode, 2)
+        self.assertIn("kray proto list", bad_proto.stderr)
+        self.assertNotIn("kray_proto_dissector.py", bad_proto.stderr)
+
+        # 3) remote_vm_capture passes only valid daemon flags (no --no-autostart/--proto) and fetches /proc/<pid>/maps
+        captured_cmds: list[list[str]] = []
+        ssh_map_cmds: list[list[str]] = []
+        sample_ev = json.dumps(
+            {
+                "req_id": "0xabc",
+                "ts": 1000,
+                "duration_ns": 5000,
+                "layer_type": 5,
+                "osi": 5,
+                "call_depth": 5,
+                "is_ret": 0,
+                "pid": 4321,
+                "tid": 4321,
+                "parent_tid": 0,
+                "src_ip": "127.0.0.1",
+                "dst_ip": "127.0.0.1",
+                "src_port": 18089,
+                "dst_port": 54321,
+                "ip": "0x40",
+                "flags": 0,
+                "drops": 0,
+            }
+        )
+
+        def _fake_run(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+            captured_cmds.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, f"{sample_ev}\n", "")
+
+        def _fake_check_output(argv: list[str], **_kw: object) -> str:
+            ssh_map_cmds.append(list(argv))
+            return "550000000000-550000010000 r-xp 00000000 00:00 1 /usr/local/bin/node\n"
+
+        with (
+            mock.patch.object(remote_vm_capture.subprocess, "run", side_effect=_fake_run),
+            mock.patch.object(remote_vm_capture.subprocess, "check_output", side_effect=_fake_check_output),
+        ):
+            recs, evs, maps_txt = remote_vm_capture.run_remote_macos_trace(
+                mock.MagicMock(
+                    binary_path="",
+                    focus_symbol=None,
+                    port=18089,
+                    iface="lo",
+                    proto="tcp",
+                    pid=0,
+                ),
+                mock.MagicMock(),
+                None,
+                None,
+            )
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(len(evs), 1)
+        self.assertIn("/usr/local/bin/node", maps_txt)
+        trace_cmd = captured_cmds[0]
+        self.assertNotIn("--no-autostart", trace_cmd)
+        self.assertNotIn("--proto", trace_cmd)
+        self.assertIn("-d", trace_cmd)
+        self.assertNotIn("-b", trace_cmd)
+        self.assertTrue(any("/proc/4321/maps" in " ".join(c) for c in ssh_map_cmds))
+
+        # 4) Playground remote live kernel runner MUST fail when 0 eBPF telemetry events are observed
+        with mock.patch.object(
+            pg_runner.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["kray"], 0, "", "Always-On Mode: ENABLED\n"),
+        ):
+            res_zero = pg_runner.run_scenario("PLAY-0001", live_host="ebpf-vm")
+        self.assertFalse(res_zero.passed)
+        self.assertEqual(res_zero.execution_badge, "LIVE_REMOTE_KERNEL")
+        self.assertEqual(res_zero.structured_output["events_observed"], 0)
+        self.assertIn("0 eBPF telemetry events", res_zero.stderr)
+
+        with mock.patch.object(
+            pg_runner.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["kray"], 0, f"{sample_ev}\n", ""),
+        ):
+            res_ok = pg_runner.run_scenario("PLAY-0001", live_host="ebpf-vm")
+        self.assertTrue(res_ok.passed)
+        self.assertEqual(res_ok.structured_output["events_observed"], 1)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ __all__ = [
 def print_kray_version() -> int:
     """Print standardized `kray --version` output to stdout."""
     print(f"kray {VERSION} (eBPF Wire-to-Code Tracer)")
-    print("License: AGPL-3.0-only (BPF kernel programs: GPL-2.0)")
+    print("License: GPL-2.0-only (BPF kernel programs: GPL-2.0)")
     print("Runtime: Python 3.9+ stdlib CLI + CO-RE eBPF Always-On Engine (24 BPF maps)")
     return EX_OK
 
@@ -99,7 +99,7 @@ def print_kray_help_trace() -> int:
         ("-p, --port <PORT>", "Filter traffic by TCP/UDP port (0 = all ports, default: 8080)"),
         ("-t, --pid <PID>", "Filter kernel/userspace hooks by target PID (0 = all PIDs)"),
         ("-L, --layer <2..7|name>", "Restrict tracing to one OSI layer (l2/xdp, l3/ip, l4/tcp, l5, l6, l7)"),
-        ("-i, --iface <DEV>", "Attach XDP ingress filter to network interface (default: auto/lo)"),
+        ("-i, --iface <DEV>", "Attach XDP ingress filter to network interface (optional; omitted = tracepoint-only)"),
         ("-b, --binary <PATH>", "Target ELF binary or shared library (.so) for L7 Uprobes"),
         ("-s, --symbol <NAME>", "Auto-resolve function symbol(s) via .symtab/.dynsym"),
         ("-o, --offset <HEX>", "Attach L7 Uprobe directly at hex file offset (stripped binaries)"),

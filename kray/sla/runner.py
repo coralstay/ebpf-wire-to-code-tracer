@@ -206,7 +206,7 @@ def _write_sla_outputs(report: SlaReport | dict[str, Any], args: argparse.Namesp
 def run_benchmark_remote(args: argparse.Namespace) -> int:
     """Sync workspace to target VM, run SLA benchmark with mktemp cleanup, pull JSON (EC-28)."""  # ---- 2
     print(f"[*] Syncing workspace to {TARGET_HOST}:{REMOTE_DIR}...", flush=True)
-    sync_exit_code = run_status([sys.executable, str(ROOT_DIR / "krayctl"), "sync"])
+    sync_exit_code = run_status([sys.executable, "-m", "kray", "sync"])
     if sync_exit_code != 0:
         return sync_exit_code
 

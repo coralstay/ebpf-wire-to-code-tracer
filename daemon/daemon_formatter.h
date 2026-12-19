@@ -171,7 +171,8 @@ static const char *format_kray_proto(const struct kray_event_t *ev, uint8_t fami
     if (proto == PROTO_UNIX_TAG || family == KRAY_AF_UNIX)
         return "UNIX";
     if (proto == IPPROTO_TCP) {
-        if (!is_conn_lifecycle && (ev->dst_port == 8080 || ev->src_port == 8080))
+        if (!is_conn_lifecycle &&
+            (ev->dst_port == 8080 || ev->src_port == 8080 || ev->dst_port == 80 || ev->src_port == 80))
             return "HTTP";
         return "TCP";
     }
@@ -221,12 +222,21 @@ static bool check_uprobe_rate_limit(const struct kray_event_t *ev)
 static void update_layer_telemetry_stats(
     const struct kray_event_t *ev, uint8_t osi, bool is_tcp_state_transition)
 {
-    if (!is_tcp_state_transition && osi >= 2 && osi <= 7 && !(osi == 7 && ev->is_return == 0)) {
-        s_layer_stats[osi].count++;
-        s_layer_stats[osi].sum_ns += ev->duration_ns;
-        if (ev->duration_ns > s_layer_stats[osi].max_ns) {
-            s_layer_stats[osi].max_ns = ev->duration_ns;
-            s_layer_stats[osi].max_req_id = ev->req_id;
+    uint8_t stat_slot = osi;
+    if (ev->layer_type == LAYER_USER_EXIT && ev->is_return == 0)
+        stat_slot = KRAY_STAT_SLOT_APP_GAP;
+
+    bool skip_app_gap_in_layer_filter =
+        (stat_slot == KRAY_STAT_SLOT_APP_GAP && config.filter_layer != 0 && config.filter_layer != 7);
+
+    if (!is_tcp_state_transition && !skip_app_gap_in_layer_filter &&
+        stat_slot >= 2 && stat_slot <= KRAY_STAT_SLOT_APP_GAP &&
+        !(osi == 7 && ev->is_return == 0)) {
+        s_layer_stats[stat_slot].count++;
+        s_layer_stats[stat_slot].sum_ns += ev->duration_ns;
+        if (ev->duration_ns > s_layer_stats[stat_slot].max_ns) {
+            s_layer_stats[stat_slot].max_ns = ev->duration_ns;
+            s_layer_stats[stat_slot].max_req_id = ev->req_id;
         }
     }
     if (ev->flags & FLAG_SKB_DROP)
@@ -479,6 +489,7 @@ static const char *osi_layer_title(uint8_t osi)
     case 5: return "L5 (Socket sk_rcvbuf Dwell & Copy)";
     case 6: return "L6 (Scheduler runqlat & Handoff)";
     case 7: return "L7 (Userspace Uprobe / Native Code)";
+    case KRAY_STAT_SLOT_APP_GAP: return "L7 (App Processing Gap: recv->send)";
     default: return "Unknown Layer";
     }
 }
@@ -488,7 +499,7 @@ static void print_production_diagnostic_summary(void)
     if (config.json_output || s_emitted_event_count == 0)
         return;
 
-    uint8_t bottleneck_osi = 0;
+    uint8_t bottleneck_slot = 0;
     uint64_t bottleneck_max_ns = 0;
     uint64_t bottleneck_req_id = 0;
 
@@ -503,26 +514,26 @@ static void print_production_diagnostic_summary(void)
     fprintf(stderr, " %-36s | %8s | %12s | %12s\n", "OSI Layer Stage", "Events", "Avg (us)", "Max (us)");
     fprintf(stderr, "--------------------------------------------------------------------------------\n");
 
-    for (uint8_t osi = 2; osi <= 7; osi++) {
-        if (s_layer_stats[osi].count == 0)
+    for (uint8_t slot = 2; slot <= KRAY_STAT_SLOT_APP_GAP; slot++) {
+        if (s_layer_stats[slot].count == 0)
             continue;
-        double avg_us = ((double)s_layer_stats[osi].sum_ns / (double)s_layer_stats[osi].count) / 1000.0;
-        double max_us = (double)s_layer_stats[osi].max_ns / 1000.0;
+        double avg_us = ((double)s_layer_stats[slot].sum_ns / (double)s_layer_stats[slot].count) / 1000.0;
+        double max_us = (double)s_layer_stats[slot].max_ns / 1000.0;
         fprintf(stderr, " %-36s | %8llu | %12.2f | %12.2f\n",
-                osi_layer_title(osi),
-                (unsigned long long)s_layer_stats[osi].count,
+                osi_layer_title(slot),
+                (unsigned long long)s_layer_stats[slot].count,
                 avg_us,
                 max_us);
-        if (bottleneck_osi == 0 || s_layer_stats[osi].max_ns > bottleneck_max_ns) {
-            bottleneck_max_ns = s_layer_stats[osi].max_ns;
-            bottleneck_osi = osi;
-            bottleneck_req_id = s_layer_stats[osi].max_req_id;
+        if (bottleneck_slot == 0 || s_layer_stats[slot].max_ns > bottleneck_max_ns) {
+            bottleneck_max_ns = s_layer_stats[slot].max_ns;
+            bottleneck_slot = slot;
+            bottleneck_req_id = s_layer_stats[slot].max_req_id;
         }
     }
 
-    if (bottleneck_osi >= 2 && bottleneck_osi <= 7) {
+    if (bottleneck_slot >= 2 && bottleneck_slot <= KRAY_STAT_SLOT_APP_GAP) {
         fprintf(stderr, "--------------------------------------------------------------------------------\n");
-        fprintf(stderr, " [VERDICT] Primary Bottleneck: %s\n", osi_layer_title(bottleneck_osi));
+        fprintf(stderr, " [VERDICT] Primary Bottleneck: %s\n", osi_layer_title(bottleneck_slot));
         fprintf(stderr, "           Peak Spike: %.2f us (req_id: 0x%016llx)\n",
                 (double)bottleneck_max_ns / 1000.0,
                 (unsigned long long)bottleneck_req_id);

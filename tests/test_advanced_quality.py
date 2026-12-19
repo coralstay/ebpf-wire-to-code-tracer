@@ -1767,7 +1767,7 @@ class TestRound1AuditRegressions(unittest.TestCase):
             self.assertNotIn(b"\x1b[", b"".join(chunks))
 
     def test_r1_closed_pipe_sigpipe_systemexit_and_sigterm_parity(self) -> None:
-        """Defects #3 & #13: argparse SystemExit(0) on closed stdout pipe exits 0 with 0B stderr."""
+        """Defects #3 & #13: argparse SystemExit(0) on closed stdout pipe exits POSIX 141 with 0B stderr."""
         kray_bin = str(ROOT_DIR / "bin" / "kray")
         for sub_args in (["bench", "--help"], ["agent", "--help"], ["proto", "--help"]):
             read_fd, write_fd = os.pipe()
@@ -1780,7 +1780,7 @@ class TestRound1AuditRegressions(unittest.TestCase):
             )
             os.close(write_fd)
             _, stderr_text = proc.communicate(timeout=10)
-            self.assertEqual(proc.returncode, 0, f"{sub_args} stderr={stderr_text!r}")
+            self.assertEqual(proc.returncode, 141, f"{sub_args} stderr={stderr_text!r}")
             self.assertEqual(stderr_text, "")
         prev_handler = signal.getsignal(signal.SIGTERM)
         rc = run_with_clean_sigpipe(lambda: os.kill(os.getpid(), signal.SIGTERM) or 0)

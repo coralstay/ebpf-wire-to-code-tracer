@@ -36,6 +36,7 @@ from kray.cli.trace_args import (
     build_probe_url,
     parse_remote_trace_options,
 )
+from kray.proto import dissect_frame, format_frame_tree
 from kray.runtime.bpf_map_ops import (
     check_udp_listener,
     clear_pinned_runtime_config_map,
@@ -82,7 +83,7 @@ def _ensure_remote_binaries(json_mode: bool) -> None:
     src_deps = [
         Path("daemon/tracer_daemon.c"),
         Path("progs/kray_common.h"),
-        Path("kray_bpf_core_compat.h"),
+        Path("progs/kray_bpf_core_compat.h"),
         *Path("daemon").glob("*.h"),
         *Path("progs").glob("*.bpf.c"),
     ]
@@ -194,7 +195,13 @@ def _send_remote_http_traffic(
         for line in curl_res.stdout.splitlines():
             print(f"    {line}")
         print()
-        subprocess.run([sys.executable, "-m", "kray", "proto", "inspect", "http1"], check=False)
+        req_wire = (
+            f"GET {custom_url} HTTP/1.1\r\n"
+            f"Host: {host_url}\r\n"
+            "User-Agent: curl\r\n"
+            "Accept: */*\r\n\r\n"
+        ).encode()
+        print(format_frame_tree(dissect_frame(req_wire, proto_hint="http1")))
         print()
 
 

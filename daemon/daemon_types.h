@@ -94,7 +94,8 @@ struct layer_stats_t {
     uint64_t max_req_id;
 };
 
-static struct layer_stats_t s_layer_stats[8];
+#define KRAY_STAT_SLOT_APP_GAP 8U
+static struct layer_stats_t s_layer_stats[9];
 
 #define KRAY_RINGBUF_DEFAULT_MB          4U
 #define KRAY_RINGBUF_LOW_HEADROOM_MB     1U

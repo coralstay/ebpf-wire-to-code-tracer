@@ -313,11 +313,11 @@ def _add_proto_format_flags(target_parser: argparse.ArgumentParser) -> None:
 def _build_proto_cli_parser() -> argparse.ArgumentParser:
     color_kwargs = ColorPolicy.argparse_color_kwargs(sys.stdout)
     parser = argparse.ArgumentParser(
-        prog="kray_proto_dissector.py",
+        prog="kray proto",
         description="Multi-protocol wire frame dissector and 22-protocol self-test CLI.",
         **color_kwargs,
     )
-    parser.add_argument("-V", "--version", action="version", version=f"kray_proto_dissector {VERSION}")
+    parser.add_argument("-V", "--version", action="version", version=f"kray proto {VERSION}")
     parser.add_argument("--format", choices=("text", "json", "ndjson"), default="text")
     parser.add_argument("--json", dest="json_output", action="store_true", default=False)
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -355,7 +355,7 @@ def _run_inspect_command(target: str, output_format: str = "text") -> int:
     if REGISTRY.lookup(target) is None:
         sys.stderr.write(
             f"Error: Unsupported protocol '{target}'. "
-            f"Run 'kray_proto_dissector.py list' for supported protocols.\n"
+            f"Run 'kray proto list' for supported protocols.\n"
         )
         return 2
     sample_bytes = build_sample_frame(target)

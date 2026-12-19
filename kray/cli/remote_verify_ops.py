@@ -321,6 +321,10 @@ def _handle_batch_agent(item: dict[str, Any], _srv_holder: _ServerHolder) -> tup
         mode_index = agent_args.index("--mode")
         if mode_index + 1 < len(agent_args):
             agent_args[mode_index + 1] = "live"
+    if "--binary" not in agent_args and Path("./mock_server").is_file():
+        agent_args.extend(["--binary", "./mock_server"])
+    if "--lib" not in agent_args and Path("./libcrypto_mock.so").is_file():
+        agent_args.extend(["--lib", "./libcrypto_mock.so"])
     run_result = subprocess.run(
         ["sudo", sys.executable, "-m", "kray", "agent", *agent_args],
         capture_output=True,

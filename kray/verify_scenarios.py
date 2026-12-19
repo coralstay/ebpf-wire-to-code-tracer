@@ -82,12 +82,11 @@ def _print_scenario_detail(item: dict[str, Any]) -> None:
 
 
 def _execute_agent_scenario(item: dict[str, Any]) -> int:
-    agent_args = list(item["agent_args"])
-    if "--mode" in agent_args:
-        mode_flag_index = agent_args.index("--mode")
-        if mode_flag_index + 1 < len(agent_args):
-            agent_args[mode_flag_index + 1] = "live"
-    return subprocess.run([sys.executable, "-m", "kray", "agent", *agent_args], check=False).returncode
+    sid = str(item["id"])
+    sync_rc = sync_workspace(quiet_stdout=True)
+    if sync_rc != 0:
+        return sync_rc
+    return run_remote("verify-batch", [sid, sid])
 
 
 def _execute_proto_trace_scenario(
