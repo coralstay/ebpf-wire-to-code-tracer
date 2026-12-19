@@ -43,7 +43,7 @@
           <strong>애플리케이션 로그와 성능 모니터링 (Application Performance Monitoring, APM)이 놓치는 대표 예시(“클라이언트는 100ms인데 서버 로그는 2ms”)의 물리 원인을 리눅스 커널 내부에서 나노초 단위로 규명합니다.</strong>
           이 페이지는 실제 Rocky Linux 9.8 가상 머신(<code>ebpf-wire-to-code-tracer</code>)에서 구동한
           <strong>Node.js · 자바 가상 머신 (Java Virtual Machine, OpenJDK 25.0.5 LTS) · 네이티브 C · Python</strong> 실커널 녹화(<code>VHS GIF</code> 8종),
-          <code>100/100</code> 전수 검증 증빙, <strong>명확한 적용 한계(<code>M:N</code> 아직 미지원)</strong>, 그리고 <code>v<span id="hero-version">2.0.3</span></code> 코드와 일치하는
+          <code>100/100</code> 전수 검증 증빙, <strong>명확한 적용 한계(<code>M:N</code> 아직 미지원)</strong>, 그리고 <code>v<span id="hero-version">2.0.4</span></code> 코드와 일치하는
           <strong>이론 → 사용하기 → 제작하기</strong> 9장 커리큘럼을 제공합니다.
         </p>
 
@@ -70,7 +70,7 @@
             <div class="intent-plane intent-plane-warn">
               <span class="pipe-step">3 · 핵심 한계 및 미검증 환경 경계</span>
               <div><span class="chip chip-warn">M:N 아직 미지원 · Ubuntu 미검증</span></div>
-              <strong>1:1 OS 스레드·순차 요청 한정 (<code>v2.0.3</code>)</strong>
+              <strong>1:1 OS 스레드·순차 요청 한정 (<code>v2.0.4</code>)</strong>
               <p><strong><code>M:N</code> 사용자 공간 다중화</strong>(Go <code>goroutine</code> · Rust <code>Tokio</code> · Java 21+ <code>Virtual Thread</code> · Java <code>WebFlux/Netty</code> · Node.js <code>libuv</code> 동시 인터리빙 · Python <code>asyncio / FastAPI / Uvicorn</code> 동시 코루틴)와 HTTP/2 다중 스트림은 <strong>아직 미지원(보류 · <code>ADR-02 Proposed</code>)</strong>입니다. 로컬에 Ubuntu 가상 머신이 없어 <strong>Ubuntu는 미검증</strong>이며, 바닐라 Linux <code>5.8~6.10</code>은 적재 불가입니다. <a class="inline-link" href="#limits">상세 한계 표 보기 →</a></p>
             </div>
           </div>
@@ -493,7 +493,7 @@
           <h2>3단계 일관 학습 커리큘럼 (<span id="heading-learning">9</span>장: 이론 → 사용하기 → 제작하기) 및 기술 명세 허브</h2>
           <p>
             모든 학습 문서를 <strong>Stage 1 · 이론(01~03장)</strong> → <strong>Stage 2 · 사용하기(04~06장)</strong> → <strong>Stage 3 · 제작하기(07~09장)</strong> 의
-            일관된 3단계 선형 구조로 개편했습니다. 전 장이 <code>v<span id="learning-version">2.0.3</span></code> 코드와 동기화되어 있으며, <strong>웹에서 바로 읽기</strong> 또는 GitHub 원문으로 이동할 수 있습니다.
+            일관된 3단계 선형 구조로 개편했습니다. 전 장이 <code>v<span id="learning-version">2.0.4</span></code> 코드와 동기화되어 있으며, <strong>웹에서 바로 읽기</strong> 또는 GitHub 원문으로 이동할 수 있습니다.
           </p>
         </div>
 
@@ -506,7 +506,7 @@
         <h3 class="sub-heading">Stage 3 · 제작하기 (07~09장 — 커널 .bpf.c 프로브 · 정적 musl C 데몬 · 무의존 Python 제어 평면과 검증 게이트)</h3>
         <div id="learning-build-grid" class="learning-grid"></div>
 
-        <h3 class="sub-heading">엔지니어링 상세 명세 5대 기둥 (일반 원리 · v<span id="pillars-version">2.0.3</span> 구현 · M:N 보류 경계 분리) 및 10권 마스터 아카이브</h3>
+        <h3 class="sub-heading">엔지니어링 상세 명세 5대 기둥 (일반 원리 · v<span id="pillars-version">2.0.4</span> 구현 · M:N 보류 경계 분리) 및 10권 마스터 아카이브</h3>
         <div id="pillars-grid" class="learning-grid"></div>
       </div>
     </section>
@@ -585,7 +585,7 @@
     <section id="limits" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>명확한 한계와 미지원 범위 (<code>v<span id="limits-version">2.0.3</span></code> · M:N 사용자 공간 다중화 아직 미지원)</h2>
+          <h2>명확한 한계와 미지원 범위 (<code>v<span id="limits-version">2.0.4</span></code> · M:N 사용자 공간 다중화 아직 미지원)</h2>
           <p>
             <code>kray</code>가 현재 실커널에서 정격 지원하는 범위와, 아직 미지원이거나 의도적으로 보류·제외한 경계를 숨기지 않고 명시합니다.
           </p>
@@ -594,7 +594,7 @@
         <div class="intent-panel intent-panel-warn" aria-label="M:N 사용자 공간 다중화 아직 미지원 경고">
           <div class="intent-head">
             <span class="chip chip-warn">M:N NOT YET SUPPORTED · ADR-02 Proposed</span>
-            <strong>M:N 사용자 공간 다중화는 아직 미지원입니다 (v2.0.3 보류)</strong>
+            <strong>M:N 사용자 공간 다중화는 아직 미지원입니다 (v2.0.4 보류)</strong>
           </div>
           <p class="intent-lead">
             현행 커널 상관 맵(<code>active_ctx_map[tid]</code>, <code>sock_req_map[sk]</code>)은 <strong>운영체제 커널 스레드(<code>TID</code>)와 소켓 1:1 매핑</strong>을 전제로 합니다.
@@ -615,7 +615,7 @@
         </div>
 
         <div class="table-wrap">
-          <table class="catalog-table" aria-label="kray v2.0.3 지원 범위 및 미지원·보류 경계 대조표">
+          <table class="catalog-table" aria-label="kray v2.0.4 지원 범위 및 미지원·보류 경계 대조표">
             <thead>
               <tr>
                 <th scope="col">구분</th>
@@ -731,7 +731,7 @@
       <p>
         <strong>coralstay / ebpf-wire-to-code-tracer (<code>kray</code>)</strong> · License: <code>GPL-2.0-only</code> ·
         <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">학습 문서 허브</a> ·
-        <a id="footer-release-link" class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3" target="_blank" rel="noopener noreferrer">Release v2.0.3</a>
+        <a id="footer-release-link" class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4" target="_blank" rel="noopener noreferrer">Release v2.0.4</a>
       </p>
       <p id="footer-meta"></p>
     </div>

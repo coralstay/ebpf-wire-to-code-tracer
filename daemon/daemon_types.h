@@ -104,7 +104,7 @@ static struct layer_stats_t s_layer_stats[9];
 #define KRAY_ALWAYS_ON_DEFAULT_THRESH_NS 10000000ULL /* 10 ms (10,000 us) default tail threshold */
 
 #ifndef KRAY_DAEMON_VERSION
-#define KRAY_DAEMON_VERSION "2.0.3"
+#define KRAY_DAEMON_VERSION "2.0.4"
 #endif
 
 #if defined(__aarch64__) || defined(_M_ARM64)

@@ -1,7 +1,7 @@
 # BPF 링버퍼(`BPF_MAP_TYPE_RINGBUF`)와 맵 동시성 모델 (`kray` 정본)
 
 > **대상 커널 소스**: `kernel/bpf/ringbuf.c`, `kernel/bpf/hashtab.c`  
-> **`kray v2.0.3` 구현 위치**: [`progs/kray_maps.h`](../../progs/kray_maps.h#L34), [`progs/kray_always_on.h`](../../progs/kray_always_on.h#L68), [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h#L417)
+> **`kray v2.0.4` 구현 위치**: [`progs/kray_maps.h`](../../progs/kray_maps.h#L34), [`progs/kray_always_on.h`](../../progs/kray_always_on.h#L68), [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h#L417)
 
 ---
 

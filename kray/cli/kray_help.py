@@ -115,7 +115,7 @@ def print_kray_help_trace() -> int:
     for opt, desc in opts:
         print(f"  {opt:<28} {desc}")
     print(f"\n{bold}LIMITS{reset}")
-    print("  v2.0.3 supports 1:1 OS threads & sequential HTTP/1.1 Keep-Alive; concurrent M:N")
+    print("  v2.0.4 supports 1:1 OS threads & sequential HTTP/1.1 Keep-Alive; concurrent M:N")
     print("  user-space multiplexing (Go/Tokio/Virtual Thread/asyncio/libuv/Netty) and HTTP/2")
     print("  single-socket multi-stream interleaving are deferred (ADR-02 Proposed).")
     return EX_OK

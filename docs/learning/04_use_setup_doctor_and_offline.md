@@ -24,11 +24,11 @@ Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF) 바이트
 ### [1-A] 원격 서명 릴리스 설치 (저장소 클론 없이 즉시 설치)
 ```bash
 # Track B (macOS 제어 단말, 사용자 경로 ~/.local/bin)
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sh -s -- --version v2.0.3 --user
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.4/install.sh | sh -s -- --version v2.0.4 --user
 export PATH="$HOME/.local/bin:$PATH"
 
 # Track A (리눅스 호스트에서 sudo kray 를 바로 쓰려면 --system 권장: /usr/local/bin)
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sudo sh -s -- --version v2.0.3 --system
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.4/install.sh | sudo sh -s -- --version v2.0.4 --system
 ```
 > **주의 (`sudo` 경로 함정)**: 리눅스에서 `--user`(`~/.local/bin`)로만 설치하면 `sudo`의 기본 `secure_path`에 `~/.local/bin`이 빠져 `sudo: kray: command not found`가 발생합니다. 리눅스에서 `sudo kray`를 쓰려면 `--system`(`/usr/local/bin`)으로 설치하거나 `sudo env "PATH=$PATH" kray ...`를 사용하세요.
 
@@ -44,7 +44,7 @@ kray --version
 ```
 - **정상 기대 출력**:
   ```text
-  kray 2.0.3 (eBPF Wire-to-Code Tracer)
+  kray 2.0.4 (eBPF Wire-to-Code Tracer)
   License: GPL-2.0-only (BPF kernel programs: GPL-2.0)
   Runtime: Python 3.9+ stdlib CLI + CO-RE eBPF Always-On Engine (24 BPF maps)
   ```
@@ -78,7 +78,7 @@ kray doctor --host ebpf-wire-to-code-tracer
 ```
 - **정상 기대 출력**:
   ```text
-  kray doctor v2.0.3 (remote-linux) -> ebpf-wire-to-code-tracer
+  kray doctor v2.0.4 (remote-linux) -> ebpf-wire-to-code-tracer
     [OK] ssh_connect      ebpf-wire-to-code-tracer (5.14.0-687.10.1.el9_8.0.1.aarch64 aarch64)
     [OK] kernel_btf       /sys/kernel/btf/vmlinux
     [OK] bpf_jit          bpf_jit_enable=1
@@ -97,7 +97,7 @@ kray doctor --host ebpf-wire-to-code-tracer
 
 ## Step 4. 오프라인 `22`종 핵심(`30`종 카탈로그) 통신 프로토콜 와이어 해부 (`kray proto`)
 
-리눅스 커널이나 `sudo` 권한 없이 macOS와 리눅스 어디서나 즉시 실행됩니다 *(주의: 아래 `http2`·`tls` 해부는 오프라인 와이어 바이트 분석 전용이며, 라이브 커널 `kray-daemon`의 HTTP/2 단일 소켓 다중 스트림 분리 및 TLS 평문 복호화는 `v2.0.3` 미지원 범위입니다)*.
+리눅스 커널이나 `sudo` 권한 없이 macOS와 리눅스 어디서나 즉시 실행됩니다 *(주의: 아래 `http2`·`tls` 해부는 오프라인 와이어 바이트 분석 전용이며, 라이브 커널 `kray-daemon`의 HTTP/2 단일 소켓 다중 스트림 분리 및 TLS 평문 복호화는 `v2.0.4` 미지원 범위입니다)*.
 
 ```bash
 # 1) 핵심 22종 프로토콜 목록을 표준 JSON 파이프로 조회

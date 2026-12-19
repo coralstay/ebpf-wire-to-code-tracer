@@ -16,7 +16,7 @@ When `kray-daemon` (`tracer_daemon`) attaches `54` individual `kprobe`, `kretpro
 
 1. **Use `bpf_program__set_autoload(prog, false)` BEFORE `tracer_kernel_bpf__load(skel)` When Layer Filters Are Set**:
    - Skipping `attach()` *after* `load()` still pays BPF verifier time for all 54 programs.
-   - **Implemented in `kray v2.0.3` ([`apply_bpf_autoload_filters`](../../daemon/tracer_daemon.c#L499-L540))**: Calling `bpf_program__set_autoload(prog, false)` before `load()` skips:
+   - **Implemented in `kray v2.0.4` ([`apply_bpf_autoload_filters`](../../daemon/tracer_daemon.c#L499-L540))**: Calling `bpf_program__set_autoload(prog, false)` before `load()` skips:
      - `xdp` when `-i <iface>` is omitted, and `uprobe`/`uretprobe` when `-b` with `-s`/`-o` is omitted;
      - L6 `sched/` + `futex` hooks when `-L` is set to a non-6 layer (`filter_layer != 6`);
      - `block/` + `handle_mm_fault` + `epoll` hooks when `2 <= filter_layer <= 4`.
@@ -47,9 +47,9 @@ In Reactor / Thread-Pool servers (`Acceptor TID` reads socket -> pushes task to 
 ### 2.2 Resilient Handoff Architecture Checklist
 1. **Size `HANDOFF_RING_SIZE` to `32` or `64` Slots** (bounded scan `for (step = 0; step < 32; step++)` easily passes the Linux 5.14 eBPF 1M-instruction verifier limit; `sizeof(handoff_ring_t)` lives in `BPF_LRU_HASH` map value memory, **not** on the 512B BPF stack—just use `zero_ring_map` per-CPU template to initialize!).
 2. **Future Option — Lightweight `sched_waking` Only in `-L 7` Mode**:
-   - Currently in `v2.0.3`, `-L 7` prunes all 6 L6 hooks including `sched_waking` (`daemon/tracer_daemon.c#L522-L528`) and relies on the 64-slot `pending_handoff_map` fallback. Keeping `sched_waking` attached solely to propagate `wctx->req_id -> active_ctx_map[target_tid]` without emitting L6 events remains a future optimization option.
-3. **Atomic `read_idx` Advancement on Expired/Claimed Slots (Implemented in `v2.0.3`)**:
+   - Currently in `v2.0.4`, `-L 7` prunes all 6 L6 hooks including `sched_waking` (`daemon/tracer_daemon.c#L522-L528`) and relies on the 64-slot `pending_handoff_map` fallback. Keeping `sched_waking` attached solely to propagate `wctx->req_id -> active_ctx_map[target_tid]` without emitting L6 events remains a future optimization option.
+3. **Atomic `read_idx` Advancement on Expired/Claimed Slots (Implemented in `v2.0.4`)**:
    - Inside `claim_handoff_slot()`, whenever `cur == ring->read_idx` and `slots[cur & mask]` is already `claimed != 0`, `req_id == 0`, or expired (`now - wts >= TTL`), advance `read_idx` via `__sync_val_compare_and_swap(&ring->read_idx, cur, cur + 1)` and continue scanning up to `HANDOFF_RING_SIZE` (`64`) slots.
-4. **IPv6 128-Bit Address Folding Limitation (Known Trade-off in `v2.0.3`)**:
+4. **IPv6 128-Bit Address Folding Limitation (Known Trade-off in `v2.0.4`)**:
    - Currently [`fold_ipv6_addr32`](../../progs/kray_abi.h#L125) uses 4-word XOR (`addr[0] ^ addr[1] ^ addr[2] ^ addr[3]`), which can collide on symmetric word pairs (e.g., `fd00::1` vs `fd00:0:1234:1234::1`).
    - Future improvement: mix word indices with asymmetric rotations/primes before XOR (`jhash`-style) or key full 128-bit `src_v6`/`dst_v6` in a dedicated per-`req_id` map.

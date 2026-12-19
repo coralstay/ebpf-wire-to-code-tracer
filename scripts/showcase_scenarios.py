@@ -260,6 +260,6 @@ REFERENCE_PILLARS: tuple[dict[str, str], ...] = (
         "badge": "10권 마스터 아카이브",
         "title": "통합 10권 학습·명세·포스트모템 레퍼런스 (Book I~X)",
         "path": "docs/COMPLETE_LEARNING_REFERENCE.md",
-        "summary": "최신 v2.0.3 동기화 Book I부터 UTM 설치(Book II), TLPI/POSIX CLI(Book VI), 8대 실패 조건(Book VIII), 원전 감사 기록(Book X)까지 수록.",
+        "summary": "최신 v2.0.4 동기화 Book I부터 UTM 설치(Book II), TLPI/POSIX CLI(Book VI), 8대 실패 조건(Book VIII), 원전 감사 기록(Book X)까지 수록.",
     },
 )

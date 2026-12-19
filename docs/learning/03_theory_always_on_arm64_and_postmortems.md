@@ -26,7 +26,7 @@
 
 ## 2. 검증기 (Verifier) · ARM64 (`aarch64`) 하드닝 · `Control Group v2 (cgroup v2)` 서비스 수준 협약 기준
 
-| 영역 | 물리적 위험 | `kray v2.0.3` 정본 해법 |
+| 영역 | 물리적 위험 | `kray v2.0.4` 정본 해법 |
 | :--- | :--- | :--- |
 | **스택 한도 (`-Wframe-larger-than=320`)** | 512B BPF 스택 초과 시 검증기 적재 거부 | [`zero_ctx_map`](../../progs/kray_maps.h#L23), `zero_ring_map`, `zero_exemplar_map` (`BPF_PERCPU_ARRAY`) 템플릿으로 스택 회피 |
 | **패킷 경계 및 재귀 가드** | 범위 외 읽기 및 중첩 kprobe 무한 재귀 | `(void *)(hdr + 1) > data_end` 매 헤더 증명 + `kprobe_recursion_guard` (`>= 4` 조기 반환) |
@@ -64,6 +64,6 @@
 
 - **히스토그램 버킷 해상도**: `log2(µs)` 버킷은 `O(1)` 연산과 고정 메모리를 얻는 대신 버킷 경계 간 보간 오차가 있으므로, 정밀 나노초 값은 임계치 초과 시 방출된 `Tail Exemplar`로 확인합니다.
 - **LRU 퇴거 경계**: `req_exemplar_map`은 기본 `8,192` 엔트리(저메모리 `2,048` 엔트리)이므로 동시 인플라이트 요청이 이를 크게 초과하면 오래된 미완료 스냅샷이 조기 퇴거될 수 있습니다.
-- **`M:N` 사용자 공간 다중화 아직 미지원 · 보류**: Go `goroutine (runtime.g)`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴처럼 동일 운영체제 스레드(`TID`) 위에서 코루틴이 교체되는 환경은 현 단계(`v2.0.3`)에서 **아직 미지원 · 명시적 보류 (`ADR-02 Proposed`)** 로 유지합니다.
+- **`M:N` 사용자 공간 다중화 아직 미지원 · 보류**: Go `goroutine (runtime.g)`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴처럼 동일 운영체제 스레드(`TID`) 위에서 코루틴이 교체되는 환경은 현 단계(`v2.0.4`)에서 **아직 미지원 · 명시적 보류 (`ADR-02 Proposed`)** 로 유지합니다.
 
 이로써 **Stage 1 · 이론 (`01`~`03`장)** 을 마쳤습니다. 이제 **Stage 2 · 사용하기**([[사용하기 04] 실행 환경 구성, 설치, 커널 진단 (kray doctor) 및 오프라인 프로토콜 해부](04_use_setup_doctor_and_offline.md))로 넘어가 실행 환경을 점검하고 실제 `kray` 명령을 직접 실행합니다.

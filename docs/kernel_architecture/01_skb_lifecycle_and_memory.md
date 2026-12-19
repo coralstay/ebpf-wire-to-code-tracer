@@ -1,7 +1,7 @@
 # 리눅스 커널 `sk_buff` 생명주기와 메모리 모델
 
 > **대상 커널 소스**: `include/linux/skbuff.h`, `net/core/dev.c`, `net/core/skbuff.c`  
-> **`kray v2.0.3` 적용 지점**: [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c) (`xdp_buff` vs `sk_buff`), [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c), [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c) (`kfree_skb`)
+> **`kray v2.0.4` 적용 지점**: [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c) (`xdp_buff` vs `sk_buff`), [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c), [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c) (`kfree_skb`)
 
 ---
 

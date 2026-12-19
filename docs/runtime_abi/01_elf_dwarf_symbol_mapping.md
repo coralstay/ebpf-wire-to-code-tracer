@@ -1,7 +1,7 @@
 # 사용자 공간 ELF · DWARF 심볼 해석 및 ABI 호출 규약 (`L7` 경계)
 
 > **대상 표준**: System V AMD64 ABI, ARM64 Procedure Call Standard (AAPCS64), DWARF v4/v5  
-> **`kray v2.0.3` 실제 구현 위치**: [`daemon/daemon_elf_ehframe.h`](../../daemon/daemon_elf_ehframe.h) (`.symtab`/`.dynsym` 자동 오프셋 해석 및 `AArch64` `.eh_frame` FDE 함수 경계 복원), [`kray/symbolicator/`](../../kray/symbolicator/elf_parser.py) (`/proc/<pid>/maps` PIE/ASLR 역매핑 및 DWARF 소스 추출).
+> **`kray v2.0.4` 실제 구현 위치**: [`daemon/daemon_elf_ehframe.h`](../../daemon/daemon_elf_ehframe.h) (`.symtab`/`.dynsym` 자동 오프셋 해석 및 `AArch64` `.eh_frame` FDE 함수 경계 복원), [`kray/symbolicator/`](../../kray/symbolicator/elf_parser.py) (`/proc/<pid>/maps` PIE/ASLR 역매핑 및 DWARF 소스 추출).
 
 ---
 
@@ -17,7 +17,7 @@
 
 ## 2. 아키텍처별 호출 규약 (참고 표)
 
-| 아키텍처 | 1~6번 인자 레지스터 | 반환값 | `kray v2.0.3` 지원 상태 |
+| 아키텍처 | 1~6번 인자 레지스터 | 반환값 | `kray v2.0.4` 지원 상태 |
 | :--- | :--- | :--- | :--- |
 | **x86_64 System V** | `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` | `rax` | **완전 지원** (커널 `uprobe` + `uretprobe`) |
 | **ARM64 (AArch64)** | `x0`~`x5` | `x0` | **완전 지원** (`uprobe` + `.eh_frame` 기반 언와인드 안전 `trace_uprobe_ret_insn`) |

@@ -1,8 +1,8 @@
 # IANA 할당 번호 및 프로토콜 상수 매트릭스 (`kray` 구현 매핑)
 
-> **문서 경계 (`v2.0.3` 정본 기준)**:
+> **문서 경계 (`v2.0.4` 정본 기준)**:
 > - **일반 원리**: IANA IP 프로토콜 번호 및 서비스 포트 레지스트리(RFC 6335)는 헤더 라벨링과 기본 힌트에만 사용하며, 페이로드 프레이밍 검증을 대체하지 않습니다.
-> - **`kray v2.0.3` 실제 구현**: 커널에서는 `runtime_config_map`의 동적 `target_port`(`0` = 전체 포트) 필터를 사용하고(`BPF_MAP_TYPE_PROG_ARRAY` tail-call 미사용), 포트-프로토콜 기본 매핑과 22종 핵심(30종 카탈로그) 페이로드 해부는 사용자 공간 단일 정본 레지스트리 [`kray/proto/catalog.py`](../../kray/proto/catalog.py)와 매직 바이트 감지기 [`kray/proto/detector.py`](../../kray/proto/detector.py)가 담당합니다.
+> - **`kray v2.0.4` 실제 구현**: 커널에서는 `runtime_config_map`의 동적 `target_port`(`0` = 전체 포트) 필터를 사용하고(`BPF_MAP_TYPE_PROG_ARRAY` tail-call 미사용), 포트-프로토콜 기본 매핑과 22종 핵심(30종 카탈로그) 페이로드 해부는 사용자 공간 단일 정본 레지스트리 [`kray/proto/catalog.py`](../../kray/proto/catalog.py)와 매직 바이트 감지기 [`kray/proto/detector.py`](../../kray/proto/detector.py)가 담당합니다.
 
 ---
 

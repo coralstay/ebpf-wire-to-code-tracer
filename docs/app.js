@@ -499,7 +499,7 @@
   function renderHeroAndMeta(data) {
     const counts = data.counts || {};
     const metrics = data.metrics || {};
-    const version = data.tool_version || "2.0.3";
+    const version = data.tool_version || "2.0.4";
     setText("hero-version", version);
     setText("learning-version", version);
     setText("pillars-version", version);
@@ -679,7 +679,7 @@
     const meta = el("div", "learning-meta");
     meta.appendChild(el("span", "scenario-badge", "CHAPTER " + String(ch.order).padStart(2, "0")));
     const chipCls = ch.part === "build" ? "chip chip-warn" : (ch.part === "use" ? "chip" : "chip chip-pass");
-    meta.appendChild(el("span", chipCls, ch.part_label || "v2.0.3 코드 동기화"));
+    meta.appendChild(el("span", chipCls, ch.part_label || "v2.0.4 코드 동기화"));
     card.appendChild(meta);
     card.appendChild(el("h4", "", ch.title));
     card.appendChild(el("p", "learning-summary", ch.summary));

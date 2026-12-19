@@ -16,7 +16,7 @@
 
 ---
 
-## 2. `kray v2.0.3`의 문맥 경계 상관 해법 (4-튜플 맵 ➔ 소켓·스레드 바인딩)
+## 2. `kray v2.0.4`의 문맥 경계 상관 해법 (4-튜플 맵 ➔ 소켓·스레드 바인딩)
 
 일반 교과서 예제에서는 `TC`/`sk_lookup` 프로그램에서 `bpf_sk_lookup_tcp()`를 사용하기도 하지만, **`tracepoint/net/netif_receive_skb`와 `kprobe/ip_rcv`에서는 `bpf_sk_lookup_tcp()`를 호출할 수 없습니다.**
 

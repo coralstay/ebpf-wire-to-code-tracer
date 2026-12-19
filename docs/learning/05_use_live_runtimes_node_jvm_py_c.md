@@ -7,7 +7,7 @@
 > **실습 전제 조건 및 정격 범위 (`1:1 · 순차 요청` 한정)**:
 > - 먼저 04장에서 `kray doctor`가 `Status: READY`인지 확인하세요.
 > - 아래 Track B 명령의 `scripts/showcase_workload.py`는 저장소를 클론한 루트 디렉터리(`git clone ... && cd ebpf-wire-to-code-tracer`)에서 실행합니다. Track A(로컬 리눅스 직접 실행) 사용자는 각 서버를 로컬 터미널에서 직접 띄우고 `sudo kray trace ...`로 대체할 수 있습니다.
-> - **중요 (`M:N` 아직 미지원)**: 아래 Node.js · 자바 가상 머신 · Python 실습은 모두 **1:1 운영체제 스레드 풀 또는 순차 HTTP/1.1 요청** 기준입니다. 동일 스레드(`TID`) 위에서 동시 요청이 인터리빙되는 `M:N` 비동기 모드(Go `goroutine`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴)는 현행 `v2.0.3`에서 **아직 미지원 · 보류 (`ADR-02 Proposed`)** 입니다.
+> - **중요 (`M:N` 아직 미지원)**: 아래 Node.js · 자바 가상 머신 · Python 실습은 모두 **1:1 운영체제 스레드 풀 또는 순차 HTTP/1.1 요청** 기준입니다. 동일 스레드(`TID`) 위에서 동시 요청이 인터리빙되는 `M:N` 비동기 모드(Go `goroutine`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴)는 현행 `v2.0.4`에서 **아직 미지원 · 보류 (`ADR-02 Proposed`)** 입니다.
 
 ---
 

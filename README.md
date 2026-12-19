@@ -6,7 +6,7 @@
 
 `L2~L7 Wire-to-Code` · `CO-RE eBPF` · `Always-On Histogram` · `Static musl Binary`
 
-[![릴리즈](./badges/release.svg)](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3)
+[![릴리즈](./badges/release.svg)](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4)
 [![실행 환경](./badges/runtime.svg)](#지원-환경과-명확한-한계)
 [![커널 계측](./badges/kernel.svg)](#패킷이-들어와-나갈-때까지-어디를-어떻게-측정하는가)
 [![라이선스](./badges/license.svg)](#라이선스)
@@ -17,14 +17,14 @@
 
 ---
 
-> **⚠️ 먼저 확인할 핵심 한계 (`v2.0.3`) — `M:N` 사용자 공간 다중화는 아직 미지원입니다 (보류 · `ADR-02 Proposed`)**
+> **⚠️ 먼저 확인할 핵심 한계 (`v2.0.4`) — `M:N` 사용자 공간 다중화는 아직 미지원입니다 (보류 · `ADR-02 Proposed`)**
 > - **미지원 런타임 모드**: Go `goroutine (runtime.g)`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙 요청, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴처럼 **하나의 운영체제 스레드(`TID`) 위에서 여러 요청이 번갈아 실행되는 환경**은 아직 지원하지 않습니다.
-> - **현행 `v2.0.3` 정격 지원**: **1:1 운영체제 스레드 모델** 및 **순차 단일 HTTP/1.1 요청**과 **64슬롯 워커 스레드 풀 핸드오프**까지 실커널 검증되었습니다.
+> - **현행 `v2.0.4` 정격 지원**: **1:1 운영체제 스레드 모델** 및 **순차 단일 HTTP/1.1 요청**과 **64슬롯 워커 스레드 풀 핸드오프**까지 실커널 검증되었습니다.
 > - **단일 실측 실행 환경**: 모든 실커널 실험·녹화·검증은 로컬 UTM 가상 머신 **`ebpf-wire-to-code-tracer`** (`Rocky Linux 9.8 aarch64`, 커널 `5.14.0-687.10.1.el9_8.0.1.aarch64`) 1대에서만 수행했습니다. **Ubuntu는 로컬 가상 머신이 없어 미검증(결과 제외)** 입니다. 상세 경계는 [지원 환경과 명확한 한계](#지원-환경과-명확한-한계)를 확인하세요.
 
 > **인터랙티브 쇼케이스 및 3단계 학습 허브**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) 에서 **최상단 실행 환경 및 `M:N` 미지원 한계**, 실제 Rocky Linux 9.8 가상 머신(`ebpf-wire-to-code-tracer`)과 실제 **Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · Python · 네이티브 C** 서버로 녹화한 터미널 화면(`VHS GIF` 8종), `100/100` 전수 검증 증빙, `L2~L7` 아키텍처 도식, `이론 → 사용하기 → 제작하기` 9장 커리큘럼을 바로 탐색할 수 있습니다.
 >
-> **최신 서명 릴리스 (`v2.0.3`)**: Linux(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `Secure Hash Algorithm 256-bit (SHA-256)` 체크섬 검증과 [`Supply-chain Levels for Software Artifacts (SLSA)`](https://slsa.dev/) 기반 [GitHub Artifact Attestations](https://docs.github.com/en/actions) 빌드 증명을 제공합니다. ([Releases `v2.0.3`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3))
+> **최신 서명 릴리스 (`v2.0.4`)**: Linux(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `Secure Hash Algorithm 256-bit (SHA-256)` 체크섬 검증과 [`Supply-chain Levels for Software Artifacts (SLSA)`](https://slsa.dev/) 기반 [GitHub Artifact Attestations](https://docs.github.com/en/actions) 빌드 증명을 제공합니다. ([Releases `v2.0.4`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4))
 
 ### 왜 이 도구가 필요한가? — 대표 예시 (“클라이언트는 100ms, 서버 로그는 2ms”)
 
@@ -65,7 +65,7 @@ flowchart LR
 
 > **단일 `req_id` 추적의 3가지 정직한 예외**:
 > 1. **TCP 연결 제어 패킷 (`SYN`/`FIN`/`ACK`, 페이로드 `0 B`)**: 응용 요청이 아니라 연결 생명주기이므로 `req_id = 0x0`으로 분리합니다.
-> 2. **5초 초과 장시간 대기 (`sock_req_map` TTL)**: 현행 `v2.0.3`의 `sock_req_map` 보존 시간은 `5초`이므로, 수신 후 응답 시작까지 `5초`를 넘기는 초장기 대기 요청은 송신 시 `req_id` 매핑이 만료될 수 있습니다.
+> 2. **5초 초과 장시간 대기 (`sock_req_map` TTL)**: 현행 `v2.0.4`의 `sock_req_map` 보존 시간은 `5초`이므로, 수신 후 응답 시작까지 `5초`를 넘기는 초장기 대기 요청은 송신 시 `req_id` 매핑이 만료될 수 있습니다.
 > 3. **`M:N` 사용자 공간 다중화 (아직 미지원)**: 단일 운영체제 스레드(`TID`) 위에서 여러 비동기 요청이 동시에 겹치면 `active_ctx_map[tid]`가 마지막 요청의 `req_id`로 덮어쓰여 교차 오염(Context Bleed)이 발생합니다.
 
 ---
@@ -75,7 +75,7 @@ flowchart LR
 ```bash
 # 1) 불변 서명 태그 고정 원격 설치 (SHA-256 검증 + musl 정적 바이너리)
 #    macOS 제어 단말: --user (~/.local/bin) | Linux에서 sudo kray 사용 시: sudo ... --system (/usr/local/bin)
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sh -s -- --version v2.0.3
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.4/install.sh | sh -s -- --version v2.0.4
 
 # 2) 사전 환경 진단 (BPF Type Format · BPF JIT · tracefs · 권한 · kray-daemon)
 kray doctor                                     # Linux 호스트 직접 점검
@@ -101,11 +101,11 @@ kray --host ebpf-wire-to-code-tracer verify all-100 --live
 
 ## 지원 환경과 명확한 한계
 
-### ⚠️ `M:N` 사용자 공간 다중화는 아직 미지원입니다 (`v2.0.3` 보류 · `ADR-02 Proposed`)
+### ⚠️ `M:N` 사용자 공간 다중화는 아직 미지원입니다 (`v2.0.4` 보류 · `ADR-02 Proposed`)
 
-현행 `kray v2.0.3`의 커널 상관 맵(`active_ctx_map[tid]`, `sock_req_map[sk]`)은 **운영체제 커널 스레드(`TID`)와 소켓(`struct sock *`) 1:1 매핑**을 전제로 동작합니다. 커널 스케줄러 개입 없이 사용자 공간 런타임이 하나의 운영체제 스레드 위에서 수십~수천 개 요청을 번갈아 실행하는 **`M:N` 다중화 환경은 아직 지원하지 않으며([`ADR-01`](docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md) · [`ADR-02 Proposed`](docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) 보류)**, 다음 런타임·모드에서는 동시 부하 시 요청 간 `req_id` 교차 오염이 발생할 수 있습니다.
+현행 `kray v2.0.4`의 커널 상관 맵(`active_ctx_map[tid]`, `sock_req_map[sk]`)은 **운영체제 커널 스레드(`TID`)와 소켓(`struct sock *`) 1:1 매핑**을 전제로 동작합니다. 커널 스케줄러 개입 없이 사용자 공간 런타임이 하나의 운영체제 스레드 위에서 수십~수천 개 요청을 번갈아 실행하는 **`M:N` 다중화 환경은 아직 지원하지 않으며([`ADR-01`](docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md) · [`ADR-02 Proposed`](docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) 보류)**, 다음 런타임·모드에서는 동시 부하 시 요청 간 `req_id` 교차 오염이 발생할 수 있습니다.
 
-| 구분 | 대상 런타임 · 프로토콜 · 환경 | `v2.0.3` 지원 상태 | 설명 및 경계 |
+| 구분 | 대상 런타임 · 프로토콜 · 환경 | `v2.0.4` 지원 상태 | 설명 및 경계 |
 | :--- | :--- | :---: | :--- |
 | **완전 지원 (1:1 OS 스레드 · 순차 HTTP/1.1)** | C/C++/Rust 1:1 스레드 서버, Java Spring `Tomcat` / `OpenJDK 25` `HttpServer` 플랫폼 스레드 풀, `WSGI`/단일 순차 Python, 순차 HTTP/1.1 Node.js (`Keep-Alive` 분할 쓰기 포함), 64슬롯 워커 풀 핸드오프 | **지원 · 실커널 검증** | 단일 가상 머신 `ebpf-wire-to-code-tracer` (`Rocky Linux 9.8`)에서 비모의 6단계 종단 간 게이트 + `100/100` 랩 통과 |
 | **아직 미지원 · 보류 (`M:N` 사용자 공간 다중화)** | **Go `goroutine (runtime.g)`**, **Rust `Tokio`**, **Java 21+ `Virtual Thread`**, **Java `WebFlux / Netty`** 이벤트 루프, **Node.js `libuv`** 동시 인터리빙 요청, **Python `asyncio / FastAPI / Uvicorn`** 동시 코루틴 | **미지원 (보류 · `ADR-02 Proposed`)** | 동일 `TID` 위 다중 동시 요청 시 `active_ctx_map[tid]` 덮어쓰기 발생; `OpenJDK 25`·`Node.js`·`Python` 실증은 1:1 스레드 또는 순차 요청 기준 |
@@ -121,7 +121,7 @@ kray --host ebpf-wire-to-code-tracer verify all-100 --live
 
 - **L7 Uprobe 대상 및 속도 제한**: `-b <bin> -s <sym>`은 C/C++/Rust 네이티브 `Executable and Linkable Format (ELF)` 실행 파일·공유 라이브러리(`.so`) 전용이며(Java JIT 메서드 · V8 JS · Python 함수 직접 부착 불가), 초당 `10,000`건 초과 폭주 시 1초 동안 샘플링을 자동 억제합니다. `-b -s` 미지정 시 `L7 (App Processing Gap: recv->send)`로 집계합니다.
 - **라이브 스트림 프로토콜 표기 경계**: 라이브 `kray-daemon`은 커널에서 L7 페이로드를 복호화하지 않으므로 포트 `80`/`8080`만 휴리스틱 `HTTP`로 표기합니다(바이트 단위 RFC 프레이밍 판별은 오프라인 `kray proto` 전용).
-- **Always-On 히스토그램·LRU 및 메모리 기준선**: `layer_hist_map`의 `p50/p95/p99/p999`는 32구간 `log2(µs)` 선형 보간 근사값이며 `req_exemplar_map`은 `8,192` 엔트리(저메모리 `cgroup v2`에서는 `2,048` 엔트리) 상한을 가집니다. 커널 잠금 메모리(`21.21 MiB`)는 18맵 기준선(`DRAFT-2`) 실측치이며, 현행 `v2.0.3` 24맵(Always-On 6맵 포함)은 `MemoryMax=96M` cgroup v2 `0 ENOMEM`까지 검증했습니다.
+- **Always-On 히스토그램·LRU 및 메모리 기준선**: `layer_hist_map`의 `p50/p95/p99/p999`는 32구간 `log2(µs)` 선형 보간 근사값이며 `req_exemplar_map`은 `8,192` 엔트리(저메모리 `cgroup v2`에서는 `2,048` 엔트리) 상한을 가집니다. 커널 잠금 메모리(`21.21 MiB`)는 18맵 기준선(`DRAFT-2`) 실측치이며, 현행 `v2.0.4` 24맵(Always-On 6맵 포함)은 `MemoryMax=96M` cgroup v2 `0 ENOMEM`까지 검증했습니다.
 - **전수 54훅 벤치마크 꼬리 지연 주의 (`ABABAB`)**: 4 vCPU 가상 머신 루프백에서 54개 전 훅을 켜고 `1,000 RPS` 교차 측정 시 BPF CPU 점유율은 `2.209%`(`< 3%`)였으나, 마이크로벤치마크 순수 서비스 지연 `p99.9`는 `2.442 -> 5.000 ms` (`+104.78%`, `N=3 vs 3` 표본력 한계 및 VM CPU C-state 지터 포함)로 측정되었습니다([SLA 보고서](docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md)). 운영에서는 `-L` 선택 계층 격리와 `--always-on` 모드를 권장합니다.
 
 ---

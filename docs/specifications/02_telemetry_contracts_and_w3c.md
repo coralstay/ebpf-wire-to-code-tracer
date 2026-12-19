@@ -1,6 +1,6 @@
 # 텔레메트리 데이터 계약, 64바이트 ABI 및 W3C Trace Context 경계
 
-> **문서 경계 (`v2.0.3` 정본 기준)**:
+> **문서 경계 (`v2.0.4` 정본 기준)**:
 > - **실제 구현 정본**: 3계층 생명주기 분리, 64바이트 고정 바이너리 이벤트 규격([`progs/kray_abi.h`](../../progs/kray_abi.h#L172-L189)), 커널 내 64비트 `req_id` 합성, 이상 플래그 비트마스크([`enum kray_flags_e`](../../progs/kray_abi.h#L146-L160)), Always-On 7계층 히스토그램 및 사용자 공간 9슬롯 요약([`daemon/daemon_types.h`](../../daemon/daemon_types.h#L97-L98)).
 > - **미착수 확장(계획)**: W3C `traceparent` 128비트 `trace-id` 헤더 추출은 현재 커널 훅에서 수행하지 않으며 향후 L7 확장 경계로 분리되어 있습니다.
 

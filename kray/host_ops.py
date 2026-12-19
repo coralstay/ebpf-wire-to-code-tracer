@@ -135,6 +135,14 @@ _KNOWN_TEST_FLAGS = frozenset(
 )
 
 
+def _resolve_sync_source_dir() -> Path | None:
+    """Resolve a full source checkout root (Makefile + progs/) for rsync, or None."""
+    for candidate in (LOCAL_DIR, Path.cwd()):
+        if (candidate / "Makefile").is_file() and (candidate / "progs").is_dir():
+            return candidate
+    return None
+
+
 def sync_workspace(quiet_stdout: bool = False) -> int:
     """Synchronize workspace to the remote Linux target VM via rsync over private SSH mux."""
     target_host = validate_ssh_host(_active_target_host())
@@ -148,6 +156,13 @@ def sync_workspace(quiet_stdout: bool = False) -> int:
         out_stream.write(f"{palette.green}[+] Synchronization complete.{palette.reset}\n")
         out_stream.flush()
         return 0
+    src_dir = _resolve_sync_source_dir()
+    if src_dir is None:
+        sys.stderr.write(
+            "Error: 'kray sync' requires a source repository checkout containing Makefile and progs/. "
+            "Run from the cloned ebpf-wire-to-code-tracer directory.\n"
+        )
+        return EX_USAGE
     rsync_cmd = [
         "rsync", "-rlpvzc", "--delete", "-e", build_rsync_ssh_transport(),
         "--exclude", ".git", "--exclude", "references",
@@ -160,7 +175,7 @@ def sync_workspace(quiet_stdout: bool = False) -> int:
         "--exclude", "tracer_daemon", "--exclude", "test_progs",
         "--exclude", "*.o", "--exclude", "*.skel.h", "--exclude", "vmlinux.h",
         "--",
-        f"{LOCAL_DIR}/", f"{target_host}:{remote_dir}/",
+        f"{src_dir}/", f"{target_host}:{remote_dir}/",
     ]
     run_result = subprocess.run(
         rsync_cmd,

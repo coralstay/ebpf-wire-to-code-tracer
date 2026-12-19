@@ -9,15 +9,15 @@
 # ---
 # [왜] 기존 kray/catalog_100.py의 100개 시나리오를 넘어, L2~L7 커널 계층·Always-On 히스토그램·
 #   30종 와이어 프로토콜·CLI/운영/보안까지 정확히 1,000개의 비중복 시나리오와 예상 입력·예상 출력·
-#   실행 명령어를 현재 kray v2.0.3의 실제 지원 기능 범위 안에서 체계적으로 제공하기 위함이다.
+#   실행 명령어를 현재 kray v2.0.4의 실제 지원 기능 범위 안에서 체계적으로 제공하기 위함이다.
 # [동작] 입력: get_catalog() 호출 → 처리: 10개 트랙별(각 100건) 도메인 규칙·kray.proto.catalog·
 #   kray.catalog_100을 결합해 불변 PlaygroundScenario 1,000건 생성 및 캐싱 → 출력: tuple[PlaygroundScenario, ...].
 # [확인] python3 playground/play.py stats, test_cli_installable.py(고유 ID/제목/1,000건/스키마 전수 검증),
 #   ruff check 및 source-header lint로 검증.
 # [한계] 미구현 기능(HTTPS 평문 복호화, Go 고루틴 격리, fentry 트램펄린 등)은 의도적으로 제외하고
-#   현재 kray v2.0.3이 실제 수행하는 기능과 시뮬레이션/라이브 경로만 수록한다.
+#   현재 kray v2.0.4이 실제 수행하는 기능과 시뮬레이션/라이브 경로만 수록한다.
 
-"""Deterministic 1,000-scenario structured catalog across all 10 tracks of kray v2.0.3."""
+"""Deterministic 1,000-scenario structured catalog across all 10 tracks of kray v2.0.4."""
 
 from __future__ import annotations
 

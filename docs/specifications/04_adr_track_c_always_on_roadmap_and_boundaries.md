@@ -48,7 +48,7 @@
 다음 두 영역은 컴파일러 버전별 내부 구조체 ABI 파편화와 Rocky Linux 9.8(`5.14`) eBPF Verifier 명령어 복잡도 폭증을 막기 위해 현 단계에서 **의도적으로 지원 범위 밖(Explicit Non-Goals)** 으로 고정한다.
 
 - **단일 소켓 다중 스트림 인터리빙(HTTP/2 · gRPC Multiplexing)**: 현행 [`sock_req_map`](../../progs/kray_maps.h#L32)은 `1 struct sock * ➔ 1 active req_id` 매핑을 사용하므로, 단일 TCP 연결 위에서 동시 인터리빙되는 HTTP/2 `Stream ID`별 분리 추적은 수행하지 않는다(HTTP/1.1 순차/파이프라인 및 연결당 단일 인플라이트 RPC를 정격 대상으로 함).
-- **M:N 사용자 공간 다중화(Go `runtime.g`, Rust `Tokio`, Java 21+ Virtual Thread, Java WebFlux/Netty, Node.js `libuv` 동시 인터리빙, Python `asyncio`/FastAPI/Uvicorn 동시 코루틴) 문맥 추적 (아직 미지원 · 보류 / Deferred)**: 현행 [`active_ctx_map`](../../progs/kray_maps.h#L22)은 커널 스레드 `TID`(및 `futex`/`sched_waking` 64-슬롯 핸드오프 링)를 키로 사용하므로, 커널 스케줄링 개입 없이 동일 OS `TID` 위에서 여러 요청이 번갈아 실행되는 M:N 런타임 내부 코루틴 ID 추적은 현 단계(`v2.0.3`)에서 **명시적 보류(Deferred, `ADR-02 Proposed`)** 경계로 유지한다.
-- **기타 `v2.0.3` 측정·부착 경계**:
+- **M:N 사용자 공간 다중화(Go `runtime.g`, Rust `Tokio`, Java 21+ Virtual Thread, Java WebFlux/Netty, Node.js `libuv` 동시 인터리빙, Python `asyncio`/FastAPI/Uvicorn 동시 코루틴) 문맥 추적 (아직 미지원 · 보류 / Deferred)**: 현행 [`active_ctx_map`](../../progs/kray_maps.h#L22)은 커널 스레드 `TID`(및 `futex`/`sched_waking` 64-슬롯 핸드오프 링)를 키로 사용하므로, 커널 스케줄링 개입 없이 동일 OS `TID` 위에서 여러 요청이 번갈아 실행되는 M:N 런타임 내부 코루틴 ID 추적은 현 단계(`v2.0.4`)에서 **명시적 보류(Deferred, `ADR-02 Proposed`)** 경계로 유지한다.
+- **기타 `v2.0.4` 측정·부착 경계**:
   - **상시 관측 `log2` 버킷 보간 & LRU 상한**: `layer_hist_map`의 `p50/p95/p99/p99.9`는 64-버킷 `log2` 히스토그램 선형 보간 근사값이며, `req_exemplar_map`은 `8192` 엔트리(저메모리 `s_cgroup_low_headroom` 컨테이너에서는 `2048` 엔트리) `LRU_HASH` 상한을 가진다.
   - **L7 Uprobe 네이티브 ELF 전용 & 적응형 속도 제한**: `-b <bin> -s <sym>`은 C/C++/Rust 네이티브 ELF 실행 파일·공유 라이브러리(`.so`) 전용이며(JIT 바이트코드 메서드 직접 부착 미지원), 초당 `10,000`건 초과 폭주 시 1초 동안 샘플링을 자동 일시 억제한다.

@@ -53,7 +53,7 @@
 
 > **단일 `req_id`가 끊기거나 예외로 처리되는 3가지 정직한 경계**:
 > 1. **연결 제어 패킷 (`SYN`/`FIN`/`ACK`, 페이로드 `0 B`)**: 응용 요청이 아니라 TCP 연결 생명주기이므로 `req_id = 0x0`으로 분리합니다.
-> 2. **`sock_req_map` 5초 보존 시간 (TTL)**: 수신 후 `tcp_sendmsg` 응답 시작까지 `5초`를 초과하는 초장기 대기는 `v2.0.3`에서 소켓-요청 매핑이 만료될 수 있습니다.
+> 2. **`sock_req_map` 5초 보존 시간 (TTL)**: 수신 후 `tcp_sendmsg` 응답 시작까지 `5초`를 초과하는 초장기 대기는 `v2.0.4`에서 소켓-요청 매핑이 만료될 수 있습니다.
 > 3. **`M:N` 사용자 공간 다중화 (아직 미지원)**: 단일 `TID` 위에서 두 개 이상의 동시 요청이 겹치는 Go `goroutine`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux/Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴에서는 `active_ctx_map[tid]`가 덮어쓰여 교차 오염이 발생합니다.
 
 ---

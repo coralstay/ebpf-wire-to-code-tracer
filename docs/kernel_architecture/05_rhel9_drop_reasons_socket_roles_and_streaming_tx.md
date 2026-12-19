@@ -32,7 +32,7 @@ Depending on *where* in the stack a packet is dropped, `struct sk_buff *skb = ar
 
 ## 2. Inbound Server Socket vs Outbound Downstream Client Socket (`-p 0` & Service Mesh / DB Calls)
 
-In production microservices, a 1:1 OS-thread worker handling an inbound HTTP/1.1 request (`req_id = R1` on server port `8080`) frequently opens or reuses an **outbound client TCP/UDP socket** to query PostgreSQL (`5432`), Redis (`6379`), or another localhost service before sending the HTTP response back to the original client. *(Single-socket HTTP/2·gRPC multi-stream interleaving and M:N user-space coroutine multiplexing are explicitly deferred in `v2.0.3`; see `ADR-01` & `ADR-02`.)*
+In production microservices, a 1:1 OS-thread worker handling an inbound HTTP/1.1 request (`req_id = R1` on server port `8080`) frequently opens or reuses an **outbound client TCP/UDP socket** to query PostgreSQL (`5432`), Redis (`6379`), or another localhost service before sending the HTTP response back to the original client. *(Single-socket HTTP/2·gRPC multi-stream interleaving and M:N user-space coroutine multiplexing are explicitly deferred in `v2.0.4`; see `ADR-01` & `ADR-02`.)*
 
 ### 2.1 Failure Mode When Using Port-0 (`-p 0`) or Same-Host RPC
 `tcp_sendmsg(struct sock *sk, ...)` fires for **both** outbound client requests and inbound server responses, and `sk->sk_protocol` is `IPPROTO_TCP (6)` for both!
@@ -54,7 +54,7 @@ If `-p 0` (wildcard port tracing) is active and `kprobe__tcp_sendmsg` does not c
 ## 3. Streaming / Multi-`send()` / `writev()` / >64KB Payload Byte Accounting
 
 ### 3.1 Why Real Servers Call `tcp_sendmsg` Multiple Times per Response
-HTTP/1.1 servers (`nginx`, `envoy`, 1:1 thread servers, sequential Node.js/Python/OpenJDK handlers, chunked transfer encoding, or `send(headers)` + `send(body)`) routinely invoke `send()` / `write()` / `writev()` **2 to N times** for a single HTTP response *(note: concurrent `M:N` multiplexing such as Go `goroutine` or interleaved Node.js `libuv`/Python `asyncio` requests on one OS thread is explicitly deferred in `v2.0.3`)*:
+HTTP/1.1 servers (`nginx`, `envoy`, 1:1 thread servers, sequential Node.js/Python/OpenJDK handlers, chunked transfer encoding, or `send(headers)` + `send(body)`) routinely invoke `send()` / `write()` / `writev()` **2 to N times** for a single HTTP response *(note: concurrent `M:N` multiplexing such as Go `goroutine` or interleaved Node.js `libuv`/Python `asyncio` requests on one OS thread is explicitly deferred in `v2.0.4`)*:
 - **Bug Pattern A (Premature Context Deletion)**: Deleting `active_ctx_map[tid]` in the first `kretprobe__tcp_sendmsg` causes `send(body)` #2..#N to lose `req_id` (unless restored via `sock_req_map[(u64)sk]`).
 - **Bug Pattern B (`u16` Truncation & Overwrite)**:
   - Storing `size` in `u16 pkt_len` wraps or clamps at `65,535` bytes (`512 KB` becomes `65535` or `size & 0xFFFF`).

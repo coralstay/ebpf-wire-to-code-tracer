@@ -6,7 +6,7 @@
 
 `L2~L7 Wire-to-Code` · `CO-RE eBPF` · `Always-On Histogram` · `Static musl Binary`
 
-[![릴리즈](../badges/release.svg)](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3)
+[![릴리즈](../badges/release.svg)](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4)
 [![실행 환경](../badges/runtime.svg)](#1-실행-지원-환경-및-배포-검증-매트릭스)
 [![커널 계측](../badges/kernel.svg)](#4-계층별-구현-심층-해부-l2--l7--egress--always-on)
 [![라이선스](../badges/license.svg)](#7-모듈형-디렉터리-구조--10권-아카이브-목차--라이선스)
@@ -17,7 +17,7 @@
 
 > **리뉴얼 3단계 학습 커리큘럼 및 인터랙티브 쇼케이스 안내**: `이론(01~03장) → 사용하기(04~06장) → 제작하기(07~09장)`으로 선형 재구성한 최신 학습 가이드는 [`docs/learning/`](learning/01_theory_ebpf_and_phantom_latency.md)과 [`docs/README.md`](README.md)에 있으며, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · `OpenJDK 25` 자바 가상 머신 · 네이티브 C · Python · 100/100 전수 검증)·아키텍처 도식·프로토콜 탐색기는 [GitHub Pages 쇼케이스 (`https://coralstay.github.io/ebpf-wire-to-code-tracer/`)](https://coralstay.github.io/ebpf-wire-to-code-tracer/)에서 바로 확인할 수 있습니다. 본 문서는 `[Book I]`(최신 코드 동기화)부터 `[Book II]`~`[Book X]`(원전 명세·포스트모템·초기 감사 기록)까지 통합 보관하는 10권 마스터 아카이브입니다.
 >
-> **최신 릴리스 (`v2.0.3` 서명 태그 고정):** 리눅스(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `Secure Hash Algorithm 256-bit (SHA-256)` 체크섬 검증과 [`Supply-chain Levels for Software Artifacts (SLSA)`](https://slsa.dev/) 기반 [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) 빌드 증명을 제공합니다. ([GitHub Releases `v2.0.3`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3) · [배포 검증 게이트 `verify_release_gate.py`](../scripts/verify_release_gate.py))
+> **최신 릴리스 (`v2.0.4` 서명 태그 고정):** 리눅스(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `Secure Hash Algorithm 256-bit (SHA-256)` 체크섬 검증과 [`Supply-chain Levels for Software Artifacts (SLSA)`](https://slsa.dev/) 기반 [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) 빌드 증명을 제공합니다. ([GitHub Releases `v2.0.4`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4) · [배포 검증 게이트 `verify_release_gate.py`](../scripts/verify_release_gate.py))
 >
 > **워크스페이스 역할 ([coralstay](https://github.com/coralstay) `[26]`):** 4계층 실환경 커널 계측 도구로서, 애플리케이션 로그가 놓치는 리눅스 커널 내부 지연을 나노초 단위로 실측해 상류 설계·튜닝·태스크로 환류합니다.
 >
@@ -29,7 +29,7 @@
 
 ## 왜 애플리케이션 로그와 APM만으로는 유령 지연을 못 잡는가?
 
-현대 언어 런타임(Java NIO/Netty, Go `netpoll`, Node.js `libuv`, Python `asyncio`, Rust Tokio)과 상용 애플리케이션 성능 모니터링 도구(Application Performance Monitoring, APM)는 코드 내부 함수의 실행 시간은 잘 기록합니다. 하지만 **애플리케이션의 시계는 패킷이 네트워크 카드(Network Interface Card, NIC)에 도착한 순간 켜지지 않고, 애플리케이션 스레드가 `read()` 시스템 콜로 커널 소켓 버퍼에서 바이트를 꺼낸 뒤에야 켜집니다.** *(참고: 아래 4대 사각지대는 커널 계측의 필요성을 설명하는 일반 개념이며, 현행 `kray v2.0.3`은 1:1 OS 스레드 및 순차 요청까지만 정격 지원하고 M:N 사용자 공간 다중화는 아직 미지원·보류 상태입니다.)*
+현대 언어 런타임(Java NIO/Netty, Go `netpoll`, Node.js `libuv`, Python `asyncio`, Rust Tokio)과 상용 애플리케이션 성능 모니터링 도구(Application Performance Monitoring, APM)는 코드 내부 함수의 실행 시간은 잘 기록합니다. 하지만 **애플리케이션의 시계는 패킷이 네트워크 카드(Network Interface Card, NIC)에 도착한 순간 켜지지 않고, 애플리케이션 스레드가 `read()` 시스템 콜로 커널 소켓 버퍼에서 바이트를 꺼낸 뒤에야 켜집니다.** *(참고: 아래 4대 사각지대는 커널 계측의 필요성을 설명하는 일반 개념이며, 현행 `kray v2.0.4`은 1:1 OS 스레드 및 순차 요청까지만 정격 지원하고 M:N 사용자 공간 다중화는 아직 미지원·보류 상태입니다.)*
 
 실무에서 자주 마주하는 **대표 예시 상황(“클라이언트는 100ms가 걸렸다고 하는데, 서버 로그에는 2ms로 찍히는 유령 지연(Phantom Latency)”)** 은 아래 4가지 구조적 사각지대에서 발생합니다.
 
@@ -61,27 +61,27 @@
   - **`BPF` 파일시스템 및 권한**: `/sys/fs/bpf` 마운트 및 `root` / `sudo` (또는 [`capabilities(7)`](https://man7.org/linux/man-pages/man7/capabilities.7.html)의 `CAP_BPF` + `CAP_PERFMON` + `CAP_NET_ADMIN`).
   - **제어 평면**: `Python 3.9+` (외부 `pip` 의존성 `0`개). 리눅스 대상 서버에 `gcc`/`clang`/`make`/`libbpf-devel`이 없어도 정적 `kray-daemon`이 바로 실행됩니다.
 - **의도적으로 선을 그은 한계 (`Limit`)**:
-  - **`M:N` 사용자 공간 다중화 (아직 미지원 · 명시적 보류 · `ADR-02 Proposed`)**: 동일 운영체제 스레드(`tid`) 위에서 여러 비동기 요청이 번갈아 실행되는 `Go goroutine (runtime.g)`, `Rust Tokio`, `Java 21+ Virtual Thread`, `Java WebFlux/Netty`, `Node.js libuv` 동시 인터리빙, `Python asyncio/FastAPI/Uvicorn` 동시 코루틴 문맥 추적과 HTTP/2·gRPC 단일 소켓 다중 스트림 인터리빙 분리는 현 단계(`v2.0.3`)에서 **아직 미지원 · 보류(Deferred)** 상태입니다(현행 `v2.0.3`은 1:1 OS 스레드 및 순차 단일 요청 모델만 정격 지원).
+  - **`M:N` 사용자 공간 다중화 (아직 미지원 · 명시적 보류 · `ADR-02 Proposed`)**: 동일 운영체제 스레드(`tid`) 위에서 여러 비동기 요청이 번갈아 실행되는 `Go goroutine (runtime.g)`, `Rust Tokio`, `Java 21+ Virtual Thread`, `Java WebFlux/Netty`, `Node.js libuv` 동시 인터리빙, `Python asyncio/FastAPI/Uvicorn` 동시 코루틴 문맥 추적과 HTTP/2·gRPC 단일 소켓 다중 스트림 인터리빙 분리는 현 단계(`v2.0.4`)에서 **아직 미지원 · 보류(Deferred)** 상태입니다(현행 `v2.0.4`은 1:1 OS 스레드 및 순차 단일 요청 모델만 정격 지원).
   - `CONFIG_DEBUG_INFO_BTF=n`이거나 `rx_sk` 백포트가 없는 바닐라 `Linux 5.8 ~ 6.10` 커널에서는 `kfree_skb` 트레이스포인트 적재가 실패할 수 있습니다(향후 `bpf_core_field_exists` 가드 추가 대상).
   - 컨테이너 내부에서 실행 시 리눅스 커널은 호스트와 공유하므로, 커널 추적은 권한 있는 호스트(또는 특권 사이드카)에서 수행해야 합니다.
   - L7 Uprobe(`-b <bin> -s <sym>`)는 네이티브 ELF 실행 파일·공유 라이브러리(`.so`) 전용이며(JIT 바이트코드 메서드 직접 부착 미지원), 초당 `10,000`건 초과 시 1초 동안 자동 속도 제한됩니다.
 
-### 3) 설치 · 공급망 무결성 검증 · 제거 (`v2.0.3` 서명 태그 고정 권장)
+### 3) 설치 · 공급망 무결성 검증 · 제거 (`v2.0.4` 서명 태그 고정 권장)
 
 ```bash
-# 1) 원격 한 줄 즉시 설치 (권장: 불변 서명 태그 v2.0.3 고정 — SHA-256 검증 + musl 정적 바이너리)
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sh -s -- --version v2.0.3
+# 1) 원격 한 줄 즉시 설치 (권장: 불변 서명 태그 v2.0.4 고정 — SHA-256 검증 + musl 정적 바이너리)
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.4/install.sh | sh -s -- --version v2.0.4
 
 # 시스템 전역(/usr/local/bin) 고정 설치 / 원격 제거:
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sudo sh -s -- --version v2.0.3 --system
-curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sh -s -- --uninstall --user
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.4/install.sh | sudo sh -s -- --version v2.0.4 --system
+curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.4/install.sh | sh -s -- --uninstall --user
 
 # (선택) v2.0 계열 최신 릴리스 자동 추적 설치:
 curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/release/v2.0/install.sh | sh
 
 # (선택) SLSA 빌드 증명 검증 (공식 GitHub Actions 빌드 진위 암호학적 확인):
-gh release download v2.0.3 -R coralstay/ebpf-wire-to-code-tracer -p 'kray-v2.0.3-linux-amd64.tar.gz'
-gh attestation verify kray-v2.0.3-linux-amd64.tar.gz --repo coralstay/ebpf-wire-to-code-tracer
+gh release download v2.0.4 -R coralstay/ebpf-wire-to-code-tracer -p 'kray-v2.0.4-linux-amd64.tar.gz'
+gh attestation verify kray-v2.0.4-linux-amd64.tar.gz --repo coralstay/ebpf-wire-to-code-tracer
 ```
 
 <details>
@@ -99,7 +99,7 @@ pip install --no-build-isolation --no-deps .
 
 # Makefile 설치 및 릴리스 아카이브 빌드
 make install PREFIX=~/.local
-make release-dist                       # dist/kray-v2.0.3-*.tar.gz + SHA256SUMS 생성
+make release-dist                       # dist/kray-v2.0.4-*.tar.gz + SHA256SUMS 생성
 make uninstall PREFIX=~/.local
 
 # 셸 자동완성
@@ -342,7 +342,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
   2. 워커 스레드가 깨어나 실행될 때 `claim_handoff_slot()`이 FIFO 순서로 `req_id`를 승계받고, **`futex` 락 대기**, **런큐 대기(`runqlat = t_switch - t_wakeup`)**, **CPU 코어 이주(`prev_cpu_id` ➔ `target_cpu_id`)** 를 `L6:PRE_COMPUTE` 이벤트로 방출합니다.
   3. 스레드가 선점되거나 잠들면 `sched_switch`가 `acc_off_cpu_ns`에 누적해 `L7`이 `On-CPU`와 `Off-CPU`를 분리할 수 있게 합니다.
 - **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
-  - 단일 슬롯만 쓰면 리액터/수신 스레드가 여러 워커 스레드(`futex`/`sched_waking`)를 연속 깨울 때 마지막 `req_id`가 이전 핸드오프를 덮어쓰는 문제가 생깁니다. 64-슬롯 링은 워커 풀 핸드오프 배치 크기 `<= 64`까지 FIFO 순서를 보존합니다 *(단, 동일 OS 스레드 안에서 코루틴을 교체하는 M:N 비동기 다중화 추적은 `v2.0.3` 미지원 · `ADR-02 Proposed`)*.
+  - 단일 슬롯만 쓰면 리액터/수신 스레드가 여러 워커 스레드(`futex`/`sched_waking`)를 연속 깨울 때 마지막 `req_id`가 이전 핸드오프를 덮어쓰는 문제가 생깁니다. 64-슬롯 링은 워커 풀 핸드오프 배치 크기 `<= 64`까지 FIFO 순서를 보존합니다 *(단, 동일 OS 스레드 안에서 코루틴을 교체하는 M:N 비동기 다중화 추적은 `v2.0.4` 미지원 · `ADR-02 Proposed`)*.
   - `sched_switch`는 고빈도 훅이므로 다른 계층만 볼 때(`-L 4`, `-L 5`)는 [tracer_daemon.c](../daemon/tracer_daemon.c#L514-L526)가 `bpf_program__set_autoload(prog, false)`로 부착 자체를 생략합니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: [`futex(2)` (`FUTEX_WAIT`/`FUTEX_WAKE`)](https://man7.org/linux/man-pages/man2/futex.2.html), [`CFS Scheduler`](https://docs.kernel.org/scheduler/sched-design-CFS.html) 및 `Linux 6.6+` [`EEVDF Scheduler`](https://docs.kernel.org/scheduler/sched-eevdf.html), [`Control Group v2` (`cpu.max` 스로틀링)](https://docs.kernel.org/admin-guide/cgroup-v2.html), 코어 마이그레이션과 캐시 미스.
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
@@ -437,7 +437,7 @@ kray trace --demo -L 4
 
 ### 3) Java Spring · Python FastAPI 개발자를 위한 1:1 해석표 *(적용 경계 고지)*
 
-> **주의 (`v2.0.3` 정격 범위)**: 아래 표는 **1:1 OS 스레드 모델(Spring `Tomcat` 플랫폼 스레드 풀, Python 동기 워커/단일 순차 요청)** 기준의 해석 가이드입니다. 동일 OS 스레드(`tid`) 위에서 동시 요청이 인터리빙되는 **`M:N` 비동기 모드(Java `WebFlux/Netty`, Java 21+ `Virtual Thread`, Python `FastAPI/Uvicorn asyncio` 동시 코루틴)** 는 현행 `v2.0.3`에서 **아직 미지원 · 보류(`ADR-02 Proposed`)** 이므로, 동시 부하 환경에서는 요청 간 문맥 교차 오염에 유의해야 합니다.
+> **주의 (`v2.0.4` 정격 범위)**: 아래 표는 **1:1 OS 스레드 모델(Spring `Tomcat` 플랫폼 스레드 풀, Python 동기 워커/단일 순차 요청)** 기준의 해석 가이드입니다. 동일 OS 스레드(`tid`) 위에서 동시 요청이 인터리빙되는 **`M:N` 비동기 모드(Java `WebFlux/Netty`, Java 21+ `Virtual Thread`, Python `FastAPI/Uvicorn asyncio` 동시 코루틴)** 는 현행 `v2.0.4`에서 **아직 미지원 · 보류(`ADR-02 Proposed`)** 이므로, 동시 부하 환경에서는 요청 간 문맥 교차 오염에 유의해야 합니다.
 
 | `kray` 관측 계층 | 커널 물리 사건 | Java Spring (`Tomcat` 1:1 플랫폼 스레드; `WebFlux/Netty` 동시 다중화는 M:N 보류) | Python (`WSGI`/순차 요청; `Uvicorn/asyncio` 동시 코루틴은 M:N 보류) |
 | :--- | :--- | :--- | :--- |

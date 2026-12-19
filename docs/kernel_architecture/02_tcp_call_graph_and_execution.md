@@ -1,7 +1,7 @@
 # 리눅스 커널 TCP 호출 그래프와 물리적 인과 순서
 
 > **대상 커널 소스**: `net/ipv4/tcp.c`, `net/ipv4/tcp_output.c`, `net/ipv4/tcp_input.c`, `net/core/dev.c`  
-> **`kray v2.0.3` 적용 지점**: [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c), [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c), [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c)
+> **`kray v2.0.4` 적용 지점**: [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c), [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c), [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c)
 
 ---
 

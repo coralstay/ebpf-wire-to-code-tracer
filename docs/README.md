@@ -2,7 +2,7 @@
 
 > **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 최상단 실행 환경 및 `M:N` 미지원 한계 명시, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · 네이티브 C · Python · `100`대 검증 · `7`계층 셀프테스트), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`대 랩(`100/100 PASS` 증빙) 탐색기, 3단계(`이론 → 사용하기 → 제작하기`) 학습 문서 뷰어를 제공합니다.
 >
-> **정본 코드 기준 (`v2.0.3` · `GPL-2.0-only`)**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` `6`개 커널 마이크로 모듈(`54`개 프로그램) · `24`개 커널 맵 · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `100`대 실무 검증 랩(`100/100` 실커널 전수 통과) · `6`단계 비모의(Non-Mock) 실사용 종단 간 (End-to-End) 게이트(Node.js · `OpenJDK 25` 자바 가상 머신 · Python · 네이티브 C) · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
+> **정본 코드 기준 (`v2.0.4` · `GPL-2.0-only`)**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` `6`개 커널 마이크로 모듈(`54`개 프로그램) · `24`개 커널 맵 · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `100`대 실무 검증 랩(`100/100` 실커널 전수 통과) · `6`단계 비모의(Non-Mock) 실사용 종단 간 (End-to-End) 게이트(Node.js · `OpenJDK 25` 자바 가상 머신 · Python · 네이티브 C) · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
 
 ---
 
@@ -14,7 +14,7 @@
 
 | 장 | 문서 | 핵심 내용 |
 | :-: | :--- | :--- |
-| **01** | [[이론 01] 왜 유령 지연이 생기는가: Extended Berkeley Packet Filter (eBPF) 핵심 원리와 kray 설계 경계](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 4대 사각지대, eBPF 핵심 7선, 이원화 경량 아키텍처, `v2.0.3` 구현 범위 vs **`M:N` 사용자 공간 다중화 아직 미지원 (`ADR-02 Proposed`)** 경계 |
+| **01** | [[이론 01] 왜 유령 지연이 생기는가: Extended Berkeley Packet Filter (eBPF) 핵심 원리와 kray 설계 경계](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 4대 사각지대, eBPF 핵심 7선, 이원화 경량 아키텍처, `v2.0.4` 구현 범위 vs **`M:N` 사용자 공간 다중화 아직 미지원 (`ADR-02 Proposed`)** 경계 |
 | **02** | [[이론 02] L2~L7 커널 물리 경로, 문맥 인계 및 64바이트 바이너리 인터페이스 정본](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `24`맵, 패킷 입구→출구 단일 `req_id` 인계 및 3가지 정직한 예외, `progs/kray_abi.h` 64바이트 정본 규격, `L5` vs `L7 App Processing Gap` 분리 |
 | **03** | [[이론 03] Always-On 히스토그램, ARM64 하드닝, 서비스 수준 협약 (Service Level Agreement, SLA) 및 실커널 8대 포스트모템](learning/03_theory_always_on_arm64_and_postmortems.md) | `7×32` 무잠금 `log2` 히스토그램, 7슬롯 스냅샷 역추적, Keep-Alive 분할 쓰기, `Control Group v2 (cgroup v2)`, ARM64 `dmb ishld`/`.eh_frame`, 실사용 8대 포스트모템 |
 
@@ -90,4 +90,4 @@ docs/
 2. **엄격한 3계층 생명주기 분리**: 연결 상태(SYN/FIN), 요청 생명주기(단일 `req_id`), 커널 미세 사건(`64`B `kray_event_t`)을 분리합니다.
 3. **물리 커널 인과 순서 준수**: 송신 경로에서 `net_dev_xmit`은 `tcp_sendmsg` 내부에서 실행되어 항상 `kretprobe__tcp_sendmsg`보다 먼저 발생합니다.
 4. **실행 문맥 안전성**: `SoftIRQ` 수신 경로에서는 `bpf_get_current_pid_tgid()`를 신뢰하지 않고 4-튜플 맵(`ingress_flow_map`)으로 인계한 뒤 `tcp_recvmsg`에서 프로세스 문맥에 바인딩합니다.
-5. **단일 실측 환경 및 명시적 한계 정직 표기 (`v2.0.3`)**: 모든 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu는 로컬 가상 머신 미보유로 미검증), **`M:N` 사용자 공간 다중화**(Go `goroutine`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux/Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio/FastAPI/Uvicorn` 동시 코루틴)와 **HTTP/2 단일 소켓 다중 스트림 인터리빙**은 아직 미지원·보류(`ADR-02 Proposed`)입니다. 또한 L7 Uprobe는 네이티브 ELF 전용이며, `skb:kfree_skb rx_sk` 백포트가 없는 바닐라 `Linux 5.8~6.10` 커널에서는 적재가 실패할 수 있습니다.
+5. **단일 실측 환경 및 명시적 한계 정직 표기 (`v2.0.4`)**: 모든 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu는 로컬 가상 머신 미보유로 미검증), **`M:N` 사용자 공간 다중화**(Go `goroutine`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux/Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio/FastAPI/Uvicorn` 동시 코루틴)와 **HTTP/2 단일 소켓 다중 스트림 인터리빙**은 아직 미지원·보류(`ADR-02 Proposed`)입니다. 또한 L7 Uprobe는 네이티브 ELF 전용이며, `skb:kfree_skb rx_sk` 백포트가 없는 바닐라 `Linux 5.8~6.10` 커널에서는 적재가 실패할 수 있습니다.

@@ -7,7 +7,7 @@
 
 ## 1. Live Empirical Trace Breakdown (25 Real Kernel Events — Early Phase 3–4 Conceptual Walkthrough)
 
-> **구현 훅 대조 주석 (`v2.0.3` 기준)**: 아래 25건 시퀀스는 초기 Phase 3–4 트랜잭션 격리 불변식 설명용 개념 워크스루로, 예시 표기에 `sys_enter_writev`/`sys_exit_writev`/`ip_queue_xmit`이 포함되어 있습니다. 현행 `v2.0.3` 실제 커널 프로그램([`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c), [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c), [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c))의 정본 훅은 `sys_enter_read`/`sys_enter_write`, `tcp_recvmsg`/`skb_copy_datagram_iter`, `tcp_sendmsg`, `ip_output`, `net_dev_queue`/`net_dev_xmit`입니다.
+> **구현 훅 대조 주석 (`v2.0.4` 기준)**: 아래 25건 시퀀스는 초기 Phase 3–4 트랜잭션 격리 불변식 설명용 개념 워크스루로, 예시 표기에 `sys_enter_writev`/`sys_exit_writev`/`ip_queue_xmit`이 포함되어 있습니다. 현행 `v2.0.4` 실제 커널 프로그램([`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c), [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c), [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c))의 정본 훅은 `sys_enter_read`/`sys_enter_write`, `tcp_recvmsg`/`skb_copy_datagram_iter`, `tcp_sendmsg`, `ip_output`, `net_dev_queue`/`net_dev_xmit`입니다.
 
 Running the tracer on a live Linux kernel with actual network traffic captured 25 discrete kernel events across the full 7 layers:
 

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release version tag (e.g. v2.0.3)'
+        description: 'Release version tag (e.g. v2.0.4)'
         required: false
-        default: 'v2.0.3'
+        default: 'v2.0.4'
       publish:
         description: 'Publish artifacts and SLSA provenance to GitHub Releases (leave false for dry-run)'
         type: boolean

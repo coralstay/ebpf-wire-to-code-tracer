@@ -1,15 +1,15 @@
 # [이론 01] 왜 유령 지연이 생기는가: Extended Berkeley Packet Filter (eBPF) 핵심 원리와 kray 설계 경계
 
-> **학습 단계**: **Stage 1 · 이론 (1/3장 · 전체 1/9장)** — 왜 커널 내부 계측이 필요한지, Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)가 어떻게 커널 안에서 안전하게 동작하는지, `kray v2.0.3`이 어디까지 구현했고 어디서 선을 그었는지(**`M:N` 사용자 공간 다중화 아직 미지원 · 보류** 포함)를 정리합니다.
+> **학습 단계**: **Stage 1 · 이론 (1/3장 · 전체 1/9장)** — 왜 커널 내부 계측이 필요한지, Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)가 어떻게 커널 안에서 안전하게 동작하는지, `kray v2.0.4`이 어디까지 구현했고 어디서 선을 그었는지(**`M:N` 사용자 공간 다중화 아직 미지원 · 보류** 포함)를 정리합니다.
 >
-> **정본 코드 기준**: `v2.0.3` (`GPL-2.0-only`) · 커널 `6`개 모듈 `54`개 프로그램 · `24`개 커널 맵 · `22`종 핵심(`30`종 카탈로그) 오프라인 프로토콜 해부기 · `100`대 검증 랩 · `6`단계 비모의(Non-Mock) 실사용 종단 간 (End-to-End) 게이트.
+> **정본 코드 기준**: `v2.0.4` (`GPL-2.0-only`) · 커널 `6`개 모듈 `54`개 프로그램 · `24`개 커널 맵 · `22`종 핵심(`30`종 카탈로그) 오프라인 프로토콜 해부기 · `100`대 검증 랩 · `6`단계 비모의(Non-Mock) 실사용 종단 간 (End-to-End) 게이트.
 > **다음 장**: [[이론 02] L2~L7 커널 물리 경로, 문맥 인계 및 64바이트 바이너리 인터페이스 정본](02_theory_l2_to_l7_and_64b_abi.md)
 
 ---
 
 ## 1. 문제의 출발점 (Why): 애플리케이션 시계는 왜 패킷보다 늦게 켜지는가?
 
-Java Netty, Go `netpoll`, Node.js `libuv`, Python `asyncio`, Rust Tokio와 상용 애플리케이션 성능 모니터링 (Application Performance Monitoring, APM) 도구는 사용자 코드 내부 함수의 실행 시간은 잘 측정합니다. 하지만 **애플리케이션의 시계는 패킷이 네트워크 인터페이스 카드 (Network Interface Card, NIC)에 도착한 순간 켜지지 않고, 스레드가 `read()`·`recvmsg()` 시스템 호출로 커널 소켓 수신 버퍼에서 바이트를 꺼낸 뒤에야 켜집니다.** *(참고: 위 런타임 목록은 커널 사각지대의 보편적 원리를 설명하는 예시이며, 현행 `kray v2.0.3`의 정격 지원은 1:1 운영체제 스레드 및 순차 HTTP/1.1 요청까지입니다. `M:N` 다중화 런타임의 동시 인터리빙 추적은 아직 미지원·보류 상태입니다.)*
+Java Netty, Go `netpoll`, Node.js `libuv`, Python `asyncio`, Rust Tokio와 상용 애플리케이션 성능 모니터링 (Application Performance Monitoring, APM) 도구는 사용자 코드 내부 함수의 실행 시간은 잘 측정합니다. 하지만 **애플리케이션의 시계는 패킷이 네트워크 인터페이스 카드 (Network Interface Card, NIC)에 도착한 순간 켜지지 않고, 스레드가 `read()`·`recvmsg()` 시스템 호출로 커널 소켓 수신 버퍼에서 바이트를 꺼낸 뒤에야 켜집니다.** *(참고: 위 런타임 목록은 커널 사각지대의 보편적 원리를 설명하는 예시이며, 현행 `kray v2.0.4`의 정격 지원은 1:1 운영체제 스레드 및 순차 HTTP/1.1 요청까지입니다. `M:N` 다중화 런타임의 동시 인터리빙 추적은 아직 미지원·보류 상태입니다.)*
 
 그 결과 실무에서 자주 겪는 **대표 예시 상황(*“클라이언트는 100ms가 걸렸는데 서버 로그는 2ms만 찍히는”*)** 처럼, 서버 코드 바깥 커널 구간에서 숨어 버리는 **유령 지연(Phantom Latency)** 이 4가지 물리 사각지대에서 발생합니다 *(여기서 `100ms` 대 `2ms`는 특정 1회 측정값이 아니라 클라이언트 체감 시간과 서버 로그 시간의 괴리를 설명하는 대표 예시입니다)*.
 
@@ -36,9 +36,9 @@ Java Netty, Go `netpoll`, Node.js `libuv`, Python `asyncio`, Rust Tokio와 상�
 
 ---
 
-## 3. 정직한 구현 경계 (`v2.0.3`): 지금 되는 것 vs 아직 미지원 · 보류 경계
+## 3. 정직한 구현 경계 (`v2.0.4`): 지금 되는 것 vs 아직 미지원 · 보류 경계
 
-| 구분 | 항목 | 상태 (`v2.0.3`) | 근거 문서 |
+| 구분 | 항목 | 상태 (`v2.0.4`) | 근거 문서 |
 | :--- | :--- | :---: | :--- |
 | **실제 구현 (실커널 검증 완료)** | L2~L7 단일 `req_id` 추적 (`54`개 프로그램 · `24`개 맵), Always-On `7×32` 히스토그램, Tail Exemplar 역추적, HTTP/1.1 Keep-Alive 분할 쓰기, `SKB_DROP_REASON_QUEUE_PURGE` 필터, `L7 App Processing Gap` 분리, `AArch64` `.eh_frame` 안전 Uprobe | **구현 · 검증 완료** | [ADR-01](../specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md) |
 | **실커널 검증 대상 런타임 (비모의 6단계 · 1:1/순차)** | **Node.js `v24`** 순차 HTTP/1.1 Keep-Alive 분할 쓰기, **자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`)** 1:1 `HttpServer` 스레드 풀, **Python 3** 순차 `http.server` + `kray agent --mode live`, **즉석 컴파일 네이티브 C** L7 Uprobe `On-CPU`/`Off-CPU` 분리 | **비모의 6/6 통과** | [`scripts/verify_real_usage_e2e.py`](../../scripts/verify_real_usage_e2e.py) |

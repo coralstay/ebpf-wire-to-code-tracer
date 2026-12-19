@@ -1,7 +1,7 @@
 # 리눅스 커널 스케줄러(`L6`) 및 락 경합 서브시스템 (`kray` 구현 정본)
 
 > **대상 커널 소스**: `kernel/sched/core.c`, `kernel/futex/core.c`  
-> **`kray v2.0.3` 구현 위치**: [`progs/tracer_l6_sched.bpf.c`](../../progs/tracer_l6_sched.bpf.c) (`6`개 트레이스포인트 · `pending_handoff_map` 64슬롯 링)
+> **`kray v2.0.4` 구현 위치**: [`progs/tracer_l6_sched.bpf.c`](../../progs/tracer_l6_sched.bpf.c) (`6`개 트레이스포인트 · `pending_handoff_map` 64슬롯 링)
 
 ---
 
@@ -38,4 +38,4 @@
   - `(ip >> 8) & 0xff`: 이전 CPU ID
   - `ip & 0xff`: 실행 CPU ID (`prev != target` 시 `MIGRATED` 표시)
   - 출력 형식: `[futex:12.4us cpu:2->3 MIGRATED]`
-- **적용 경계 (`M:N` 보류)**: `L6` 훅은 운영체제 커널 스레드(`TID`) 스케줄링을 계측합니다. 커널 스케줄러 개입 없이 동일 `TID` 위에서 사용자 공간 코루틴이 교체되는 `M:N` 다중화는 현행 `v2.0.3`에서 보류(`ADR-02 Proposed`) 상태입니다.
+- **적용 경계 (`M:N` 보류)**: `L6` 훅은 운영체제 커널 스레드(`TID`) 스케줄링을 계측합니다. 커널 스케줄러 개입 없이 동일 `TID` 위에서 사용자 공간 코루틴이 교체되는 `M:N` 다중화는 현행 `v2.0.4`에서 보류(`ADR-02 Proposed`) 상태입니다.

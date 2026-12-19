@@ -1,7 +1,7 @@
 # ADR-02 & Phase 1 Engineering Specification: `M:N` Async Multiplexing Safety, Tail-Only User Stack Capture & 5-Tier eBPF Test Pyramid
 
 > **Status**: Proposed (Spec-First / Test-First Contract)  
-> **현재 구현 상태 고지 (`v2.0.3` 정본 경계)**: **이 문서는 아직 착수되지 않은 향후 제안서(Proposed)입니다.** 아래에 언급된 `Step 0` 멀티 커널(`Ubuntu` · `Debian` · `Amazon Linux 2023` · `Linux 7.0`) 호환성 보강과 `Phase 1` `M:N` 사용자 공간 다중화(`FLAG_MULTIPLEXED_TID`)·꼬리 스택 캡처는 **`v2.0.3`에 아직 구현되어 있지 않습니다.** 현행 `v2.0.3`의 로컬 실커널 검증은 단일 가상 머신 `ebpf-wire-to-code-tracer` (`Rocky Linux 9.8`, `5.14.0-687.10.1.el9_8.0.1.aarch64`)에서만 수행되었으며, Ubuntu는 로컬 가상 머신 미보유로 미검증 상태입니다.  
+> **현재 구현 상태 고지 (`v2.0.4` 정본 경계)**: **이 문서는 아직 착수되지 않은 향후 제안서(Proposed)입니다.** 아래에 언급된 `Step 0` 멀티 커널(`Ubuntu` · `Debian` · `Amazon Linux 2023` · `Linux 7.0`) 호환성 보강과 `Phase 1` `M:N` 사용자 공간 다중화(`FLAG_MULTIPLEXED_TID`)·꼬리 스택 캡처는 **`v2.0.4`에 아직 구현되어 있지 않습니다.** 현행 `v2.0.4`의 로컬 실커널 검증은 단일 가상 머신 `ebpf-wire-to-code-tracer` (`Rocky Linux 9.8`, `5.14.0-687.10.1.el9_8.0.1.aarch64`)에서만 수행되었으며, Ubuntu는 로컬 가상 머신 미보유로 미검증 상태입니다.  
 > **Target Release**: `v2.1.0` / `v3.0-phase1`  
 > **Execution Order**:
 >   1. **Step 0 (Prerequisite)**: Production Linux `5.15`–`7.0` + RHEL/Rocky 9 (`5.14` backport) Multi-Kernel CO-RE Portability Hardening (Ubuntu 22.04 `5.15`/`6.8`, Debian 12 `6.1`, Amazon Linux 2023 `6.1`, Ubuntu 24.04 `6.8`/`6.11+`, Debian 13/RHEL 10 `6.12`)
