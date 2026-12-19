@@ -114,7 +114,7 @@ kray completion fish > ~/.config/fish/completions/kray.fish
 
 ## 2. 전체 패킷 ➔ 커널 ➔ 코드 동작 흐름
 
-> 패킷이 네트워크 카드에 도착한 순간 채번된 64비트 요청 식별자(`req_id`)가 커널 `BPF Maps`를 타고 `L2` ➔ `L7` ➔ `Egress` 전 구간을 관통합니다. `Always-On` 모드에서는 임계치 미만의 정상 고속 요청을 커널 내부 `log2` 히스토그램으로만 집계해 **정상 요청 100% (`0 B`)** 를 억제(혼합 트래픽 전체 억제율: 통제 `250+5` 실험 **`95.49%`**, 소규모 5건 Node.js **`91.4%`** · OpenJDK 25 **`83.9%`**)하고, 임계치 초과·드롭·재전송·`RST` 같은 꼬리 이상 징후(`Tail Exemplar`)만 사용자 공간으로 즉시 올립니다.
+> 패킷이 네트워크 카드에 도착한 순간 채번된 64비트 요청 식별자(`req_id`)가 커널 `BPF Maps`를 타고 `L2` ➔ `L7` ➔ `Egress` 전 구간을 관통합니다. `Always-On` 모드에서는 임계치 미만의 정상 고속 요청을 커널 내부 `log2` 히스토그램으로만 집계해 **정상 요청 100% (`0 B`)** 를 억제(혼합 트래픽 전체 억제율: 통제 `250+5` 실험 **`95.49%`**, 소규모 5건 Node.js **`91.5%`** · OpenJDK 25 **`84.4%`**)하고, 임계치 초과·드롭·재전송·`RST` 같은 꼬리 이상 징후(`Tail Exemplar`)만 사용자 공간으로 즉시 올립니다.
 
 ```mermaid
 flowchart TD
@@ -147,7 +147,7 @@ flowchart TD
 
     subgraph STORAGE["6. 커널 공유 맵 및 Always-On 집계 엔진 (BPF Maps 24종)"]
         MAPS["상태 상관 맵 (LRU Hash 12 · Per-CPU Array 7 · Array 4)<br/>ingress_flow_map · active_ctx_map · pending_handoff_map<br/>sock_req_map · skb_egress_map · inflight_bio_map"]:::map
-        HIST["Always-On 커널 내 집계 엔진<br/>32-Bucket log2(us) 히스토그램 (7계층)<br/>정상 요청 100% 억제(통제 95.49% · 5건 83.9~91.4%) · 이상치만 Exemplar"]:::map
+        HIST["Always-On 커널 내 집계 엔진<br/>32-Bucket log2(us) 히스토그램 (7계층)<br/>정상 요청 100% 억제(통제 95.49% · 5건 84.4~91.5%) · 이상치만 Exemplar"]:::map
         RB["BPF Ring Buffer (기본 4 MiB)<br/>64B kray_event_t 무잠금 단방향 전송"]:::map
     end
 
@@ -197,7 +197,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
 | [**`BPF_MAP_TYPE_ARRAY`**](https://docs.kernel.org/bpf/map_array.html) (4개) | `runtime_config_map`, `always_on_cfg_map`, `drop_cnt_map`, `uprobe_rate_limit_map` | 정수 인덱스 `0`으로 즉시 조회되는 고정 설정·통계 슬롯입니다. `runtime_config_map`은 `/sys/fs/bpf/kray_runtime_config_map`에 핀(Pin)되어 데몬 준비 완료 게이트로도 쓰입니다. |
 | [**`BPF_MAP_TYPE_RINGBUF`**](https://docs.kernel.org/bpf/ringbuf.html) (1개) | `events` (기본 `4 MiB`, `--ringbuf-mb` 조절, [커밋 `457f44363a88`](https://github.com/torvalds/linux/commit/457f44363a88)) | 구형 `Perf Buffer`는 CPU별 버퍼가 분리되어 메모리 낭비와 다중 CPU 간 이벤트 순서 역전이 발생합니다. `MPSC Ring Buffer`는 CPU 간 메모리를 공유하면서 전역 시간 순서를 보존합니다. |
 
-### 개념 5. `eBPF 훅(Hook)` 5대 유형과 선택 기준
+### 개념 5. `eBPF 훅(Hook)` 4대 계열 (`6`종 `SEC` 유형)과 선택 기준
 
 | 훅 유형 (공식 문서) | 부착 지점 | 안정성 · 비용 | `kray`에서의 활용 및 선택 이유 |
 | :--- | :--- | :--- | :--- |
@@ -208,7 +208,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
 
 ### 개념 6. 단일 `req_id` 상관 추적과 `Always-On` 커널 내 집계
 - 계층별 훅을 따로 붙이기만 하면 “L4 재전송이 3건 있었다”와 “L7 함수가 20ms 걸렸다”가 서로 끊어져 인과를 알 수 없습니다. `kray`는 `L2`/`L4`에서 채번한 64비트 `req_id`를 `flow_key` ➔ `sock *` ➔ `tid` ➔ `64-Slot Handoff Ring` ➔ `skb *`로 전파해 **한 요청의 전 생애를 하나로 묶습니다.**
-- 초당 수만 요청이 들어오는 서버에서 모든 이벤트를 사용자 공간으로 올리면 트레이서 자체가 CPU를 점유하는 **관측자 효과(Observer Effect)** 가 발생합니다. 기본 운영 모드인 **`--always-on`** 은 임계치 미만의 정상 고속 요청을 커널 내부 **32구간 `log2(µs)` 히스토그램**(`layer_hist_map`)에만 누적(**정상 요청 100% · 링버퍼 전송 `0 B`**; 혼합 트래픽 전체 억제율 통제 `250+5` 실험 `95.49%`, 소규모 5건 실증 `83.9%~91.4%`)하고, 임계치(`-m`, 기본 `10ms`)를 넘거나 드롭·재전송·`RST`가 발생한 요청만 대표 샘플(`Tail Exemplar`)로 사용자 공간에 보냅니다.
+- 초당 수만 요청이 들어오는 서버에서 모든 이벤트를 사용자 공간으로 올리면 트레이서 자체가 CPU를 점유하는 **관측자 효과(Observer Effect)** 가 발생합니다. 기본 운영 모드인 **`--always-on`** 은 임계치 미만의 정상 고속 요청을 커널 내부 **32구간 `log2(µs)` 히스토그램**(`layer_hist_map`)에만 누적(**정상 요청 100% · 링버퍼 전송 `0 B`**; 혼합 트래픽 전체 억제율 통제 `250+5` 실험 `95.49%`, 소규모 5건 실증 `84.4%~91.5%`)하고, 임계치(`-m`, 기본 `10ms`)를 넘거나 드롭·재전송·`RST`가 발생한 요청만 대표 샘플(`Tail Exemplar`)로 사용자 공간에 보냅니다.
 
 ### 개념 7. 왜 `musl` 정적 C 데몬 + `Python 3.9+` 표준 라이브러리 이중 구조인가?
 - **커널 데이터 플레인 (`kray-daemon`)**: [`Alpine Linux 3.21`](https://www.alpinelinux.org/about/)의 `musl` 환경에서 `libbpf`·`libelf`·`zlib`·`zstd`를 `-static` + [`-Wl,-z,noexecstack`](https://sourceware.org/binutils/docs/ld/Options.html) + [`strip --strip-debug`](https://sourceware.org/binutils/docs/binutils/strip.html)로 완전 정적 링크해 사용자 공간 공유 라이브러리 버전 충돌(`GLIBC_2.38 not found` 등)이 `0`건입니다 *(단, 커널 eBPF 적재 호환성은 사용자 공간 libc와 별개이며 `rx_sk` 지원 커널·BTF 요건을 충족해야 합니다)*.
@@ -343,7 +343,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
   3. 스레드가 선점되거나 잠들면 `sched_switch`가 `acc_off_cpu_ns`에 누적해 `L7`이 `On-CPU`와 `Off-CPU`를 분리할 수 있게 합니다.
 - **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
   - 단일 슬롯만 쓰면 리액터/수신 스레드가 여러 워커 스레드(`futex`/`sched_waking`)를 연속 깨울 때 마지막 `req_id`가 이전 핸드오프를 덮어쓰는 문제가 생깁니다. 64-슬롯 링은 워커 풀 핸드오프 배치 크기 `<= 64`까지 FIFO 순서를 보존합니다 *(단, 동일 OS 스레드 안에서 코루틴을 교체하는 M:N 비동기 다중화 추적은 `v2.0.4` 미지원 · `ADR-02 Proposed`)*.
-  - `sched_switch`는 고빈도 훅이므로 다른 계층만 볼 때(`-L 4`, `-L 5`)는 [tracer_daemon.c](../daemon/tracer_daemon.c#L514-L526)가 `bpf_program__set_autoload(prog, false)`로 부착 자체를 생략합니다.
+  - `sched_switch`는 고빈도 훅이므로 다른 계층만 볼 때(`-L 4`, `-L 5`)는 [tracer_daemon.c](../daemon/tracer_daemon.c#L522-L528)가 `bpf_program__set_autoload(prog, false)`로 부착 자체를 생략합니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: [`futex(2)` (`FUTEX_WAIT`/`FUTEX_WAKE`)](https://man7.org/linux/man-pages/man2/futex.2.html), [`CFS Scheduler`](https://docs.kernel.org/scheduler/sched-design-CFS.html) 및 `Linux 6.6+` [`EEVDF Scheduler`](https://docs.kernel.org/scheduler/sched-eevdf.html), [`Control Group v2` (`cpu.max` 스로틀링)](https://docs.kernel.org/admin-guide/cgroup-v2.html), 코어 마이그레이션과 캐시 미스.
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
   ```bash
@@ -378,10 +378,10 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
 <details>
 <summary><strong>Egress & Always-On 엔진 — 송신 파이프라인 완결 · 커널 내 log2 히스토그램 · Tail Exemplar</strong></summary>
 
-- **구현 내용 (`What`)**: [progs/kray_abi.h](../progs/kray_abi.h#L342-L400), [progs/kray_always_on.h](../progs/kray_always_on.h#L41-L274), [daemon/daemon_hist.h](../daemon/daemon_hist.h)에 `Always-On` 커널 내 집계 엔진을 구현했습니다. 송신 경로는 `L5 tcp_sendmsg` ➔ `L4 __tcp_transmit_skb` ➔ `L3 ip_output` ➔ `L2 net_dev_queue` ➔ `net_dev_xmit`까지 이어집니다.
+- **구현 내용 (`What`)**: [progs/kray_abi.h](../progs/kray_abi.h#L342-L400), [progs/kray_always_on.h](../progs/kray_always_on.h#L41-L354), [daemon/daemon_hist.h](../daemon/daemon_hist.h)에 `Always-On` 커널 내 집계 엔진을 구현했습니다. 송신 경로는 `L5 tcp_sendmsg` ➔ `L4 __tcp_transmit_skb` ➔ `L3 ip_output` ➔ `L2 net_dev_queue` ➔ `net_dev_xmit`까지 이어집니다.
 - **동작 원리 (`How`)**:
   1. `--always-on` 활성화 시 모든 계층의 `emit_kray_event()`는 먼저 **7계층 × 32버킷 `log2(µs)` Per-CPU 히스토그램**(`layer_hist_map`: `b[0]=<1µs`, `b[k]=[2^(k-1), 2^k)µs`)에 지연 시간을 O(1)로 누적하고 요청별 누적 맵(`req_exemplar_map`)을 갱신합니다(송신 4-튜플은 인그레스 방향을 덮어쓰지 않고 Keep-Alive 분할 쓰기 동안 미트리거 엔트리를 보존).
-  2. 정상 고속 패킷은 여기서 즉시 종료해 **링버퍼 전송 `0 B` (정상 요청 100% 억제)** 로 처리합니다(혼합 트래픽 전체 억제율: 통제 `250+5` 실험 `95.49%`, 소규모 5건 Node.js `91.4%` · OpenJDK 25 `83.9%`).
+  2. 정상 고속 패킷은 여기서 즉시 종료해 **링버퍼 전송 `0 B` (정상 요청 100% 억제)** 로 처리합니다(혼합 트래픽 전체 억제율: 통제 `250+5` 실험 `95.49%`, 소규모 5건 Node.js `91.5%` · OpenJDK 25 `84.4%`).
   3. 임계치(`-m`, 기본 `10,000 µs = 10 ms`) 초과 또는 `DROP`/`RETRANS`/`RST` 이상 플래그 발생 시에만 대표 샘플(`Tail Exemplar`)을 링버퍼로 방출하고, 종료 시 사용자 공간 데몬이 `p50`/`p95`/`p99`/`p999`/`max`와 병목 판정(`[VERDICT]`)을 계산합니다.
 - **왜 이 방식을 선택했는가 (`Why & Trade-offs`)**:
   - 프로덕션 트래픽 전체를 스트리밍하면 링버퍼 드롭과 CPU 오버헤드가 커집니다. 커널 내 `log2` 히스토그램은 고정 메모리로 전체 분포를 보존하면서 이상 요청만 정밀 추출합니다.
@@ -3795,7 +3795,7 @@ The tracer command-line interface ([krayctl](../bin/kray) and [tracer_daemon.c](
   - **Tab 3 (`Before vs After Compare`)**: 패치 전(`Baseline`)과 패치 후(`Patched`)의 계층별·함수별 응답 시간 단축량($`\Delta\text{ms}`$)과 개선율(`%`)을 나란히 비교 차트로 보여줍니다.
 
 ### ② [Human] 대화형 터미널 TUI 콘솔 (`--ui tui`)
-SSH로 원격 리눅스 서버(`rocky-dev` 또는 AWS EC2 `t4g.large`)에 접속해 브라우저를 열 수 없는 환경에서, 키보드 숫자키(`[1]~[7]`)만으로 모든 기능을 대화형으로 실행하는 콘솔 메뉴 대시보드입니다.
+SSH로 원격 리눅스 서버(`ebpf-wire-to-code-tracer` 또는 AWS EC2 `t4g.large`)에 접속해 브라우저를 열 수 없는 환경에서, 키보드 숫자키(`[1]~[7]`)만으로 모든 기능을 대화형으로 실행하는 콘솔 메뉴 대시보드입니다.
 ```text
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║        eBPF-WireToCode-Tracer : Interactive Terminal Control Console         ║
@@ -3994,9 +3994,9 @@ AI 코딩/SRE 에이전트는 MCP 도구 호출(또는 CLI JSON 출력)만으로
    - **10장 네트워킹 (p.451–556)**: 리눅스 네트워크 스택 계층도(그림 10-1), 네트워크 이벤트 근원(표 10-1), **10.1.4 흔히 저지르는 트레이싱 실수(SoftIRQ 컨텍스트에서 `PID` 참조 오류, p.458)**
    - **12장 프로그래밍 언어 (p.587–605)**: 컴파일 언어 바이너리의 `.symtab` vs `.dynsym` 구조, Stripped 바이너리 오프셋 해석, `uprobe` 선택적 부착을 통한 오버헤드 제어
 3. **타겟 머신 (Rocky Linux 9.8 `aarch64`, 커널 `5.14.0-687.10.1.el9_8.0.1.aarch64`) 원본 소스 코드 및 BTF 헤더 ([`references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/))**:
-   - **타겟 호스트 환경**: `simple-react-next-spring-app`(`react-next-spring-postgresql-terraform-aws`)의 로컬 UTM VM(`rocky-dev`, 4 vCPU, 5 GiB RAM) 및 AWS EC2 `t4g.large` 호스트 OS인 **Rocky Linux 9.8 (Blue Onyx) `aarch64`**
+   - **타겟 호스트 환경**: 단일 실측 UTM 가상 머신(`ebpf-wire-to-code-tracer`, 4 vCPU, 4.5 GiB RAM) 및 AWS EC2 `t4g.large` 호스트 OS인 **Rocky Linux 9.8 (Blue Onyx) `aarch64`**
    - **타겟 커널 BTF 헤더 및 `libbpf` 헤더**:
-     - [`btf-and-headers/vmlinux.h`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h): `rocky-dev` VM의 `/sys/kernel/btf/vmlinux`에서 직접 덤프한 2.7MB CO-RE BTF 타입 정의 헤더
+     - [`btf-and-headers/vmlinux.h`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h): `ebpf-wire-to-code-tracer` 가상 머신의 `/sys/kernel/btf/vmlinux`에서 직접 덤프한 2.7MB CO-RE BTF 타입 정의 헤더
      - [`btf-and-headers/bpf/`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/): 타겟 VM의 `/usr/include/bpf/` (`bpf_helpers.h`, `bpf_tracing.h` — `#define __TARGET_ARCH_arm64` 레지스터 매핑 [`bpf_tracing.h:199`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/bpf_tracing.h#L199), `bpf_core_read.h`, `bpf_endian.h`)
      - [`btf-and-headers/kernel-aarch64-rhel.config`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/kernel-aarch64-rhel.config) & [`btf-and-headers/kernel.spec`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/kernel.spec)
    - **타겟 커널 원본 소스 트리 ([`linux-5.14.0-687.10.1.el9_8/`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/)) 및 `/proc/kallsyms` 검증 완료된 7-Layer eBPF 훅 실제 시그니처 매핑**:

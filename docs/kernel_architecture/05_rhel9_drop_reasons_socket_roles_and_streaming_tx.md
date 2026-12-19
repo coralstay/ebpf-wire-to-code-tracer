@@ -21,7 +21,7 @@ Depending on *where* in the stack a packet is dropped, `struct sk_buff *skb = ar
 | **L3 / Netfilter `INPUT DROP` (`iptables` / `ip6tables` / `nftables`)** | `NULL` (not demuxed to socket yet) | Valid offset from `skb->head` | Parse `iphdr` (`ip_ver == 4`) **AND `ipv6hdr` (`ip_ver == 6`, skipping extension headers 0/43/44/51/60)** + `tcphdr` **AND `udphdr`** -> lookup `ingress_flow_map`. |
 | **L4 No-Listener (`NO_SOCKET`) / Bad Checksum** | `NULL` | Valid offset from `skb->head` | Same L3+L4 header parse -> lookup `ingress_flow_map` (`xdp` / `netif_receive_skb` / `ip_rcv` / `ipv6_rcv` populated it!). |
 | **Socket Backlog / `SO_RCVBUF` Full (`SOCKET_RCVBUFF`)** | Non-`NULL` (`struct sock *`) | Valid | Lookup `rx_sk` for **both** `IPPROTO_TCP` and `IPPROTO_UDP` (`AF_INET` and `AF_INET6`) in `ingress_flow_map`. |
-| **Egress TC Qdisc / `OUTPUT DROP`** | `NULL` (`skb->sk` may be set) | Valid | Lookup `(u64)skb` in `skb_egress_map`, fallback to L3+L4 reversed tuple in `egress_flow_map`. |
+| **Egress TC Qdisc / `OUTPUT DROP`** | `NULL` (`skb->sk` may be set) | Valid | Lookup `(u64)skb` in `skb_egress_map`, fallback to direct L3+L4 egress tuple lookup in `egress_flow_map` (`progs/tracer_l4_tcp.bpf.c`). |
 
 ### 1.3 Strict Separation of Observer Drops vs Network Drops
 - **`ringbuf_drops`** (`bpf_ringbuf_reserve() == NULL` -> `drop_cnt_map[0]`): Telemetry observer backpressure (events lost in user/kernel ring buffer).
@@ -42,9 +42,9 @@ If `-p 0` (wildcard port tracing) is active and `kprobe__tcp_sendmsg` does not c
 3. `kretprobe__tcp_sendmsg` deletes `active_ctx_map[tid_W]` **before the worker has even received the Redis reply or sent the HTTP response**!
 
 ### 2.2 Authoritative Kernel Disambiguation Methods
-1. **Lifecycle Socket Role Tagging (`inet_sock_set_state` + `tcp_v4_connect`/`tcp_v6_connect`)**:
-   - **Passive Inbound Server Socket (`SOCK_ROLE_SERVER = 1`)**: Tagged in `tracepoint/sock/inet_sock_set_state` when `oldstate == TCP_SYN_RECV` or `oldstate == TCP_LISTEN` transitions to `TCP_ESTABLISHED`, recording `(u64)sk -> SOCK_ROLE_SERVER` in `BPF_LRU_HASH(sock_role_map, u64, u8, 8192)`.
-   - **Active Outbound Client Socket (`SOCK_ROLE_CLIENT = 2`)**: Tagged when `tcp_v4_connect` / `tcp_v6_connect` runs or `inet_sock_set_state` transitions `TCP_SYN_SENT -> TCP_ESTABLISHED`, recording `(u64)sk -> SOCK_ROLE_CLIENT`.
+1. **Lifecycle Socket Role Tagging (`inet_sock_set_state` + L5 `recvmsg`/`sendmsg` secondary tagging)**:
+   - **Passive Inbound Server Socket (`SOCK_ROLE_SERVER = 1`)**: Tagged in `tracepoint/sock/inet_sock_set_state` when `oldstate == TCP_SYN_RECV (3)` transitions to `TCP_ESTABLISHED (1)` (`progs/tracer_l4_tcp.bpf.c`), and reinforced on inbound request consumption in `consume_tcp_recvmsg_ingress` (`progs/tracer_l5_syscall.bpf.c`), recording `(u64)sk -> SOCK_ROLE_SERVER` in `BPF_LRU_HASH(sock_role_map, u64, u8, 8192)`.
+   - **Active Outbound Client Socket (`SOCK_ROLE_CLIENT = 2`)**: Tagged in `tracepoint/sock/inet_sock_set_state` on `newstate == TCP_SYN_SENT (2)` or `oldstate == TCP_SYN_SENT (2) -> TCP_ESTABLISHED (1)` (`progs/tracer_l4_tcp.bpf.c`), and reinforced in `kprobe__tcp_sendmsg` under `target_port == 0` when an unbound socket emits outbound traffic (`progs/tracer_l5_syscall.bpf.c`), recording `(u64)sk -> SOCK_ROLE_CLIENT`.
 2. **`sock_req_map` Binding Check**:
    - In `kprobe__tcp_recvmsg` / `kretprobe__skb_copy_datagram_iter`, when an inbound request `req_id` is consumed from `ingress_flow_map`, bind `sock_req_map[(u64)sk] = req_id`.
    - In `kprobe__tcp_sendmsg(sk, ...)`: if `target_port == 0` and `tctx->req_id != 0`, verify that `sock_req_map.lookup(&(u64)sk)` matches `tctx->req_id` (or `sock_role_map[(u64)sk] != SOCK_ROLE_CLIENT`) before treating `tcp_sendmsg` as the final server response! Outbound client `tcp_sendmsg` calls are therefore kept separate without tearing down the parent server `req_id`.
@@ -68,6 +68,6 @@ HTTP/1.1 servers (`nginx`, `envoy`, 1:1 thread servers, sequential Node.js/Pytho
      - `tracepoint:sock:inet_sock_set_state` transitions `sk` to `TCP_TIME_WAIT (6)` / `TCP_CLOSE (7)` / `TCP_LAST_ACK (9)` (the exact teardown states cleaned in `progs/tracer_l4_tcp.bpf.c`).
 2. **Accumulate (`+=`), Never Overwrite, Application & Wire Bytes**:
    - In `kprobe__tcp_sendmsg` / `udp_sendmsg`: emit the full `(u64)size` in the event payload metadata (`copied_or_sent_bytes` / `pkt_len`).
-   - In user-space aggregation (`kray/correlator/` & `daemon/daemon_formatter.h`):
+   - In user-space per-request aggregation (`kray/runtime/layer_metrics.py`: `_record_socket_exit`, `_record_l2_egress`, `finalize`; note `daemon/daemon_formatter.h` computes per-event `compute_traffic_bytes` only):
      - **SUM (`+=`)** `copied_or_sent_bytes` across all `LAYER_USER_EXIT` (`is_return == 0`) events sharing `req_id` for `copy_from_user_bytes`.
-     - **SUM (`+=`)** wire packet lengths across `net_dev_xmit` (`is_return == 1`) events (or `max(total_wire_tx_bytes, copy_from_user_bytes)` when GSO/TSO coalesces segments) so multi-`send()` `62B + 524,400B` reports the true `524,462 B` total instead of `62 B`.
+     - **SUM (`+=`)** wire packet lengths across `net_dev_xmit` (`is_return == 1`) events into `obs_xmit_bytes`, setting `obs_tx_bytes = obs_xmit_bytes` when `obs_xmit_bytes > 0` and falling back to `obs_copy_out` (`elif obs_copy_out > 0 and obs_tx_bytes < obs_copy_out`) when `obs_xmit_bytes == 0` so multi-`send()` `62B + 524,400B` reports the true `524,462 B` total instead of `62 B`.

@@ -28,7 +28,7 @@ python3 scripts/verify_real_usage_e2e.py --host ebpf-wire-to-code-tracer
   1. `Gate 1/6`: `kray doctor --host ebpf-wire-to-code-tracer --json` (`ready: true`, BTF · JIT · `kray-daemon`)
   2. `Gate 2/6`: **Node.js `v24`** 순차 HTTP/1.1 Keep-Alive 분할 쓰기 Always-On (`SKB Drops: 0`, `L7 App Processing Gap`, 인그레스 4-튜플 정방향)
   3. `Gate 3/6`: **자바 가상 머신 (`OpenJDK 25.0.5 LTS`)** 1:1 `HttpServer` 스레드 풀 Always-On (`SKB Drops: 0`, `L7 App Processing Gap`, 7계층 히스토그램)
-  4. `Gate 4/6`: **Python 3 `http.server`** + `kray agent --mode live` (`ai_diagnosis.json` `L7_APP_PROCESSING_GAP` 병목 판정 + 계층 필터 HTML 대시보드)
+  4. `Gate 4/6`: **Python 3 `http.server`** + `kray agent --mode live` (`agent_live_ai.json` `total_rtt_ms > 0` · 비어 있지 않은 `hop_timeline` + 계층 필터 HTML 대시보드 `<svg` · `filterLayer(` · `KRAY_API_TOKEN` 생성 확인; 런타임 `bottleneck_summary`에 `L7_APP_PROCESSING_GAP` 출력)
   5. `Gate 5/6`: **즉석 컴파일 네이티브 C** L7 Uprobe (`real_app_compute` 동일 `req_id` `On-CPU` vs `Off-CPU` 분리)
   6. `Gate 6/6`: 프로덕션 명령줄 실패 닫힘(`EX_USAGE 64`) 및 종료 후 잔류 데몬(`kray-daemon`/`tracer_daemon`), 핀 고정 `/sys/fs/bpf/kray_runtime_config_map`, tracefs `kprobe_events`/`uprobe_events` 누수 `0`건
 

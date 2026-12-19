@@ -102,7 +102,7 @@
 - **표준 컨텍스트 계약 (`OTEP 4719` + `OTEP 4947` 28B 레코드 또는 단순 8B `prctl` 슬롯)** 은 언어별 내부 구조체를 몰라도 **단 하나의 커널 메커니즘**으로 C/C++/Rust/Java/Python/Go(미들웨어)를 관통하지만, 대상 앱에 10줄 내외의 얇은 어댑터(또는 OTel SDK 설정)가 필요합니다.
 
 ### 판단 포인트 3: 첫 번째 실증 타겟을 하나로 좁힌다면?
-1. **언어 중립 1단계 + 표준 계약 (`prctl` + `OTEP 4947` 28B 호환 레코드)** + `Python asyncio` 실커널(`ebpf-wire-to-code-tracer`) 검증 *(향후 `ADR-02 Proposed` 검토안; `v2.0.3` 미구현)*
+1. **언어 중립 1단계 + 표준 계약 (`prctl` + `OTEP 4947` 28B 호환 레코드)** + `Python asyncio` 실커널(`ebpf-wire-to-code-tracer`) 검증 *(향후 `ADR-02 Proposed` 검토안; `v2.0.4` 미구현)*
 2. **무수정(Zero-Touch) `Python asyncio` 1종 심층 구현** (`ref/oss/oss_otel_ebpf/devdocs/python-asyncio-context-propagation.md` + `python_tracer.ebpf.c` 패턴 직접 구현·실증)
 3. **무수정(Zero-Touch) `Go goroutine` 1종 심층 구현** (`go_runtime.h` `r28`/`TLS` + `goid` + `.gopclntab` 직접 구현·실증)
 4. **네이티브 스택 언와인딩 (`bpf_get_stack` + `.eh_frame` 압축 테이블 / `SFrame` 실험)** 으로 `L5/L6 Off-CPU` 지점의 유저 콜스택 자동 수집

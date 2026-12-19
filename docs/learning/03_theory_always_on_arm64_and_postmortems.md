@@ -15,7 +15,7 @@
 1. **Stage 1 — 7계층 × 32버킷 무잠금 `log2(µs)` 히스토그램**:
    - [`kray_hist_layer_idx`](../../progs/kray_always_on.h#L41)와 [`daemon/daemon_hist.h`](../../daemon/daemon_hist.h#L29-L35)가 이벤트를 7개 슬롯(`0: L2_DATALINK`, `1: L3_IP`, `2: L4_TRANSPORT`, `3: L4.5_SOCKET`, `4: L5_SYSCALL`, `5: L6_SCHED`, `6: L7_APP`)에 매핑합니다.
    - [`kray_latency_bucket`](../../progs/kray_always_on.h#L30)이 지연을 32개 `log2(µs)` 버킷(`b[0] = <1µs`, `b[k] = [2^(k-1), 2^k)µs`)으로 변환해 `BPF_PERCPU_ARRAY`인 [`layer_hist_map`](../../progs/kray_maps.h#L43)에 락 없이 누적합니다.
-   - 임계치 미만의 정상 고속 요청은 여기서 즉시 반환해 **정상 요청 100% 억제 (`0`바이트 링버퍼 전송)** 를 달성합니다. 혼합 트래픽 전체 억제율은 고속·저속 요청 비율에 따라 결정됩니다(통제 `250 고속 + 5 스파이크` 실험 **`95.49%`**, 소규모 5건 실증 Node.js **`91.4%`** · 자바 가상 머신 `OpenJDK 25` **`83.9%`**).
+   - 임계치 미만의 정상 고속 요청은 여기서 즉시 반환해 **정상 요청 100% 억제 (`0`바이트 링버퍼 전송)** 를 달성합니다. 혼합 트래픽 전체 억제율은 고속·저속 요청 비율에 따라 결정됩니다(통제 `250 고속 + 5 스파이크` 실험 **`95.49%`**, 소규모 5건 실증 Node.js **`91.5%`** · 자바 가상 머신 `OpenJDK 25` **`84.4%`**).
 2. **Stage 2 — Tail Exemplar 7슬롯 스냅샷 인과 역추적 (Backfill)**:
    - 정상 경로에서도 요청의 7개 계층 슬롯(`stage_ns[0..6]`, Uprobe 미지정 시 최대 6개 · Uprobe 지정 시 최대 7개)과 최초 인그레스 4-튜플 방향을 [`req_exemplar_map`](../../progs/kray_maps.h#L44)에 기록합니다.
    - 임계치(`-m`, 기본 `10,000µs = 10ms`)를 넘거나, 지연이 `0ms`라도 `FLAG_SKB_DROP` / `FLAG_TCP_RETRANSMIT` / `FLAG_TCP_RST`가 발생한 순간 [`kray_emit_backfill_stage`](../../progs/kray_always_on.h#L99)가 보관된 앞선 인그레스 홉을 인과 순서대로 한꺼번에 방출합니다.

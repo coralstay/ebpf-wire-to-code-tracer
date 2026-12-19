@@ -91,7 +91,7 @@
           </div>
           <div class="kpi-card kpi-accent">
             <span class="kpi-value" id="kpi-suppression">95.49%</span>
-            <span class="kpi-label">통제 실험 억제율 (정상 고속 요청 100% 억제 · 5건 실증 83.9~91.4%)</span>
+            <span class="kpi-label">통제 실험 억제율 (정상 고속 요청 100% 억제 · 5건 실증 84.4~91.5%)</span>
           </div>
           <div class="kpi-card kpi-accent">
             <span class="kpi-value" id="kpi-bpf-cpu">2.209%</span>
@@ -177,7 +177,7 @@
             <div class="flow-step">
               <span class="pipe-step">⑥ 출구 송신 · Egress</span>
               <strong>물리 송신 완료까지 완결</strong>
-              <p><code>tcp_sendmsg</code>가 소켓의 <code>req_id</code>를 송신 <code>sk_buff</code>에 넘겨 <code>__tcp_transmit_skb → ip_output → net_dev_xmit</code>까지 추적합니다.</p>
+              <p><code>tcp_sendmsg</code>가 소켓의 <code>req_id</code>를 <code>egress_flow_map</code>(4-튜플)에 기록하고, <code>__tcp_transmit_skb</code> → <code>ip_output</code>/<code>ip6_output</code>(<code>skb_egress_map</code>) → <code>net_dev_queue</code> → <code>net_dev_xmit</code>까지 조인 추적합니다.</p>
             </div>
           </div>
           <p class="table-footnote">
@@ -238,7 +238,7 @@
               <strong>문제:</strong> 모든 패킷을 링버퍼로 올리면 트레이서가 CPU를 잠식하고, 사용자 공간에서 사후 필터링하면 느린 요청의 앞선 홉이 잘립니다.
             </p>
             <p class="arch-apply">
-              <strong>해법:</strong> 정상 고속 요청은 <code>BPF_PERCPU_ARRAY</code> 7계층×32버킷 히스토그램에만 누적(링버퍼 <code>0 B</code>; 통제 250+5 <code>95.49%</code> · 5건 실증 <code>83.9~91.4%</code>)하고, 임계치 초과·드롭·재전송·RST 순간에만 보관된 인그레스 홉을 역추적 방출합니다.
+              <strong>해법:</strong> 정상 고속 요청은 <code>BPF_PERCPU_ARRAY</code> 7계층×32버킷 히스토그램에만 누적(링버퍼 <code>0 B</code>; 통제 250+5 <code>95.49%</code> · 5건 실증 <code>84.4~91.5%</code>)하고, 임계치 초과·드롭·재전송·RST 순간에만 보관된 인그레스 홉을 역추적 방출합니다.
             </p>
           </article>
 
@@ -342,7 +342,7 @@
                 <rect x="34" y="222" width="320" height="68" rx="10" class="svg-box svg-box-pass"/>
                 <text x="48" y="244" class="svg-box-title">1단: 무잠금 7계층×32버킷 log2 히스토그램</text>
                 <text x="48" y="263" class="svg-code">layer_hist_map (BPF_PERCPU_ARRAY)</text>
-                <text x="48" y="280" class="svg-box-sub">정상 고속 요청 100% 억제 (통제 95.49% · 5건 83.9~91.4%)</text>
+                <text x="48" y="280" class="svg-box-sub">정상 고속 요청 100% 억제 (통제 95.49% · 5건 84.4~91.5%)</text>
 
                 <line x1="354" y1="256" x2="394" y2="256" class="svg-edge-warn" marker-end="url(#kray-arrow-warn)"/>
 
@@ -708,22 +708,22 @@
                   <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/tree/main/backlog/drafts" target="_blank" rel="noopener noreferrer">backlog/drafts</a> · 무수정 부착, 3대 지표 <code>&gt; 0%</code> 주입 실측, <code>p99</code>·<code>Zero-Drop</code> 회귀 0건</td>
                 </tr>
                 <tr>
-                  <td><strong>2. <code>M:N</code> 사용자 공간 다중화 (<code>ADR-02</code>)</strong></td>
-                  <td>Go <code>goroutine</code> · Rust <code>Tokio</code> · Java 21+ <code>Virtual Thread</code> · Java <code>WebFlux/Netty</code> · Node.js <code>libuv</code> 동시 인터리빙 · Python <code>asyncio/FastAPI/Uvicorn</code> 동시 코루틴의 동일 <code>TID</code> 내 <code>req_id</code> 교차 오염 해소</td>
-                  <td><span class="chip chip-warn">보류 · ADR-02 Proposed</span></td>
-                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 제안서</a> · 동시 코루틴 부하 교차 오염 0건 실커널 검증</td>
+                  <td><strong>2. <code>M:N</code> 사용자 공간 다중화 (<code>ADR-02</code> · 범위 외)</strong></td>
+                  <td><strong>1차 대상(<code>ADR-02 Proposed</code>)</strong>: Java 21+ <code>Virtual Thread</code> · Java <code>WebFlux/Netty</code> · Node.js <code>libuv</code> 동시 인터리빙 · Python <code>asyncio/FastAPI/Uvicorn</code> 동시 코루틴(1단계 L2–L5 소켓 경로 교차 오염 차단 + 2단계 <code>OTEP 4947</code>). <strong>별도 장기 보류(<code>ADR-02</code> 범위 외)</strong>: Go <code>goroutine</code> · Rust <code>Tokio</code></td>
+                  <td><span class="chip chip-warn">보류 · ADR-02 Proposed / 범위 외</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 제안서</a> · 1단계 L2–L5 소켓 교차 오염 0건 검증(<code>Go</code>/<code>Tokio</code>는 1차 제외)</td>
                 </tr>
                 <tr>
                   <td><strong>3. 단일 소켓 다중 스트림 · 라이브 <code>TLS</code></strong></td>
                   <td><code>HTTP/2</code> · <code>gRPC</code> 단일 TCP 소켓 다중 스트림 분리(<code>sock_req_map</code> 1:1 제약 해제) 및 라이브 커널 <code>Transport Layer Security (TLS)</code> 평문 경계 연계 검토</td>
                   <td><span class="chip chip-warn">보류</span></td>
-                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md" target="_blank" rel="noopener noreferrer">ADR-01 경계</a> · 현재는 오프라인 <code>kray proto inspect http2/tls</code>만 지원</td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md" target="_blank" rel="noopener noreferrer">ADR-01 경계</a> · <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/01_protocol_rfcs_and_framing.md" target="_blank" rel="noopener noreferrer">프로토콜 명세</a> · 현재는 오프라인 <code>kray proto inspect http2/tls</code>만 지원</td>
                 </tr>
                 <tr>
                   <td><strong>4. 추가 커널·배포판 교차 검증 · 장기 요청</strong></td>
-                  <td><code>Ubuntu</code>(<code>Linux 6.11+</code> 업스트림 <code>rx_sk</code> 포함 커널) 실가상 머신 교차 실측(<code>verify_real_usage_e2e.py</code> · <code>verify all-100 --live</code>) 확대 및 <code>sock_req_map</code> <code>5초</code> TTL 초과 초장기 요청 처리 정책 검토</td>
-                  <td><span class="chip chip-warn">미착수</span></td>
-                  <td>현재 전수 실측은 Rocky Linux 9.8 단일 가상 머신(<code>ebpf-wire-to-code-tracer</code>) 1대 기준</td>
+                  <td><code>Ubuntu</code>(<code>Linux 6.11+</code> 업스트림 <code>rx_sk</code> 포함 커널 · 멀티 커널 CO-RE <code>Step 0</code>) 실가상 머신 교차 실측(<code>verify_real_usage_e2e.py</code> · <code>verify all-100 --live</code>) 확대 및 <code>sock_req_map</code> <code>5초 → 60초</code> TTL 확장 정책 검토</td>
+                  <td><span class="chip chip-warn">미착수 · ADR-02 Step 0</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 Step 0</a> · 현재 전수 실측은 Rocky Linux 9.8 단일 가상 머신(<code>ebpf-wire-to-code-tracer</code>) 1대 기준</td>
                 </tr>
               </tbody>
             </table>

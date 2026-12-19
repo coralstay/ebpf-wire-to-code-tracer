@@ -69,7 +69,7 @@ python3 ref/sync_ref.py list --group oss-faster-ebpf
 | `readme-standards` | 19 | `doc` | `IETF RFC` 6종(`791/768/8200/9293/9113/8446`), `IEEE 802.1Q`, `DWARF 5`, `GCC __atomic`, `GNU strip/ld`, `Alpine`, `PEP 517`, `SLSA`, `GitHub Attestations`, `GPL-2.0`/`AGPL-3.0`, `eBPF Foundation`, `Nakryiko CO-RE` |
 | `faster-ebpf-docs` | 15 | `doc` | **더 빠르고 나은 eBPF 개발 핵심 원전** (`IETF RFC 9669 BPF ISA`, `BPF_PROG_RUN`, `BPF_MAP_TYPE_SK_STORAGE`, `BPF_MAP_TYPE_TASK_STORAGE`, `fentry`/`fexit`, `kprobe.multi`/`uprobe.multi`, `SOCK_OPS`, `bpf_loop()`, `kfuncs`, `Nakryiko CO-RE Reference Guide`) |
 | `async-elf-specs` | 8 | `raw` / `doc` | **비동기 컨텍스트 · ELF 언와인딩 최신 원전** (`OTEP 4719` Process Context, `OTEP 4947` ELF TLS Thread Context, `GNU SFrame` `PT_GNU_SFRAME`, Linux `kernel/unwind/user.c`, `rseq.h`, `prctl.h`) |
-| `compat-stack-specs` | 10 | `raw` / `doc` | **향후 `ADR-02 (Proposed)` 멀티 커널(`5.15`~`7.0`) 호환성 & Java·Python·Node.js 꼬리 스택 조사 원전** *(주의: `v2.0.3` 미구현 제안 자료이며 로컬 실커널 검증은 Rocky Linux 9.8 단일 가상 머신 한정)* (`jit-interface.txt`, `block_rq_completion` 커밋 `d5869fdc189f`, `BPF_MAP_TYPE_STACK_TRACE`, `bpf_get_stackid()`, Python 3.12+ `-X perf`, Node.js `--perf-basic-prof`, `libuv` 디자인, OpenJDK JEP 444 가상 스레드, `kernel.org` 장기 지원표, `bpftool-gen(8)`) |
+| `compat-stack-specs` | 10 | `raw` / `doc` | **향후 `ADR-02 (Proposed)` 멀티 커널(`5.15`~`7.0`) 호환성 & Java·Python·Node.js 꼬리 스택 조사 원전** *(주의: `v2.0.4` 미구현 제안 자료이며 로컬 실커널 검증은 Rocky Linux 9.8 단일 가상 머신 한정)* (`jit-interface.txt`, `block_rq_completion` 커밋 `d5869fdc189f`, `BPF_MAP_TYPE_STACK_TRACE`, `bpf_get_stackid()`, Python 3.12+ `-X perf`, Node.js `--perf-basic-prof`, `libuv` 디자인, OpenJDK JEP 444 가상 스레드, `kernel.org` 장기 지원표, `bpftool-gen(8)`) |
 | `postmortems-warstories` | 8 | `raw` / `doc` | **실전 프로덕션 eBPF 포스트모템 · 삽질 원전** (Datadog 6대 프로덕션 교훈, Polar Signals DWARF 스택 해제, Brendan Gregg `perf`/JIT 맵, Grafana Beyla 분산 추적, Cilium `BPF_PROG_RUN`·검증기 테스트, Linux `stackmap.c`·`veristat.c`, `proc_pid_status(5)` `NSpid`) |
 | `oss-readme` | 7 | `oss-git` / `oss-link` | `torvalds/linux`, `libbpf`, `libbpf-bootstrap`, `bpftool`, `xdp-tutorial`, `iovisor/bcc`, `actions/attest-build-provenance` |
 | `oss-faster-ebpf` | 13 | `oss-git` / `oss-link` | `virtme-ng`, `btfhub-archive`, `cilium/ebpf`, `aya-rs/aya`, `grafana/beyla`, `opentelemetry-ebpf-instrumentation`, `opentelemetry-ebpf-profiler`, `polarsignals/custom-labels`, `jvm-profiling-tools/perf-map-agent`, `coroot-node-agent`, `bpftrace`, `cilium/tetragon`, `parca-agent` |
@@ -78,8 +78,8 @@ python3 ref/sync_ref.py list --group oss-faster-ebpf
 
 ## 4. 바로 읽기 추천 문서
 
-1. **[PRODUCTION_EBPF_POSTMORTEMS.md](PRODUCTION_EBPF_POSTMORTEMS.md)** — Datadog·Polar Signals·Cilium·Grafana Beyla·Linux 커널 실전 삽질 사례와 향후 `ADR-02 (Proposed)` Step 0/Phase 1 테스트 보강 매핑 *(현재 `v2.0.3` 미구현 제안 자료)*.
-2. **[ASYNC_STACK_AND_ELF_RESEARCH.md](ASYNC_STACK_AND_ELF_RESEARCH.md)** — 향후 `ADR-02 (Proposed)` 비동기 스레드 컨텍스트·스택 조사를 위한 `OTEP 4719/4947`, `SFrame`, Linux `unwind_user`, `OTel eBPF Profiler`/`OBI`/`Custom Labels` 실제 소스코드 조사 보고서 *(현재 `v2.0.3` 미구현)*.
+1. **[PRODUCTION_EBPF_POSTMORTEMS.md](PRODUCTION_EBPF_POSTMORTEMS.md)** — Datadog·Polar Signals·Cilium·Grafana Beyla·Linux 커널 실전 삽질 사례와 향후 `ADR-02 (Proposed)` Step 0/Phase 1 테스트 보강 매핑 *(현재 `v2.0.4` 미구현 제안 자료)*.
+2. **[ASYNC_STACK_AND_ELF_RESEARCH.md](ASYNC_STACK_AND_ELF_RESEARCH.md)** — 향후 `ADR-02 (Proposed)` 비동기 스레드 컨텍스트·스택 조사를 위한 `OTEP 4719/4947`, `SFrame`, Linux `unwind_user`, `OTel eBPF Profiler`/`OBI`/`Custom Labels` 실제 소스코드 조사 보고서 *(현재 `v2.0.4` 미구현)*.
 3. **[FASTER_AND_BETTER_EBPF.md](FASTER_AND_BETTER_EBPF.md)** — `kray`를 만들며 겪은 9가지 시행착오와 더 빠르고 나은 eBPF 개발 플레이북.
 4. **[EXCERPTS.md](EXCERPTS.md)** — `README.md` 30선 + 고도화 원전 12선, 총 42개 공식 원전 문구 발췌(Verbatim Excerpt) 및 로컬 스냅샷 대응표.
 5. **[sources.tsv](sources.tsv)** — 116종 전체 원전 URL·설명 단일 정본.

@@ -158,6 +158,10 @@ _TRACKED_STATIC_TEXT_IDS: frozenset[str] = frozenset({
     "kpi-bpf-maps",
     "kpi-refs",
 })
+_HTML_VOID_TAGS: frozenset[str] = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img",
+    "input", "link", "meta", "param", "source", "track", "wbr",
+})
 _PILLAR_SUBDIRS: tuple[str, ...] = (
     "specifications",
     "kernel_architecture",
@@ -328,13 +332,12 @@ class _StaticHtmlAuditor(HTMLParser):
         elem_id = first.get("id", "").strip()
         if elem_id:
             self.element_ids.add(elem_id)
-            if elem_id in _TRACKED_STATIC_TEXT_IDS:
+        if low not in _HTML_VOID_TAGS:
+            if elem_id and elem_id in _TRACKED_STATIC_TEXT_IDS:
                 self._capture_id_stack.append(elem_id)
                 self.id_texts.setdefault(elem_id, "")
             else:
                 self._capture_id_stack.append("")
-        else:
-            self._capture_id_stack.append("")
         if low == "a":
             self._check_anchor_href(first)
         elif low == "meta":
@@ -360,7 +363,7 @@ class _StaticHtmlAuditor(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         low = tag.lower()
-        if self._capture_id_stack:
+        if low not in _HTML_VOID_TAGS and self._capture_id_stack:
             self._capture_id_stack.pop()
         if low == "script":
             self._in_script = False

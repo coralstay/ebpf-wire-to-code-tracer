@@ -68,6 +68,6 @@ kray --host ebpf-wire-to-code-tracer verify all-100 --live
 ## 4. 확장 시 지켜야 할 경계와 다음 과제
 
 - **코드 스타일·헤더 규칙**: 모든 Python 소스·테스트 파일은 `ruff check` `0`건과 coralstay 워크스페이스 주석 검사 도구인 `source-header lint` (`YAML` 헤더 + `[왜] [동작] [확인] [한계]` 4절)를 통과해야 합니다.
-- **향후 보류 과제 (`ADR-02 Proposed`)**: 본 커리큘럼과 `v2.0.4`은 1:1 운영체제 스레드 및 순차 HTTP/1.1 모델을 정격으로 삼으며, **`M:N` 사용자 공간 다중화** (Go `goroutine (runtime.g)`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴)와 **HTTP/2·gRPC 단일 소켓 다중 스트림 인터리빙 분리**는 아직 미지원 · 명시적 **보류 (Deferred)** 상태로 설계 제안서([ADR-02](../specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md))에만 분리 보존합니다.
+- **향후 보류 과제 (`ADR-01` 경계 및 `ADR-02 Proposed`)**: 본 커리큘럼과 `v2.0.4`은 1:1 운영체제 스레드 및 순차 HTTP/1.1 모델을 정격으로 삼습니다. **1차 보류 설계 제안서 ([ADR-02](../specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md))** 는 Java (`Virtual Thread` · `WebFlux / Netty`), Node.js (`libuv` 동시 인터리빙), Python (`asyncio / FastAPI / Uvicorn`)의 `M:N` 소켓 경로 교차 오염 차단과 멀티 커널 `Step 0` 이식성·꼬리 스택 수집을 다루며, **Go `goroutine (runtime.g)` · Rust `Tokio`** 와 **HTTP/2·gRPC 단일 소켓 다중 스트림 인터리빙 분리 ([ADR-01](../specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md))** 는 `ADR-02` 1차 범위에서도 제외된 별도 보류 경계로 유지합니다.
 
-축하합니다! **이론 (`01`~`03`) → 사용하기 (`04`~`06`) → 제작하기 (`07`~`09`)** 전체 9장 커리큘럼을 모두 완주했습니다. 심화 원전·포스트모템·10권 아카이브는 [문서 허브 (`docs/README.md`)](../README.md)와 [외부 원전 허브 (`ref/README.md`)](../../ref/README.md)에서 이어서 탐색할 수 있습니다.
+**이론 (`01`~`03`) → 사용하기 (`04`~`06`) → 제작하기 (`07`~`09`)** 전체 9장 커리큘럼을 모두 마쳤습니다. 심화 원전·포스트모템·10권 아카이브는 [문서 허브 (`docs/README.md`)](../README.md)와 [외부 원전 허브 (`ref/README.md`)](../../ref/README.md)에서 이어서 탐색할 수 있습니다.

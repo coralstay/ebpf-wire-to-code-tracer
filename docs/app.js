@@ -790,11 +790,12 @@
     clearChildren(banner);
     const passed = summary.passed != null ? summary.passed : 0;
     const total = summary.total != null ? summary.total : 100;
+    const osLabel = summary.os ? " · " + summary.os : "";
     const title = el(
       "strong",
       "",
       "실커널 전수 검증 결과: " + String(passed) + " / " + String(total) +
-      " PASS (" + (summary.host || "ebpf-wire-to-code-tracer") + " · " + (summary.kernel || "") + ")"
+      " PASS (" + (summary.host || "ebpf-wire-to-code-tracer") + osLabel + " · " + (summary.kernel || "") + ")"
     );
     banner.appendChild(title);
     const bd = summary.breakdown || {};

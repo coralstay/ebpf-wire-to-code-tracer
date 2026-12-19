@@ -15,8 +15,8 @@
 | [`daemon/daemon_preflight.h`](../../daemon/daemon_preflight.h) | 권한(`CAP_BPF`/`CAP_PERFMON`/`CAP_NET_ADMIN`), BTF, `/sys/fs/bpf`, `cgroup v2` 메모리 여유분 사전 점검 | `check_system_prerequisites`, `check_cgroup_v2_memory_headroom` |
 | [`daemon/daemon_elf_ehframe.h`](../../daemon/daemon_elf_ehframe.h) | ELF `.symtab`/`.dynsym` 심볼 오프셋 해석, AArch64 `.eh_frame` FDE 경계 분석 및 하드웨어 `RET`/`RETAA`/`RETAB` 오프셋 스캔 | `resolve_elf_symbol_offset`, `collect_elf_func_ret_offsets`, `scan_aarch64_ret_offsets` |
 | [`daemon/daemon_sweeper.h`](../../daemon/daemon_sweeper.h) | tracefs `r2048` `kretprobe` 풀 등록(`nmissed == 0`), 30초 TTL 고아 플로우 청소, XDP 해제 | `kray_attach_kernel_program`, `sweep_stale_flows`, `flush_orphan_xdp` |
-| [`daemon/daemon_hist.h`](../../daemon/daemon_hist.h) | Always-On `7×32` `log2(µs)` Per-CPU 히스토그램 합산, `p50/p95/p99/p999` 보간 및 JSON/표 포맷 | `kray_hist_aggregate_percpu`, `kray_print_always_on_hist_table` |
-| [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h) | AArch64 `__ATOMIC_ACQUIRE` 링버퍼 소비, ANSI/JSON Lines 포맷, 9슬롯 판정 & 히스토그램 출력 | `__atomic_thread_fence`, `print_always_on_kernel_histogram` |
+| [`daemon/daemon_hist.h`](../../daemon/daemon_hist.h) | Always-On `7×32` `log2(µs)` Per-CPU 히스토그램 합산, `p50/p95/p99/p999` 보간 및 JSON 포맷 | `kray_hist_aggregate_percpu`, `kray_hist_format_json_line` |
+| [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h) | AArch64 `__ATOMIC_ACQUIRE` 링버퍼 소비, ANSI/JSON Lines 포맷, 9슬롯 판정 & 히스토그램 표 출력 | `__atomic_thread_fence`, `kray_print_always_on_hist_table`, `print_always_on_kernel_histogram` |
 
 ---
 

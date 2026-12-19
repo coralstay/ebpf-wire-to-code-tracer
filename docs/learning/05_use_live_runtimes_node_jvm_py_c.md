@@ -41,13 +41,13 @@ sudo kray trace --always-on -p 18201 -m 10000 -d 4
 ### 정상 기대 출력 판정
 - 배너: `Interface: none (tracepoint-only; pass -i <dev> for XDP)`.
 - 요약표: `SKB Drops: 0 | TCP Retransmits: 0 | RingBuf Drops: 0`, **`[VERDICT] Primary Bottleneck: L7 (App Processing Gap: recv->send)`**.
-- 하단 히스토그램: `L2_DATALINK`~`L7_APP` 7개 계층과 억제율(정상 고속 요청 100% 억제; 5건 혼합 실증 기준 `Suppressed: ~91.4%`).
+- 하단 히스토그램: `L2_DATALINK`~`L7_APP` 7개 계층과 억제율(정상 고속 요청 100% 억제; 5건 혼합 실증 기준 `Suppressed: 91.5%`).
 
 ---
 
 ## 실습 2. 실제 자바 가상 머신 (`OpenJDK 25.0.5 LTS`) 1:1 `HttpServer` 스레드 풀 + Always-On (포트 `18204`)
 
-> **무엇을 확인하는가**: 실제 `javac`로 컴파일해 실행한 자바 가상 머신 `com.sun.net.httpserver.HttpServer` (`Executors.newFixedThreadPool(4)`, 정상 `/fast` + `35ms` 지연 `/slow`)에서, **자바 에이전트(`-javaagent`)나 바이트코드 조작 없이** 리눅스 커널 수준에서 스레드 풀 핸드오프(`L6`), 소켓 수신 체류(`L5`), 자바 핸들러 지연(`L7 App Processing Gap`), `SKB Drops: 0`, 7계층 `log2` 히스토그램(5건 혼합 실증 기준 `Suppressed: ~83.9%`)을 실측합니다.
+> **무엇을 확인하는가**: 실제 `javac`로 컴파일해 실행한 자바 가상 머신 `com.sun.net.httpserver.HttpServer` (`Executors.newFixedThreadPool(4)`, 정상 `/fast` + `35ms` 지연 `/slow`)에서, **자바 에이전트(`-javaagent`)나 바이트코드 조작 없이** 리눅스 커널 수준에서 스레드 풀 핸드오프(`L6`), 소켓 수신 체류(`L5`), 자바 핸들러 지연(`L7 App Processing Gap`), `SKB Drops: 0`, 7계층 `log2` 히스토그램(5건 혼합 실증 기준 `Suppressed: 84.4%`)을 실측합니다.
 
 ### Track B (macOS에서 원격 가상 머신 `ebpf-wire-to-code-tracer` 실행)
 ```bash

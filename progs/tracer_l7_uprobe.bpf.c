@@ -8,7 +8,7 @@
  *   - BCC Uprobe Helpers: ref/oss/oss_bcc/libbpf-tools/uprobe_helpers.c
  *   - Brendan Gregg, "BPF Performance Tools", Chapter 12 (Application Probing & Symbolication)
  *   - ARM64 Hardware Uprobe Execution: README.md
- *     * ARM64 BRK #0x004 trapping vs x86 INT3 (0xCC)
+ *     * ARM64 BRK #0x005 (UPROBES_BRK_IMM; KPROBES_BRK_IMM is 0x004) trapping vs x86 INT3 (0xCC)
  *     * 16-Slot Per-CPU Shadow Stack (512B BPF stack overflow immunity)
  *     * Uretprobe Trampoline ([uprobes]) Return IP Restoration
  * ==============================================================================
