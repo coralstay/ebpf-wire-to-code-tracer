@@ -19,6 +19,11 @@
     "daemon/**",
     "tests/native/**",
     "tests/test_failure_conditions.py",
-    "tests/test_live_packets.py"
+    "tests/test_live_packets.py",
+    "docs/docsync/facts.v1.json",
+    "docs/docsync/evidence.v1.json",
+    "docs/.legacy/**",
+    "**/.legacy/**",
+    "**/*.legacy"
   ]
 }

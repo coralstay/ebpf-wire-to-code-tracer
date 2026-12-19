@@ -1,0 +1,37 @@
+{
+  "license": "GPL-2.0-only",
+  "live_code": {
+    "makefile_targets": [
+      "all",
+      "bpf",
+      "clean",
+      "install",
+      "install-cli",
+      "install-daemon",
+      "libcrypto_mock.so",
+      "mock-binaries",
+      "mock_server",
+      "progs-skeletons",
+      "release-dist",
+      "sim-lib",
+      "skeleton",
+      "test",
+      "test_progs",
+      "tracer_daemon",
+      "tracer_kernel.skel.h",
+      "tracer_kernel_bpf.o",
+      "uninstall",
+      "vmtest",
+      "vmtest-daemon",
+      "vmtest-load",
+      "vmtest-progs",
+      "vmtest-skeleton",
+      "vmtest-trace"
+    ],
+    "workflow_pins": {}
+  },
+  "overall_status": "PASS",
+  "repository": "coralstay/ebpf-wire-to-code-tracer",
+  "schema_version": 1,
+  "snapshots": []
+}
