@@ -11,16 +11,27 @@
     "deployment": ".github/workflows/release.yml",
     "cicd": "docs/audit_and_verification/01_live_ebpf_vs_harness_audit.md",
     "security": "docs/ebpf_internals/01_verifier_rules_and_limits.md",
-    "compatibility": "README.md",
+    "compatibility": "docs/GUIDE.md",
     "docs_index": "docs/README.md",
     "verification": "docs/docsync/VERIFICATION.md",
     "references": "ref/README.md",
     "benchmark": "docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md"
   },
+  "raw_collectors": [
+    {
+      "id": "ebpf_sla",
+      "parser": "ebpf_sla_json",
+      "raw_path": "docs/audit_and_verification/bpf_sla_benchmark_report.json",
+      "title": "커널 BPF 프로파일링 및 Open-Loop SLA 벤치마크"
+    }
+  ],
   "readme_format": {
-    "files": ["README.md"],
+    "files": ["README.md", "docs/GUIDE.md"],
     "check_summary_card": true,
+    "check_sections": true,
+    "forbid_heading_emoji": true,
     "check_relative_links": true,
-    "check_tables": true
+    "check_tables": true,
+    "max_readme_lines": 220
   }
 }

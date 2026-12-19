@@ -4,5 +4,19 @@
   "overall_status": "PASS",
   "repository": "coralstay/ebpf-wire-to-code-tracer",
   "schema_version": 1,
-  "snapshots": []
+  "snapshots": [
+    {
+      "id": "ebpf_sla",
+      "kind": "ebpf_sla.v1",
+      "metrics": {
+        "all_zero_nmissed": true,
+        "max_zero_drop_rps": 8000,
+        "memlock_mib": 21.21,
+        "rated_sla_rps": 1000,
+        "ringbuf_drops": 0
+      },
+      "status": "PASS",
+      "title": "커널 BPF 프로파일링 및 Open-Loop SLA 벤치마크"
+    }
+  ]
 }

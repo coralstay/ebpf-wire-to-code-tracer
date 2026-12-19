@@ -1,6 +1,14 @@
 {
-  "entries": [],
-  "facts_sha256": "d887286f20afc9e549e58db244a58f023f00a6f2f0c408361d4d4c12555dc348",
+  "entries": [
+    {
+      "id": "ebpf_sla",
+      "parser": "ebpf_sla_json",
+      "raw_path": "docs/audit_and_verification/bpf_sla_benchmark_report.json",
+      "sha256": "afd5b1a9545643a248728a7971891a843ddf1985e4d13309ffd4543906dfd087",
+      "source": "collected"
+    }
+  ],
+  "facts_sha256": "b36fc1867a058d9c8e8fb0bb2c87160b086a7e178bc779e79069c594952945d7",
   "repository": "coralstay/ebpf-wire-to-code-tracer",
   "schema_version": 1
 }
