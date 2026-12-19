@@ -7,7 +7,7 @@
 
 ## 1. Executive Summary of Audit Rounds
 
-> **Scope Note (2026-11-06 Initial Harness & Formatter Verification — Phase 3–4)**: The `Round 1~4` rounds below document the initial 2026-11-06 simulation-harness causality and formatter counter audits (Phase 3–4), distinct from the later Phase 5–9 real-kernel Zero-Trust Red-Team `Round 1~4` and `D·A·B·C` Test Pyramid documented in [`04_zero_trust_redteam_and_test_pyramid_report.md`](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/docs/experiment_archives/04_zero_trust_redteam_and_test_pyramid_report.md). In Round 4 below, `python3 -m unittest discover -s . -p "test_*.py"` (`68 tests`) covered the CLI/command wrapper `unittest` suites (`test_cli_standards.py`: 9 methods + `test_all_command_scenarios.py`: 59 methods covering 111 CLI scenarios).
+> **Scope Note (2026-11-06 Initial Harness & Formatter Verification — Phase 3–4)**: The `Round 1~4` rounds below document the initial 2026-11-06 simulation-harness causality and formatter counter audits (Phase 3–4), distinct from the later Phase 5–9 real-kernel Zero-Trust Red-Team `Round 1~4` and `D·A·B·C` Test Pyramid documented in [`04_zero_trust_redteam_and_test_pyramid_report.md`](../experiment_archives/04_zero_trust_redteam_and_test_pyramid_report.md). In Round 4 below, `python3 -m unittest discover -s . -p "test_*.py"` (`68 tests`) covered the CLI/command wrapper `unittest` suites (`test_cli_standards.py`: 9 methods + `test_all_command_scenarios.py`: 59 methods covering 111 CLI scenarios).
 
 | Round | Focus | Issues Identified | Resolution | Verdict |
 | :--- | :--- | :--- | :--- | :--- |

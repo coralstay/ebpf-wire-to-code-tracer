@@ -113,28 +113,94 @@
     }
   }
 
+  function appendInlineMarkdown(parent, rawText) {
+    const text = String(rawText || "").replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1");
+    const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+    let lastIndex = 0;
+    let match = tokenRe.exec(text);
+    while (match !== null) {
+      if (match.index > lastIndex) {
+        parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+      }
+      const token = match[0];
+      if (token.charAt(0) === "`") {
+        parent.appendChild(el("code", "", token.slice(1, -1)));
+      } else {
+        parent.appendChild(el("strong", "", token.slice(2, -2)));
+      }
+      lastIndex = tokenRe.lastIndex;
+      match = tokenRe.exec(text);
+    }
+    if (lastIndex < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+    }
+  }
+
+  function parseTableRow(line) {
+    return line.replace(/^\|/, "").replace(/\|$/, "").split("|").map(function (c) { return c.trim(); });
+  }
+
+  function isTableDivider(line) {
+    return /^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(line.trim());
+  }
+
   function renderMarkdownSafe(container, markdownText) {
     clearChildren(container);
     const lines = String(markdownText || "").split("\n");
     let inFence = false;
     let fenceLines = [];
     let currentList = null;
+    let currentListTag = "";
+    let tableRows = [];
 
     function flushList() {
       if (currentList) {
         container.appendChild(currentList);
         currentList = null;
+        currentListTag = "";
       }
+    }
+
+    function flushTable() {
+      if (tableRows.length === 0) {
+        return;
+      }
+      const wrap = el("div", "doc-reader-table-wrap");
+      const table = el("table", "doc-reader-table");
+      const thead = document.createElement("thead");
+      const tbody = document.createElement("tbody");
+      tableRows.forEach(function (cells, rowIdx) {
+        const tr = document.createElement("tr");
+        const cellTag = rowIdx === 0 ? "th" : "td";
+        cells.forEach(function (cellText) {
+          const cell = document.createElement(cellTag);
+          appendInlineMarkdown(cell, cellText);
+          tr.appendChild(cell);
+        });
+        if (rowIdx === 0) {
+          thead.appendChild(tr);
+        } else {
+          tbody.appendChild(tr);
+        }
+      });
+      table.appendChild(thead);
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      container.appendChild(wrap);
+      tableRows = [];
     }
 
     lines.forEach(function (rawLine) {
       if (rawLine.indexOf("```") === 0) {
         flushList();
+        flushTable();
         if (!inFence) {
           inFence = true;
           fenceLines = [];
         } else {
-          container.appendChild(el("pre", "", fenceLines.join("\n")));
+          const pre = document.createElement("pre");
+          pre.appendChild(el("code", "", fenceLines.join("\n")));
+          container.appendChild(pre);
           inFence = false;
           fenceLines = [];
         }
@@ -147,33 +213,68 @@
       const trimmed = rawLine.trim();
       if (!trimmed || trimmed === "---") {
         flushList();
+        flushTable();
         return;
       }
+      if (trimmed.charAt(0) === "|" && trimmed.charAt(trimmed.length - 1) === "|") {
+        flushList();
+        if (!isTableDivider(trimmed)) {
+          tableRows.push(parseTableRow(trimmed));
+        }
+        return;
+      }
+      flushTable();
       if (trimmed.indexOf("### ") === 0) {
         flushList();
-        container.appendChild(el("h3", "", trimmed.slice(4)));
+        const h3 = document.createElement("h3");
+        appendInlineMarkdown(h3, trimmed.slice(4));
+        container.appendChild(h3);
       } else if (trimmed.indexOf("## ") === 0) {
         flushList();
-        container.appendChild(el("h2", "", trimmed.slice(3)));
+        const h2 = document.createElement("h2");
+        appendInlineMarkdown(h2, trimmed.slice(3));
+        container.appendChild(h2);
       } else if (trimmed.indexOf("# ") === 0) {
         flushList();
-        container.appendChild(el("h1", "", trimmed.slice(2)));
+        const h1 = document.createElement("h1");
+        appendInlineMarkdown(h1, trimmed.slice(2));
+        container.appendChild(h1);
       } else if (trimmed.indexOf("> ") === 0) {
         flushList();
-        container.appendChild(el("blockquote", "", trimmed.slice(2)));
-      } else if (trimmed.indexOf("- ") === 0) {
-        if (!currentList) {
+        const bq = document.createElement("blockquote");
+        appendInlineMarkdown(bq, trimmed.slice(2));
+        container.appendChild(bq);
+      } else if (trimmed.indexOf("- ") === 0 || trimmed.indexOf("* ") === 0) {
+        if (!currentList || currentListTag !== "ul") {
+          flushList();
           currentList = document.createElement("ul");
+          currentListTag = "ul";
         }
-        currentList.appendChild(el("li", "", trimmed.slice(2)));
+        const li = document.createElement("li");
+        appendInlineMarkdown(li, trimmed.slice(2));
+        currentList.appendChild(li);
+      } else if (/^\d+\.\s+/.test(trimmed)) {
+        if (!currentList || currentListTag !== "ol") {
+          flushList();
+          currentList = document.createElement("ol");
+          currentListTag = "ol";
+        }
+        const li = document.createElement("li");
+        appendInlineMarkdown(li, trimmed.replace(/^\d+\.\s+/, ""));
+        currentList.appendChild(li);
       } else {
         flushList();
-        container.appendChild(el("p", "", trimmed));
+        const p = document.createElement("p");
+        appendInlineMarkdown(p, trimmed);
+        container.appendChild(p);
       }
     });
     flushList();
+    flushTable();
     if (inFence && fenceLines.length > 0) {
-      container.appendChild(el("pre", "", fenceLines.join("\n")));
+      const pre = document.createElement("pre");
+      pre.appendChild(el("code", "", fenceLines.join("\n")));
+      container.appendChild(pre);
     }
   }
 
@@ -283,9 +384,12 @@
       card.appendChild(gifBtn);
 
       const body = el("div", "scenario-body");
-      appendCommandBar(body, sc.command, "대표 실행 명령");
+      if (sc.setup_command) {
+        appendCommandBar(body, sc.setup_command, "1. 사전 실제 서버 기동 (비모의 워크로드)");
+      }
+      appendCommandBar(body, sc.command, sc.setup_command ? "2. 실커널 추적 실행 명령" : "대표 실행 명령");
       if (sc.followup_command && sc.followup_command !== sc.command) {
-        appendCommandBar(body, sc.followup_command, "연계 · 기계 판독 명령");
+        appendCommandBar(body, sc.followup_command, sc.setup_command ? "3. 결과 확인 및 원격 서버 정리" : "연계 · 기계 판독 명령");
       }
 
       const details = el("details", "sample-details");
@@ -343,38 +447,48 @@
     });
   }
 
+  function buildLearningCard(ch) {
+    const card = el("article", "learning-card");
+    const meta = el("div", "learning-meta");
+    meta.appendChild(el("span", "scenario-badge", "CHAPTER " + String(ch.order).padStart(2, "0")));
+    meta.appendChild(el("span", ch.part === "handson" ? "chip chip-warn" : "chip chip-pass", ch.part_label || "v2.0.3 코드 동기화"));
+    card.appendChild(meta);
+    card.appendChild(el("h3", "", ch.title));
+    card.appendChild(el("p", "learning-summary", ch.summary));
+
+    if (Array.isArray(ch.headings) && ch.headings.length > 0) {
+      const ul = el("ul", "learning-headings");
+      ch.headings.slice(0, 4).forEach(function (heading) {
+        ul.appendChild(el("li", "", heading));
+      });
+      card.appendChild(ul);
+    }
+
+    const actions = el("div", "learning-actions");
+    const readBtn = el("button", "btn-primary-link", "웹에서 바로 읽기");
+    readBtn.type = "button";
+    readBtn.addEventListener("click", function () {
+      openDocReader(ch);
+    });
+    actions.appendChild(readBtn);
+    actions.appendChild(createSafeExternalLink(ch.github_url, "GitHub Markdown 원문", "btn-ghost"));
+    card.appendChild(actions);
+    return card;
+  }
+
   function renderLearningDocs(chapters, pillars) {
-    const grid = document.getElementById("learning-grid");
-    if (grid) {
-      clearChildren(grid);
-      (chapters || []).forEach(function (ch) {
-        const card = el("article", "learning-card");
-        const meta = el("div", "learning-meta");
-        meta.appendChild(el("span", "scenario-badge", "CHAPTER " + String(ch.order).padStart(2, "0")));
-        meta.appendChild(el("span", "chip chip-pass", "v2.0.3 코드 동기화"));
-        card.appendChild(meta);
-        card.appendChild(el("h3", "", ch.title));
-        card.appendChild(el("p", "learning-summary", ch.summary));
-
-        if (Array.isArray(ch.headings) && ch.headings.length > 0) {
-          const ul = el("ul", "learning-headings");
-          ch.headings.slice(0, 4).forEach(function (heading) {
-            ul.appendChild(el("li", "", heading));
-          });
-          card.appendChild(ul);
-        }
-
-        const actions = el("div", "learning-actions");
-        const readBtn = el("button", "btn-primary-link", "웹에서 바로 읽기");
-        readBtn.type = "button";
-        readBtn.addEventListener("click", function () {
-          openDocReader(ch);
-        });
-        actions.appendChild(readBtn);
-        actions.appendChild(createSafeExternalLink(ch.github_url, "GitHub Markdown 원문", "btn-ghost"));
-        card.appendChild(actions);
-
-        grid.appendChild(card);
+    const theoryGrid = document.getElementById("learning-theory-grid");
+    const handsonGrid = document.getElementById("learning-handson-grid");
+    if (theoryGrid) {
+      clearChildren(theoryGrid);
+      (chapters || []).filter(function (ch) { return ch.part !== "handson"; }).forEach(function (ch) {
+        theoryGrid.appendChild(buildLearningCard(ch));
+      });
+    }
+    if (handsonGrid) {
+      clearChildren(handsonGrid);
+      (chapters || []).filter(function (ch) { return ch.part === "handson"; }).forEach(function (ch) {
+        handsonGrid.appendChild(buildLearningCard(ch));
       });
     }
 

@@ -50,19 +50,20 @@ flowchart LR
 # 1) 불변 서명 태그 고정 원격 설치 (SHA-256 검증 + musl 정적 바이너리)
 curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.3/install.sh | sh -s -- --version v2.0.3
 
-# 2) 사전 환경 진단 (BTF · BPF JIT · 권한 · kray-daemon)
-kray doctor
-kray doctor --host prod-api-01   # macOS에서 원격 리눅스 커널 직접 점검
+# 2) 사전 환경 진단 (BTF · BPF JIT · tracefs · 권한 · kray-daemon)
+kray doctor                         # Linux 호스트 직접 점검
+kray doctor --host ebpf-vm          # macOS에서 원격 Linux 가상머신/서버 점검
 
-# 3) 프로덕션 상시 관측 (기본 트레이스포인트; L2 XDP는 -i <iface>, 네이티브 L7 Uprobe는 -b -s 추가)
-sudo kray trace --always-on -p 8080 -d 10
-sudo kray trace --always-on -i eth0 -p 8080 -b /usr/local/bin/app -s handle_req -d 10
-
-# 4) macOS 단말에서 원격 리눅스 서버 SSH 스트리밍 및 오프라인 22종 핵심(30종 카탈로그) 프로토콜 해부
-kray --host prod-api-01 trace --always-on -p 443 -d 15
+# 3) 오프라인 22종 핵심(30종 카탈로그) 프로토콜 해부 (macOS · Linux 권한 불필요)
 kray proto inspect http2
+kray proto test
 
-# 5) 논목(Non-Mock) 실사용 CLI 녹화 및 커널 검증 게이트 (vhs + script)
+# 4) 프로덕션 상시 관측 (기본 tracepoint-only; L2 XDP는 -i <iface>, 네이티브 L7 Uprobe는 -b -s 추가)
+#    ※ 서버 기동→추적→요청→정리까지 그대로 따라 치는 완결 실습은 docs/learning/05~06 참조
+sudo kray trace --always-on -p 18201 -m 10000 -d 4
+kray --host ebpf-vm trace --always-on -p 18201 -m 10000 -d 4
+
+# 5) 비모의(Non-Mock) 실사용 5단계 E2E 검증 게이트 (Node.js · Python · Native C + VHS 녹화)
 python3 scripts/verify_real_usage_e2e.py --host ebpf-vm
 ```
 
@@ -85,7 +86,8 @@ python3 scripts/verify_real_usage_e2e.py --host ebpf-vm
 | 문서 · 디렉터리 | 바로가기 | 포함된 내용 |
 | :--- | :--- | :--- |
 | **GitHub Pages 인터랙티브 쇼케이스** | [`coralstay.github.io/ebpf-wire-to-code-tracer`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) | 실커널 `VHS GIF` 6종(`tapes/*.tape`), `L2~L7` 도식, 프로토콜·100대 랩 탐색기, 웹 학습 문서 뷰어 (`scripts/build_site.py` 빌드·보안 검증) |
-| **리뉴얼 eBPF 학습 커리큘럼 (6장)** | [`docs/learning/01..06`](docs/learning/01_ebpf_fundamentals_and_design_intent.md) | `v2.0.3` 코드와 100% 일치하는 단계별 학습서(제작 의도·L2~L7 해부·Always-On·실무 CLI·ARM64 포스트모템·UTM 100대 랩) |
+| **이론적 토대 커리큘럼 (01~04장)** | [`docs/learning/01..04`](docs/learning/01_theory_why_and_ebpf_primitives.md) | 유령 지연·eBPF 7대 원리·L2~L7 64B ABI·Always-On SLA·Verifier/ARM64·실커널 8대 결함 포스트모템 |
+| **복사-실행 따라치기 실습 (05~06장)** | [`docs/learning/05..06`](docs/learning/05_handson_setup_doctor_and_offline.md) | Track A(리눅스)/Track B(macOS 원격) 설치·진단·오프라인 해부·비모의 3대 실커널 실습·100대 랩 |
 | **전체 문서 카탈로그** | [`docs/README.md`](docs/README.md) | 리뉴얼 커리큘럼 + 5대 엔지니어링 명세 기둥(프로토콜·커널·Verifier·ABI·SLA 벤치마크) + 실험 아카이브 |
 | **통합 10권 학습·명세 아카이브** | [`docs/COMPLETE_LEARNING_REFERENCE.md`](docs/COMPLETE_LEARNING_REFERENCE.md) | 최신 동기화 Book I + Book II~X 전문(UTM/커널 소스, TLPI/POSIX CLI, ARM64 포스트모템, `FAIL-01~08`, 감사 기록) |
 | **외부 원전 · 오픈소스 정본 허브** | [`ref/README.md`](ref/README.md) | `116`건 공식 문서·커널 헤더·포스트모템·업스트림 OSS(`libbpf`, `bpftool`, `bcc` 등) 매니페스트 |

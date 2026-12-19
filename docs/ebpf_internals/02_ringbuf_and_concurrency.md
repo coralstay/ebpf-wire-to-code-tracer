@@ -1,59 +1,46 @@
-# eBPF Ring Buffer & Map Concurrency Models
+# BPF 링버퍼(`BPF_MAP_TYPE_RINGBUF`)와 맵 동시성 모델 (`kray` 정본)
 
-> **Target Kernel Files**: `kernel/bpf/ringbuf.c`, `kernel/bpf/hashtab.c`  
-> **Relevance**: Lock-free multi-core event telemetry, atomic operations, map eviction hazards  
+> **대상 커널 소스**: `kernel/bpf/ringbuf.c`, `kernel/bpf/hashtab.c`  
+> **`kray v2.0.3` 구현 위치**: [`progs/kray_maps.h`](../../progs/kray_maps.h#L34), [`progs/kray_always_on.h`](../../progs/kray_always_on.h#L68), [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h#L274)
 
 ---
 
-## 1. BPF Ring Buffer (`BPF_MAP_TYPE_RINGBUF`) vs Perf Buffer
+## 1. BPF Ring Buffer (`Linux 5.8+`) vs 구형 Perf Buffer
 
-Prior to Linux 5.8, eBPF relied on `BPF_MAP_TYPE_PERF_EVENT_ARRAY` (Perf Buffer). The Ring Buffer replaces it with significant architectural advantages:
-
-| Dimension | Legacy Perf Buffer | Modern BPF Ring Buffer (Linux 5.8+) |
+| 구분 | 구형 Perf Buffer (`PERF_EVENT_ARRAY`) | BPF Ring Buffer (`BPF_MAP_TYPE_RINGBUF`) |
 | :--- | :--- | :--- |
-| **Memory Allocation** | Per-CPU separate ring buffers | Single shared multi-producer single-consumer circular buffer |
-| **Ordering** | Events across CPUs arrive out-of-order | Global temporal monotonic ordering |
-| **Memory Efficiency** | High risk of page overflow on active CPUs | Shared capacity dynamically absorbs CPU spikes |
-| **API** | `bpf_perf_event_output()` (requires copying) | `bpf_ringbuf_reserve()` + `bpf_ringbuf_submit()` (zero-copy) |
+| **메모리 구조** | CPU별 독립 링버퍼 할당 | 전 CPU 공유 다중 생산자-단일 소비자(MPSC) 버퍼 |
+| **시간 순서** | 다중 CPU 간 이벤트 순서 역전 가능 | 전역 단조 시간 순서 보존 |
+| **복사 비용** | `bpf_perf_event_output()` 복사 필요 | `bpf_ringbuf_reserve()` + `bpf_ringbuf_submit()` 무복사 |
 
 ---
 
-## 2. Zero-Copy Reserve/Submit Pattern & Memory Barriers
+## 2. `kray` 실제 무복사 방출 패턴과 ARM64 메모리 배리어
+
+[`progs/kray_always_on.h`](../../progs/kray_always_on.h#L68)와 [`progs/kray_abi.h`](../../progs/kray_abi.h#L172-L189)의 실제 구현 규격은 다음과 같습니다:
 
 ```c
-// Zero-Copy Event Emission Pattern
-struct kray_event *ev = bpf_ringbuf_reserve(&events_rb, sizeof(*ev), 0);
+/* progs/kray_always_on.h — 실제 struct kray_event_t 무복사 방출 패턴 */
+struct kray_event_t *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
 if (!ev) {
-    // Ring buffer full: record drop counter
-    __sync_fetch_and_add(&drop_count, 1);
-    return 0;
+    /* 링버퍼 포화 시 drop_cnt_map[0] 원자적 증가 */
+    __sync_fetch_and_add(drop_cnt, 1);
+    return -1;
 }
-
-// Populate event fields directly in ring buffer memory (Zero Copy)
-ev->req_id = req_id;
-ev->timestamp = bpf_ktime_get_ns();
-ev->duration_ns = duration;
-ev->layer_type = 4; // L4 TCP
-
-// Commit with memory barrier (smp_mb)
-bpf_ringbuf_submit(ev, 0);
+ev->req_id      = req_id;
+ev->timestamp   = bpf_ktime_get_ns();
+ev->duration_ns = duration_ns;
+ev->layer_type  = LAYER_KERNEL_NET; /* 2: 커널 네트워크 (L4 TCP는 call_depth = OSI_L4_TCP = 4) */
+ev->call_depth  = OSI_L4_TCP;
+bpf_ringbuf_submit(ev, 0);          /* 커널 측 smp_store_release 보장 */
 ```
 
-### Memory Ordering & Consumers
-* `bpf_ringbuf_submit()` executes a store-release memory barrier (`smp_store_release`).
-* The userspace consumer uses `ring_buffer__poll()` to wait via `epoll_wait()`.
-* When consumer wakes up, it reads monotonically ordered events without CPU synchronization locks.
+- **AArch64 약한 메모리 순서 하드닝**: 사용자 공간 링버퍼 소비 측([`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h#L274))에는 `__atomic_thread_fence(__ATOMIC_ACQUIRE)` (`dmb ishld` 기계어)를 배치해 ARM64에서도 메타데이터 맵 조회와 링버퍼 읽기 순서를 보장합니다.
+- **메모리 상한 가드**: 기본 링버퍼 크기는 `4 MiB`([`KRAY_RINGBUF_DEFAULT_MB`](../../daemon/daemon_types.h#L100))이며, `cgroup v2` 가용 메모리 `< 64 MiB` 감지 시 `1 MiB`로 자동 축소합니다.
 
 ---
 
-## 3. LRU Hash Map Eviction Hazards (The Orphan Trace Trap)
+## 3. LRU 해시 맵 자동 퇴거와 Always-On 2단 구조
 
-* **The Problem**:
-  * An eBPF tracer uses a hash map (`BPF_MAP_TYPE_LRU_HASH`) to track active TCP connections and request spans.
-  * Under heavy network bursts, map capacity is exhausted.
-  * The kernel LRU eviction engine automatically deletes the oldest entry to make room for new connections.
-  * When the long-running request finally completes, its start timestamp and metadata are gone. The trace becomes an **Orphan Span** with invalid or negative duration!
-* **Architectural Remedies**:
-  1. **Two-Stage Maps**: Separate high-churn short-lived probes (Per-CPU array) from connection state.
-  2. **Active State Sweeping**: Maintain a userspace heartbeat sweeper that flushes timed-out connection contexts gracefully.
-  3. **Capacity Dimensioning**: Size map to $2 \times$ the maximum concurrent connection limit.
+- `kray`는 12개의 상태 상관 맵(`ingress_flow_map`, `active_ctx_map`, `sock_req_map`, `req_exemplar_map` 등)에 `BPF_MAP_TYPE_LRU_HASH`를 사용해 연결 종료 패킷이 유실되더라도 맵 포화로 추적이 멈추지 않게 합니다.
+- 동시에 Always-On 모드(`--always-on`)에서는 정상 패킷을 `BPF_PERCPU_ARRAY` 히스토그램(`layer_hist_map`)에만 누적하고 링버퍼 전송을 `94~98%` 억제해, 고부하에서도 링버퍼 오버런(`RingBuf Drops: 0`)을 유지합니다.

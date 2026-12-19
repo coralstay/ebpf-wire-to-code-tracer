@@ -1094,9 +1094,61 @@ button:disabled {
   font-size: 0.8rem;
 }
 
-.doc-reader-body ul {
+.doc-reader-body ul,
+.doc-reader-body ol {
   margin: 8px 0;
-  padding-left: 20px;
+  padding-left: 22px;
+  color: var(--muted);
+}
+
+.doc-reader-body code {
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 0.84em;
+  color: var(--ink);
+}
+
+.doc-reader-body pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+}
+
+.doc-reader-body strong {
+  color: var(--ink);
+}
+
+.doc-reader-table-wrap {
+  overflow-x: auto;
+  margin: 12px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.doc-reader-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.doc-reader-table th,
+.doc-reader-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.doc-reader-table th {
+  background: var(--bg-alt);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.doc-reader-table td {
   color: var(--muted);
 }
 

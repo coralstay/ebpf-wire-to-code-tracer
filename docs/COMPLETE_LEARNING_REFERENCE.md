@@ -15,7 +15,7 @@
 
 ---
 
-> **리뉴얼 학습 커리큘럼 및 인터랙티브 쇼케이스 안내**: 단계별로 새롭게 재구성한 최신 학습 가이드는 [`docs/learning/`](learning/01_ebpf_fundamentals_and_design_intent.md)과 [`docs/README.md`](README.md)에 있으며, 실커널 터미널 녹화(`VHS GIF`)·아키텍처 도식·프로토콜 탐색기는 [GitHub Pages 쇼케이스 (`https://coralstay.github.io/ebpf-wire-to-code-tracer/`)](https://coralstay.github.io/ebpf-wire-to-code-tracer/)에서 바로 확인할 수 있습니다. 본 문서는 `[Book I]`(최신 코드 동기화)부터 `[Book II]`~`[Book X]`(원전 명세·포스트모템·초기 감사 기록)까지 통합 보관하는 10권 마스터 아카이브입니다.
+> **리뉴얼 학습 커리큘럼 및 인터랙티브 쇼케이스 안내**: 이론적 토대(01~04장)와 복사-실행 따라치기 실습(05~06장)을 선형으로 재구성한 최신 학습 가이드는 [`docs/learning/`](learning/01_theory_why_and_ebpf_primitives.md)과 [`docs/README.md`](README.md)에 있으며, 실커널 터미널 녹화(`VHS GIF`)·아키텍처 도식·프로토콜 탐색기는 [GitHub Pages 쇼케이스 (`https://coralstay.github.io/ebpf-wire-to-code-tracer/`)](https://coralstay.github.io/ebpf-wire-to-code-tracer/)에서 바로 확인할 수 있습니다. 본 문서는 `[Book I]`(최신 코드 동기화)부터 `[Book II]`~`[Book X]`(원전 명세·포스트모템·초기 감사 기록)까지 통합 보관하는 10권 마스터 아카이브입니다.
 >
 > **최신 릴리스 (`v2.0.3` 서명 태그 고정):** 리눅스(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `Secure Hash Algorithm 256-bit (SHA-256)` 체크섬 검증과 [`Supply-chain Levels for Software Artifacts (SLSA)`](https://slsa.dev/) 기반 [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) 빌드 증명을 제공합니다. ([GitHub Releases `v2.0.3`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.3) · [배포 검증 게이트 `verify_release_gate.py`](../scripts/verify_release_gate.py))
 >

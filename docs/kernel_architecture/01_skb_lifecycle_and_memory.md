@@ -1,23 +1,23 @@
-# Linux Kernel SKB (Socket Buffer) Lifecycle & Memory Model
+# 리눅스 커널 `sk_buff` 생명주기와 메모리 모델
 
-> **Target Kernel Files**: `include/linux/skbuff.h`, `net/core/dev.c`, `net/core/skbuff.c`  
-> **Relevance**: Packet representation in kernel memory, GSO/GRO offload, fragment handling  
+> **대상 커널 소스**: `include/linux/skbuff.h`, `net/core/dev.c`, `net/core/skbuff.c`  
+> **`kray v2.0.3` 적용 지점**: [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c) (`xdp_buff` vs `sk_buff`), [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c), [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c) (`kfree_skb`)
 
 ---
 
-## 1. Physical Structure of `struct sk_buff`
+## 1. `struct sk_buff` 물리 구조
 
-An `sk_buff` (SKB) is the fundamental data structure representing network packets in the Linux kernel:
+리눅스 커널 네트워크 스택에서 패킷 1개를 표현하는 핵심 서술자가 `struct sk_buff` (Socket Buffer)입니다.
 
-```
+```text
 +-------------------------------------------------------------------+
 | struct sk_buff                                                    |
 |   skb->head ----> +---------------------------------------------+ |
-|                   | Headroom (Room for prepending L2/L3/L4 hdrs)| |
+|                   | Headroom (L2/L3/L4 헤더 선두 추가 여유)     | |
 |   skb->data ----> +---------------------------------------------+ |
-|                   | Packet Header & Linear Payload              | |
+|                   | 패킷 헤더 및 선형 페이로드 (skb_headlen)    | |
 |   skb->tail ----> +---------------------------------------------+ |
-|                   | Tailroom (Room for appending data)          | |
+|                   | Tailroom (후미 추가 여유)                   | |
 |   skb->end  ----> +---------------------------------------------+ |
 |                   | struct skb_shared_info                      | |
 |                   |   nr_frags, gso_size, gso_type, frags[...]  | |
@@ -27,35 +27,19 @@ An `sk_buff` (SKB) is the fundamental data structure representing network packet
 
 ---
 
-## 2. Linear Data vs Paged Fragments (The eBPF Verifier Hazard)
+## 2. 선형 영역(Linear) vs 페이지 프래그먼트(Non-Linear)와 검증기 규칙
 
-### 2.1 The Two Memory Regions
-1. **Linear Buffer (`skb->data` to `skb->tail`)**:
-   - Continuous virtual address space.
-   - Size accessible directly: `skb_headlen(skb) = skb->tail - skb->data`.
-   - eBPF packet pointers (`ctx->data`, `ctx->data_end` in TC/XDP) only reference this linear region.
-2. **Non-Linear Paged Fragments (`skb_shinfo(skb)->frags`)**:
-   - Zero-copy pages allocated from physical memory page pools (`page_frag_cache`).
-   - Not mapped continuously in virtual address space.
-   - Total non-linear size: `skb->data_len`. Total packet size: `skb->len = skb_headlen + skb->data_len`.
-
-### 2.2 Generic Segmentation Offload (GSO) & GRO
-Under high throughput, the kernel batches packets:
-* **GSO (Transmit)**: The TCP stack constructs a giant 64KB SKB. It travels through IP and TC layers as a single SKB and is only chopped into 1500-byte wire frames right before the NIC ring buffer.
-* **GRO (Receive)**: The NIC driver/NAPI aggregates multiple incoming TCP segments into a single non-linear SKB before feeding it into the TCP stack.
-
-> [!CAUTION]
-> If an eBPF program blindly attempts to read past `skb_headlen(skb)` using pointer arithmetic, the BPF verifier will reject the program, or reading will return zeroes.
-> In socket filters or TC programs, you MUST use `bpf_skb_load_bytes()` to cross linear/paged fragment boundaries.
+1. **선형 버퍼 (`skb->data` ~ `skb->tail`)**: 연속된 가상 주소 공간(`skb_headlen(skb) = skb->tail - skb->data`)입니다. `XDP` (`xdp_buff->data` ~ `data_end`)는 `sk_buff` 할당 이전의 선형 DMA 프레임 버퍼를 직접 참조합니다.
+2. **비선형 페이지 프래그먼트 (`skb_shinfo(skb)->frags`)**: 무복사 페이지 풀에서 할당된 비연속 페이로드(`skb->data_len`)입니다.
+3. **GSO / GRO 오프로드**:
+   - **GSO (송신)**: TCP가 최대 64KB 대형 `sk_buff`를 만들어 IP/Qdisc를 통과시킨 뒤 NIC 직전에 MTU 단위로 분할합니다.
+   - **GRO (수신)**: NAPI 드라이버가 연속 수신 TCP 세그먼트를 하나의 대형 `sk_buff`로 병합해 상위 스택으로 올립니다.
+   - 따라서 `kray`의 `kprobe`/`tracepoint` 훅은 `bpf_probe_read_kernel()`로 `skb->head + network_header/transport_header`의 선형 헤더를 안전하게 읽고, `XDP`는 `(void *)(hdr + 1) > data_end` 경계 검사를 모든 헤더 접근마다 수행합니다.
 
 ---
 
-## 3. SKB Cloning vs Copying Rules
+## 3. `skb_clone`, `kfree_skb` 및 정상 소켓 종료(`QUEUE_PURGE`) 필터링
 
-* `skb_clone(skb, GFP_ATOMIC)`:
-  - Duplicates only the `struct sk_buff` descriptor.
-  - The underlying packet data buffer is shared (`skb->cloned = 1`).
-  - **Memory Safety Contract**: Tracers must NEVER write to packet data if `skb->cloned != 0` without calling `skb_unshare()`.
-* `kfree_skb()` & Kernel Drop Reasons:
-  - Starting with Linux 5.17+, `kfree_skb_reason(skb, reason)` records the exact hardware or software drop reason (e.g., `SKB_DROP_REASON_TCP_CSUM`, `SKB_DROP_REASON_NO_SOCKET`).
-  - Kray tracer attaches to `tracepoint/skb/kfree_skb` to capture drop events with microsecond precision.
+- `skb_clone()`은 `sk_buff` 서술자만 복제하고 데이터 버퍼를 공유하므로 eBPF 추적기는 패킷 데이터를 수정하지 않고 읽기 전용으로만 관측합니다.
+- Linux 5.17+ (및 RHEL/Rocky 9 백포트)의 `tracepoint/skb/kfree_skb`는 `args->reason` (`enum skb_drop_reason`)을 제공합니다.
+- [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c#L643-L654)는 `reason <= 2`(`SKB_CONSUMED` 등)뿐 아니라 정상 TCP 종료 시 소켓 수신 큐를 정리하며 발생하는 **`SKB_DROP_REASON_QUEUE_PURGE`** (`bpf_core_enum_value()` 조회)도 제외해, 실제 드롭(`NETFILTER_DROP`, `SOCKET_RCVBUFF` 등)만 `FLAG_SKB_DROP`으로 집계합니다.

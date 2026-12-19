@@ -1,67 +1,23 @@
-# eBPF Verifier Rules, Safety Invariants & Resource Limits
+# eBPF 검증기(Verifier) 규칙, 안전성 불변식 및 리소스 상한
 
-> **Target Kernel Files**: `kernel/bpf/verifier.c`, `include/linux/bpf_verifier.h`  
-> **Key Concepts**: Register state simulation, bounded loops, packet boundary proofs, stack limits  
-
----
-
-## 1. Verifier Operation & Static Safety Proofs
-
-The eBPF verifier does not run code; it simulates every possible execution branch as a Directed Acyclic Graph (DAG) of register states (`R0` through `R10`):
-
-```
-       [Program Entry: R1=ctx, R10=fp]
-                     |
-         Branch 1    v    Branch 2
-       +-------------+-------------+
-       |                           |
-   Check A = OK                Check B = OK
-       |                           |
-       v                           v
-   [Memory Access]             [Memory Access]
-   (Offset < Bounds)           (Offset < Bounds)
-       \                           /
-        \                         /
-         v                       v
-            [Program Exit: R0=0]
-```
-
-If ANY branch leads to an unchecked memory dereference, an unbound loop, or an invalid type cast, the verifier aborts compilation and returns `-EACCES` (`Permission denied`).
+> **대상 커널 소스**: `kernel/bpf/verifier.c`, `include/linux/filter.h` (`MAX_BPF_STACK = 512`)  
+> **`kray v2.0.3` 컴파일 게이트**: `-Wframe-larger-than=320 -Wall -Werror` 0경고, Rocky Linux 9.8(`5.14` 백포트) 및 Ubuntu 24.04(`Linux 7.0`) 실커널 검증기 통과.
 
 ---
 
-## 2. The Golden Rules of eBPF Packet Dissection
+## 1. 정적 경로 시뮬레이션 (DAG 검증)
 
-### Rule 1: Explicit Packet Boundary Checking
-Before reading any byte from a network packet buffer in XDP, TC, or Socket Filter programs:
-```c
-void *data = (void *)(long)ctx->data;
-void *data_end = (void *)(long)ctx->data_end;
-
-struct ethhdr *eth = data;
-if ((void *)(eth + 1) > data_end)
-    return XDP_PASS; // Verifier proves eth is fully within packet bounds
-
-struct iphdr *ip = (void *)(eth + 1);
-if ((void *)(ip + 1) > data_end)
-    return XDP_PASS; // Verifier proves ip is fully within packet bounds
-```
-* **Failure Condition**: If you check `(void *)eth > data_end` instead of `(eth + 1) > data_end`, the verifier immediately rejects the access with: `invalid access to packet, id=0, off=14, size=14, R1_w=pkt(off=0,r=0)`.
-
-### Rule 2: Bounded Loops (`#pragma unroll` or Bounded Loop Invariants)
-* Prior to Linux 5.3, eBPF completely disallowed loops.
-* From Linux 5.3+, bounded loops are permitted ONLY if the verifier can statically prove the loop terminates within a finite number of steps (typically $\le 1,000,000$ verified states).
-* For maximum kernel compatibility (e.g. RHEL 8 / 5.4 kernels), use `#pragma unroll` with fixed small iteration caps ($\le 32$).
-
-### Rule 3: 512-Byte Stack Limit
-* The eBPF call frame stack is strictly limited to **512 bytes** (`MAX_BPF_STACK`).
-* Storing large structs (such as HTTP header buffers or multi-layer event objects) on the stack will trigger: `Looked at 0 instructions, memory limit exceeded: stack depth 560 > 512`.
-* **Fix**: Use Per-CPU Array maps (`BPF_MAP_TYPE_PERCPU_ARRAY`) as scratch memory scratchpads.
+eBPF 검증기는 프로그램을 실행하지 않고 모든 분기 경로에서 레지스터(`R0`~`R10`)의 타입·값 범위·메모리 경계를 정적 시뮬레이션합니다. 하나의 분기라도 미검증 패킷 접근, 비유계 루프, 또는 512바이트 스택 초과가 있으면 커널 적재를 거부합니다.
 
 ---
 
-## 3. BPF Type Format (BTF) & CO-RE (Compile Once – Run Everywhere)
+## 2. `kray`가 강제하는 4대 검증기 안전 규칙
 
-* Modern eBPF relies on BTF debug info embedded in the kernel (`/sys/kernel/btf/vmlinux`).
-* Instead of including heavy kernel C headers, eBPF code uses `vmlinux.h` combined with `bpf_core_read()` helpers.
-* Clang generates CO-RE relocations (`llvm.bpf.core.relo`) that `libbpf` dynamically patches at runtime to match the target kernel's struct offsets.
+1. **명시적 패킷 경계 증명 (`data + offset > data_end`)**:
+   - [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c#L136)에서 Ethernet · VLAN(`802.1Q`/`802.1ad`) · IP · TCP/UDP 헤더를 읽을 때마다 포인터 이동 직후 `(void *)(hdr + 1) > data_end` 검사로 경계를 증명합니다.
+2. **고정 상한 유계 루프**:
+   - IPv6 확장 헤더 탐색([`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c))과 64슬롯 핸드오프 링 스캔([`progs/kray_maps.h`](../../progs/kray_maps.h))은 모두 컴파일 타임 상수 상한을 둡니다.
+3. **512바이트(빌드 강제 `320`바이트) 스택 한도 회피**:
+   - `struct tid_ctx_t`, `struct handoff_ring_t`, `struct kray_req_exemplar_t` 같은 대형 구조체는 스택에 선언하지 않고 [`zero_ctx_map`](../../progs/kray_maps.h#L23), `zero_ring_map`, `zero_exemplar_map` (`BPF_PERCPU_ARRAY`)에서 0-초기화 템플릿을 조회해 사용합니다.
+4. **BTF & CO-RE 재배치**:
+   - 빌드 시 `clang -target bpf -g`가 리로케이션을 기록하고, 실행 시 `libbpf`가 대상 커널의 `/sys/kernel/btf/vmlinux`를 읽어 구조체 필드 오프셋 및 `SKB_DROP_REASON_QUEUE_PURGE` 같은 enum 값을 자동 재배치합니다([`progs/kray_bpf_core_compat.h`](../../progs/kray_bpf_core_compat.h)).

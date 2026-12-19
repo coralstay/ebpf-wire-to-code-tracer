@@ -1,57 +1,41 @@
-# IANA Assigned Numbers & Protocol Constants Matrix
+# IANA 할당 번호 및 프로토콜 상수 매트릭스 (`kray` 구현 매핑)
 
-> **Target Domain**: Header Constant Resolution & Port Numbers  
-> **Source Standards**: IANA Service Name and Transport Protocol Port Number Registry, IANA IP Protocol Numbers  
+> **문서 경계 (`v2.0.3` 정본 기준)**:
+> - **일반 원리**: IANA IP 프로토콜 번호 및 서비스 포트 레지스트리(RFC 6335)는 헤더 라벨링과 기본 힌트에만 사용하며, 페이로드 프레이밍 검증을 대체하지 않습니다.
+> - **`kray v2.0.3` 실제 구현**: 커널에서는 `runtime_config_map`의 동적 `target_port`(`0` = 전체 포트) 필터를 사용하고(`BPF_MAP_TYPE_PROG_ARRAY` tail-call 미사용), 포트-프로토콜 기본 매핑과 22종 핵심(30종 카탈로그) 페이로드 해부는 사용자 공간 단일 정본 레지스트리 [`kray/proto/catalog.py`](../../kray/proto/catalog.py)와 매직 바이트 감지기 [`kray/proto/detector.py`](../../kray/proto/detector.py)가 담당합니다.
 
 ---
 
-## 1. Scope & Inherent Limitations of IANA Registries
+## 1. IANA 상수 계층과 고정 포트 가정의 함정
 
-IANA numbers provide **static constant definitions**. They are used exclusively in Layer 2, Layer 3, and Layer 4 header decoders to populate string labels and guide dissector routing:
-
-```
-[Ethernet Header] -> EtherType (IANA: 0x0800=IPv4, 0x86DD=IPv6)
+```text
+[Ethernet Header] -> EtherType (0x0800=IPv4, 0x86DD=IPv6, 0x0806=ARP, 0x8100/0x88A8=VLAN)
        |
        v
-[IP Header]       -> Protocol (IANA: 6=TCP, 17=UDP, 1=ICMP)
+[IP Header]       -> Protocol  (1=ICMP, 6=TCP, 17=UDP, 58=ICMPv6)
        |
        v
-[TCP/UDP Header]  -> Port (IANA: 80=HTTP, 443=HTTPS, 3306=MySQL, 6379=Redis)
+[TCP/UDP Header]  -> Port Hint (80=HTTP, 443=TLS, 3306=MySQL, 5432=PostgreSQL, 6379=Redis)
 ```
 
-> [!WARNING]
-> **Common Fallacy**: "If port is 8080 or 80, the payload is guaranteed to be HTTP/1.1."  
-> Modern systems frequently run gRPC (HTTP/2), WebSockets, or custom binary framing over ports 80 and 8080. Tracers must perform payload inspection / framing validation rather than relying solely on IANA port mappings.
+> **주의**: 포트 `8080`이나 `80`이라고 해서 항상 HTTP/1.1 평문은 아닙니다(HTTP/2, gRPC, WebSocket, 커스텀 이진 프로토콜 공존). [`kray/proto/detector.py`](../../kray/proto/detector.py)는 포트 힌트보다 실제 페이로드 매직 바이트(`PRI * HTTP/2.0`, TLS Record `0x16 0x03`, RESP `+`/`*`/`$` 등)를 우선 판별합니다.
 
 ---
 
-## 2. Core Protocol Number Registry (Layer 3/4)
+## 2. L3/L4 핵심 프로토콜 번호와 `kray` 커널 처리
 
-| Value (Dec) | Keyword | Protocol Name | RFC Reference | eBPF Handling |
-| :--- | :--- | :--- | :--- | :--- |
-| `1` | ICMP | Internet Control Message Protocol | RFC 792 | Echo request/reply, unreachable type/code parsing |
-| `6` | TCP | Transmission Control Protocol | RFC 9293 | Full state machine & sequence tracking |
-| `17` | UDP | User Datagram Protocol | RFC 768 | Length check, DNS/QUIC payload dispatch |
-| `58` | ICMPv6 | ICMP for IPv6 | RFC 4443 | Neighbor Discovery, Echo |
-| `132` | SCTP | Stream Control Transmission Protocol | RFC 4960 | Multi-streaming transport |
-
----
-
-## 3. Standard Well-Known & Registered Ports (Layer 7 Dispatch)
-
-| Port (TCP/UDP) | Keyword | Application Protocol | Dissector Logic |
-| :--- | :--- | :--- | :--- |
-| `53` | DNS | Domain Name System (RFC 1035) | Extract query type, domain name, response code |
-| `80` | HTTP | Hypertext Transfer Protocol | Scan for `GET`, `POST`, `HTTP/1.1`, headers |
-| `443` | HTTPS | HTTP over TLS | TLS Record parser (SNI extraction) + Uprobe fallback |
-| `3306` | MySQL | MySQL Database Protocol | Packet length + sequence ID + command byte (`COM_QUERY`) |
-| `5432` | PostgreSQL | PostgreSQL Frontend/Backend | Startup message, query type (`'Q'`), ready for query |
-| `6379` | REDIS | REdis Serialization Protocol (RESP) | Simple strings (`+`), Errors (`-`), Integers (`:`), Bulk (`$`) |
-| `8080` / `8443` | HTTP-Alt | Alternate Web / Microservices | Same as port 80/443 |
-| `9090` | Prometheus | Metrics Scrape Endpoint | HTTP text/plain metrics exposition parser |
+| 번호 | 프로토콜 | RFC | `kray` 커널 모듈 (`progs/`) |
+| :-: | :--- | :--- | :--- |
+| `1` | ICMP | RFC 792 | [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c) (`kprobe/icmp_rcv`) |
+| `6` | TCP | RFC 9293 | [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c) + [`tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c) |
+| `17` | UDP | RFC 768 | [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c) (`udp_rcv`/`udpv6_rcv`/`udp_sendmsg`) |
+| `58` | ICMPv6 | RFC 4443 | [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c) (`ipv6_rcv` 확장 헤더 언롤링) |
+| `-` | ARP (`0x0806`) / AF_UNIX | RFC 826 / `unix(7)` | `kprobe/arp_rcv` (`L3`), `unix_stream_recvmsg`/`sendmsg` (`L4`) |
 
 ---
 
-## 4. eBPF Integration Guideline
-* **Use Fast BPF Map Lookup**: Store port-to-dissector function pointers in a `BPF_MAP_TYPE_PROG_ARRAY` for tail-calls.
-* **Never Hardcode Fixed Structs**: Dynamic application traffic often overrides IANA defaults (e.g. Redis on 16379, HTTP on 3000). Support dynamic port configuration via user daemon configuration maps.
+## 3. 사용자 공간 단일 정본 포트 레지스트리 (`kray proto ports`)
+
+- 전체 포트 매핑과 `22`종 핵심 / `30`종 전체 카탈로그 정의는 [`_PROTOCOL_SPECS`](../../kray/proto/catalog.py#L114) 한 곳에서만 관리합니다.
+- 터미널에서 즉시 확인: `kray proto ports` 또는 `kray proto list --json`.
+- 커널 추적 시 비표준 포트(예: `18080`, `3000`, `16379`)는 `-p <포트>` 또는 `-p 0`(전체 포트)으로 커널 재컴파일 없이 `runtime_config_map`을 통해 동적 지정합니다.

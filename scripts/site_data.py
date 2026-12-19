@@ -323,9 +323,13 @@ def _load_learning_chapters(repo_root: Path) -> list[dict[str, Any]]:
             elif line.startswith("## "):
                 headings.append(line[3:].strip())
         rel_path = f"docs/learning/{md_path.name}"
+        order = int(md_path.name[:2])
+        is_handson = "handson" in md_path.stem or order >= 5
         chapters.append({
             "id": md_path.stem,
-            "order": int(md_path.name[:2]),
+            "order": order,
+            "part": "handson" if is_handson else "theory",
+            "part_label": "Part 2 · 따라치기 실습" if is_handson else "Part 1 · 이론적 토대",
             "title": title,
             "summary": summary,
             "headings": headings,

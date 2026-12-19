@@ -1,56 +1,40 @@
-# Linux Kernel Scheduler (L6) & Lock Contention Subsystems
+# 리눅스 커널 스케줄러(`L6`) 및 락 경합 서브시스템 (`kray` 구현 정본)
 
-> **Target Kernel Files**: `kernel/sched/core.c`, `kernel/futex/core.c`, `kernel/locking/mutex.c`  
-> **Key Metrics**: Runqueue Latency, Context Switching, CPU Migration, Futex Contention  
-
----
-
-## 1. Scheduler States & Latency Attribution
-
-In microservices, network latency anomalies are frequently caused not by network congestion, but by **CPU starvation or thread scheduling delays**.
-
-```
-[Packet Queued to Socket]
-          |
-          v
-   wake_up_interruptible()
-          |
-          +-----> [sched_waking] (Waker records timestamp T0)
-          |
-          +-----> [sched_wakeup] (Target placed on Runqueue at T1)
-          |
-          |       <--- Runqueue Queueing Latency (T2 - T1) --->
-          v
-   [sched_switch] (Target task assigned CPU core at T2)
-          |
-          v
-   Application executes read() / epoll_wait() resumes
-```
-
-### 1.1 eBPF Tracing Formula
-* **Runqueue Latency**:
-
-```math
-\text{Latency}_{\text{runqueue}} = \text{Time}(\texttt{sched\_switch into PID}) - \text{Time}(\texttt{sched\_wakeup on PID})
-```
-
-* **CPU Migration Penalty**:
-  If the previous CPU of the task $`\neq`$ current CPU, cache lines (L1/L2 data caches) are invalidated, resulting in a 2–5$`\mu`$s memory stall during initial packet processing.
+> **대상 커널 소스**: `kernel/sched/core.c`, `kernel/futex/core.c`  
+> **`kray v2.0.3` 구현 위치**: [`progs/tracer_l6_sched.bpf.c`](../../progs/tracer_l6_sched.bpf.c) (`6`개 트레이스포인트 · `pending_handoff_map` 64슬롯 링)
 
 ---
 
-## 2. Fast Userspace Mutex (Futex) Contention
+## 1. 스케줄러 상태 전이와 런큐 지연 (`runqlat`)
 
-When an application thread wakes up to handle an incoming request, it frequently contends on an application-level mutex (e.g. database connection pool lock, session store lock).
+네트워크가 정상이어도 CPU 포화, `cgroup v2 cpu.max` 스로틀링, 또는 워커 스레드 풀 핸드오프 대기 때문에 꼬리 지연이 급증합니다.
 
-### 2.1 Syscall Tracepoints
-* `tracepoint/syscalls/sys_enter_futex`: Thread fails to acquire userspace fast atomic lock and traps into kernel space to sleep.
-* `tracepoint/syscalls/sys_exit_futex`: Thread is woken by lock owner and resumes execution.
+```text
+[패킷 수신 / 워커 큐 적재]
+          |
+          +-----> tracepoint/sched/sched_waking  (깨우는 스레드에서 대상 TID로 O(1) 문맥 전파)
+          |
+          +-----> tracepoint/sched/sched_wakeup  (대상 스레드가 실행 대기열 Runqueue에 진입: T1)
+          |
+          |       <--- 런큐 대기 지연: runqlat = T2 - T1 --->
+          v
+   tracepoint/sched/sched_switch (대상 스레드가 실제 CPU 코어 점유: T2)
+          |
+          v
+   애플리케이션 스레드 실행 재개 (Off-CPU 누적 acc_off_cpu_ns 정산)
+```
 
-### 2.2 Telemetry Bitmask Representation
-In the Kray event model:
-* `layer_type == 3` (OS/Kernel Event), `call_depth == 8`:
-  * `ip >> 16`: Lock wait duration in nanoseconds.
-  * `(ip >> 8) & 0xff`: Previous CPU ID.
-  * `ip & 0xff`: Target CPU ID.
-  * Formatted output: `[futex:12.4us cpu:2->3 MIGRATED]`
+- **코어 이주(CPU Migration) 패널티**: 이전 실행 코어(`prev_cpu_id`)와 새 코어(`target_cpu_id`)가 다르면 L1/L2 캐시 라인이 무효화됩니다.
+- **자기 관측 오염 방지**: `bpf_ringbuf_submit()`이 사용자 공간 데몬을 깨울 때 `sched_waking`이 데몬으로 `req_id`를 넘기지 않도록, [`sched_waking`](../../progs/tracer_l6_sched.bpf.c#L155-L176)은 16바이트 `comm` 비교로 `kray-daemon`/`tracer_daemon`을 명시 제외합니다.
+
+---
+
+## 2. Fast Userspace Mutex (`futex`) 락 경합과 64슬롯 무잠금 핸드오프
+
+- `tracepoint/syscalls/sys_enter_futex` / `sys_exit_futex`: 사용자 공간 원자적 락 획득에 실패해 커널 수면에 들어간 대기 시간과, 워커 깨움(`FUTEX_WAKE`) 시점의 64슬롯 무잠금 FIFO 링([`pending_handoff_map`](../../progs/kray_maps.h#L24)) 적재·인출을 추적합니다.
+- **이벤트 인코딩 ([`progs/kray_abi.h`](../../progs/kray_abi.h#L136-L144))**:
+  - `layer_type == 3` (`LAYER_USER_ENTRY`), `call_depth == 8` (`OSI_L6_PRE_COMPUTE`):
+  - `ip >> 16`: `futex` 대기 시간(ns)
+  - `(ip >> 8) & 0xff`: 이전 CPU ID
+  - `ip & 0xff`: 실행 CPU ID (`prev != target` 시 `MIGRATED` 표시)
+  - 출력 형식: `[futex:12.4us cpu:2->3 MIGRATED]`

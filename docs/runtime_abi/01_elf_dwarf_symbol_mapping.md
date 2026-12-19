@@ -1,60 +1,23 @@
-# Userspace ELF, DWARF & ABI Calling Conventions (Layer 7 & Code Interface)
+# 사용자 공간 ELF · DWARF 심볼 해석 및 ABI 호출 규약 (`L7` 경계)
 
-> **Target Standards**: System V AMD64 ABI, ARM64 Procedure Call Standard, DWARF Debugging Standard v4/v5  
-> **Key Objective**: Mapping wire events to exact source code lines and functions  
-
----
-
-## 1. ELF Binary Sections & Symbol Resolution
-
-To trace user-space application code using `uprobe` / `uretprobe`:
-1. **ELF Header Parsing**: Read binary headers (`/proc/<pid>/exe`).
-2. **Symbol Tables**:
-   * `.symtab` (Static Symbol Table): Stripped in production releases.
-   * `.dynsym` (Dynamic Symbol Table): Contains exported symbols, shared library hooks (e.g. `SSL_read`, `malloc`).
-3. **DWARF Debug Information (`.debug_info`, `.debug_line`)**:
-   * Contains the mapping between memory instruction pointers (`rip`) and source file paths/line numbers:
-
-```math
-\text{Instruction Pointer (RIP)} \longrightarrow (\texttt{server.cpp},\, \text{Line 142})
-```
+> **대상 표준**: System V AMD64 ABI, ARM64 Procedure Call Standard (AAPCS64), DWARF v4/v5  
+> **`kray v2.0.3` 실제 구현 위치**: [`daemon/daemon_preflight.h`](../../daemon/daemon_preflight.h) (`.symtab`/`.dynsym` 자동 오프셋 해석), [`daemon/daemon_elf_ehframe.h`](../../daemon/daemon_elf_ehframe.h) (`AArch64` `.eh_frame` FDE 함수 경계 복원), [`kray/symbolicator/`](../../kray/symbolicator/elf_parser.py) (`/proc/<pid>/maps` PIE/ASLR 역매핑 및 DWARF 소스 추출).
 
 ---
 
-## 2. ABI Calling Conventions Matrix
+## 1. ELF 심볼 테이블과 DWARF 역매핑
 
-When a uprobe traps into an eBPF handler, function parameters reside in hardware registers:
-
-| Architecture | 1st Param | 2nd Param | 3rd Param | 4th Param | 5th Param | 6th Param | Return Value |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **x86_64 System V** | `rdi` | `rsi` | `rdx` | `rcx` | `r8` | `r9` | `rax` |
-| **ARM64 (AArch64)** | `x0` | `x1` | `x2` | `x3` | `x4` | `x5` | `x0` |
-| **Go 1.17+ ABIInternal**| `rax` | `rbx` | `rcx` | `rdi` | `rsi` | `r8` | `rax`, `rbx` |
-| **Go < 1.17 (ABI0)** | On Stack | On Stack | On Stack | On Stack | On Stack | On Stack | On Stack |
-
-### 2.1 Accessing Parameters via eBPF `struct pt_regs`
-```c
-SEC("uprobe/SSL_write")
-int BPF_UPROBE(probe_ssl_write, void *ssl, const void *buf, int num)
-{
-    // Under x86_64:
-    // PT_REGS_PARM1(ctx) = rdi (ssl)
-    // PT_REGS_PARM2(ctx) = rsi (buf)
-    // PT_REGS_PARM3(ctx) = rdx (num)
-    uint32_t len = (uint32_t)num;
-    // ...
-    return 0;
-}
-```
+1. **`.symtab` (정적 심볼 테이블)**: 디버그/비스트립 네이티브 바이너리 함수명(`-b <bin> -s <sym>`)의 파일 오프셋 해석.
+2. **`.dynsym` (동적 심볼 테이블)**: 스트립된 공유 라이브러리(`.so`)의 공개 심볼 자동 해석.
+3. **`.eh_frame` / `.eh_frame_hdr` (`PT_GNU_EH_FRAME`)**: 스트립된 AArch64 C/C++ 바이너리에서도 FDE(`pc_begin`, `pc_range`)로 함수 경계를 복원해 예외 안전 `RET` 오프셋 Uprobe를 부착합니다([03_aarch64_unwind_safe_uprobes_and_eh_frame.md](03_aarch64_unwind_safe_uprobes_and_eh_frame.md)).
+4. **`/proc/<pid>/maps` & DWARF `.debug_line`**: PIE/ASLR 실행 시 가상 주소(`IP`)를 파일 상대 오프셋(`IP - vma_start + file_off`)으로 환산해 소스 파일·줄 번호로 매핑합니다.
 
 ---
 
-## 3. Position-Independent Executables (PIE) & ASLR Base Offsets
+## 2. 아키텍처별 호출 규약 (참고 표)
 
-* Modern binaries are compiled with `-fPIE` (Position Independent Executable).
-* Base addresses are randomized at runtime via Address Space Layout Randomization (ASLR).
-* When calculating uprobe attachment addresses:
-
-```math
-\text{Target Virtual Address} = \text{ASLR Base Address from } \texttt{/proc/<pid>/maps} + \text{ELF Symbol Offset}
-```
+| 아키텍처 | 1~6번 인자 레지스터 | 반환값 | `kray v2.0.3` 지원 상태 |
+| :--- | :--- | :--- | :--- |
+| **x86_64 System V** | `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` | `rax` | **완전 지원** (커널 `uprobe` + `uretprobe`) |
+| **ARM64 (AArch64)** | `x0`~`x5` | `x0` | **완전 지원** (`uprobe` + `.eh_frame` 기반 언와인드 안전 `trace_uprobe_ret_insn`) |
+| **Go ABIInternal** | `rax`, `rbx`, `rcx`, `rdi`, `rsi`, `r8` | `rax`, `rbx` | **이론 참고 전용** (Go `runtime.g` 코루틴 추적은 `ADR-01`·`ADR-02` 범위 밖) |

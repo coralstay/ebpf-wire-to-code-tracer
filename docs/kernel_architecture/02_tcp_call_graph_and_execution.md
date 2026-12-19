@@ -1,95 +1,59 @@
-# Linux Kernel TCP Call-Graph & Execution Path Ordering
+# 리눅스 커널 TCP 호출 그래프와 물리적 인과 순서
 
-> **Target Kernel Files**: `net/ipv4/tcp.c`, `net/ipv4/tcp_output.c`, `net/ipv4/tcp_input.c`, `net/core/dev.c`  
-> **Key Insight**: Synchronous syscall execution vs asynchronous NIC queue dispatch  
-
----
-
-## 1. Transmit (TX) Call-Graph & Causal Ordering
-
-Understanding the exact sequence of kernel function invocations is critical for preventing causality inversion bugs in simulation harnesses and trace collectors.
-
-```
-Userspace Application
-       |
-       | sys_write() / sys_sendto() [L5 Syscall Entry]
-       v
-+------------------------------------------------------------------------+
-| 1. tcp_sendmsg(sk, msg, size) [L4 TCP Entry]                           |
-|    - Copies user iovec bytes into sk_buff write_queue                  |
-|    - Calls tcp_push() -> __tcp_push_pending_frames()                   |
-+------------------------------------------------------------------------+
-       |
-       v
-+------------------------------------------------------------------------+
-| 2. tcp_write_xmit(sk, mss_now, ...) [L4 TCP Core]                      |
-|    - Evaluates Congestion Window (cwnd) and Receiver Window (rwnd)     |
-|    - Builds TCP Header (seq, ack, flags)                               |
-+------------------------------------------------------------------------+
-       |
-       v
-+------------------------------------------------------------------------+
-| 3. __tcp_transmit_skb(sk, skb, ...) -> ip_queue_xmit() [L3 IP]        |
-|    - Prepends IP Header (src_ip, dst_ip, TTL, Checksum)                |
-+------------------------------------------------------------------------+
-       |
-       v
-+------------------------------------------------------------------------+
-| 4. dev_queue_xmit(skb) -> dev_hard_start_xmit() [L2 Net Device]        |
-|    - Triggers `tracepoint/net/net_dev_xmit`                            |
-|    - Hands SKB to NIC driver TX Ring Buffer (DMA to physical wire)     |
-+------------------------------------------------------------------------+
-       |
-       v
-+------------------------------------------------------------------------+
-| 5. Return from tcp_sendmsg() [kretprobe__tcp_sendmsg]                  |
-|    - Returns written bytes (size) to userspace                         |
-+------------------------------------------------------------------------+
-       |
-       v
-Application resumes execution (sys_write returned)
-```
+> **대상 커널 소스**: `net/ipv4/tcp.c`, `net/ipv4/tcp_output.c`, `net/ipv4/tcp_input.c`, `net/core/dev.c`  
+> **`kray v2.0.3` 적용 지점**: [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c), [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c), [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c)
 
 ---
 
-## 2. The Causality Rule: `net_dev_xmit` occurs BEFORE `kretprobe__tcp_sendmsg`
+## 1. 송신(TX) 호출 그래프와 인과 순서 불변식
 
-In Linux TCP:
-1. `tcp_sendmsg` synchronously attempts to push SKBs down to the device driver via `tcp_write_xmit` → `dev_queue_xmit`.
-2. Therefore, the network device transmit tracepoint (`net_dev_xmit`) fires **INSIDE** the execution context of `tcp_sendmsg`.
-3. The return probe (`kretprobe__tcp_sendmsg`) fires **AFTER** the packet has already been queued to the network driver.
+리눅스 TCP 송신 경로는 시스템 호출 문맥 안에서 동기적으로 하위 계층을 호출합니다.
 
-> [!IMPORTANT]
-> A harness or tracer that emits `kretprobe__tcp_sendmsg` BEFORE `net_dev_xmit` violates kernel physics. Doing so causes downstream analysis tools to falsely report that user code completed before the network write happened.
+```text
+사용자 공간 애플리케이션 (write() / sendto())
+       |
+       v
+1. kprobe/tcp_sendmsg [L4.5/L5 송신 진입 -> L7 App Processing Gap(recv->send) 정산]
+       |  사용자 버퍼를 sk_buff write_queue로 복사 후 tcp_push() 호출
+       v
+2. tcp_write_xmit() -> kprobe/__tcp_transmit_skb [L4 TCP 헤더 생성·cwnd 검사]
+       |
+       v
+3. ip_queue_xmit() -> kprobe/ip_output [L3 IP 헤더·라우팅]
+       |
+       v
+4. dev_queue_xmit() -> tracepoint/net/net_dev_queue -> tracepoint/net/net_dev_xmit [L2 Qdisc/NIC 송신]
+       |
+       v
+5. kretprobe/tcp_sendmsg [L5 송신 복귀 — sk_sndbuf 역압 대기 포함]
+       |
+       v
+애플리케이션 복귀
+```
+
+- **물리 인과 불변식**: `tracepoint/net/net_dev_xmit`은 `tcp_sendmsg()` 실행 **내부**에서 발생하므로, 타임스탬프와 이벤트 순서상 항상 `kretprobe__tcp_sendmsg`보다 먼저 기록됩니다.
 
 ---
 
-## 3. Receive (RX) Call-Graph & SoftIRQ Handoff
+## 2. 수신(RX) 호출 그래프와 SoftIRQ ➔ 프로세스 문맥 인계
 
-```
-NIC DMA -> Physical Ring Buffer
+```text
+NIC DMA -> 물리 수신 링버퍼
        |
        v
-+------------------------------------------------------------------------+
-| 1. Hard IRQ (Hardware Interrupt)                                       |
-|    - Disables NIC interrupts, raises NET_RX_SOFTIRQ                    |
-+------------------------------------------------------------------------+
+[1. XDP 고속 경로 (-i <iface> 지정 시) / Hard IRQ -> NET_RX_SOFTIRQ]
        |
        v
-+------------------------------------------------------------------------+
-| 2. SoftIRQ: net_rx_action() -> napi_poll() [Interrupt Context]         |
-|    - Reads SKB from NIC ring buffer                                    |
-|    - Triggers `tracepoint/net/net_dev_queue` / `netif_receive_skb`     |
-|    - Passes to ip_rcv() -> tcp_v4_rcv()                                |
-|    - Enqueues SKB to socket receive queue: sk->sk_data_ready()         |
-|    - Wakes up sleeping application thread: wake_up_interruptible()     |
-+------------------------------------------------------------------------+
+[2. SoftIRQ: net_rx_action() -> napi_poll() (인터럽트 문맥)]
+  - xdp_ingress_filter (XDP 지정 시) 또는 tracepoint/net/netif_receive_skb [L2 진입 · req_id 채번]
+  - kprobe/ip_rcv / ipv6_rcv [L3 라우팅 · Netfilter]
+  - kprobe/tcp_v4_rcv / tcp_v6_rcv [L4 TCP 수신 · tcp_rcv_ts 기록]
+  - sk_buff를 소켓 수신 큐(sk_rcvbuf)에 적재하고 wake_up_interruptible() 호출
+  (참고: tracepoint/net/net_dev_queue는 송신 전용이며 수신 경로에서 발화하지 않습니다.)
        |
        v
-+------------------------------------------------------------------------+
-| 3. Application Thread Context (Process Context)                        |
-|    - sys_read() / sys_recvfrom() wakes up                              |
-|    - tcp_recvmsg() copies payload from sk_buff to user buffer          |
-|    - kfree_skb() frees packet memory                                   |
-+------------------------------------------------------------------------+
+[3. 프로세스 문맥 (애플리케이션 스레드 기상)]
+  - sched_waking -> sched_wakeup -> sched_switch [L6 런큐 대기 runqlat]
+  - kprobe/tcp_recvmsg [L4.5 sk_rcvbuf 체류 시간 dwell_ns = now - tcp_rcv_ts 산출]
+  - skb_copy_datagram_iter [L5 커널->사용자 복사 및 페이지 폴트]
 ```
