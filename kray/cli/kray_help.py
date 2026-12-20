@@ -5,7 +5,7 @@
 # license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
-# updated_date: '2026-12-12'
+# updated_date: '2026-12-20'
 # ---
 # [왜] 독립 설치형 대표 명령어 `kray`는 저장소·랩 중심 배너 대신 프로덕션 운영자가 즉시
 #   파악할 수 있는 간결한 POSIX/clig.dev 매뉴얼(stdout 전용, stderr 0B, NO_COLOR 대응)을
@@ -44,11 +44,12 @@ def print_kray_usage(exit_code: int = EX_OK) -> int:
     pal = ColorPolicy.palette_for(sys.stdout)
     bold, cyan, reset = pal.bold, pal.cyan, pal.reset
     print(f"{cyan}{bold}kray {VERSION}{reset} — eBPF 7-Layer Wire-to-Code Latency Tracer & Protocol Inspector\n")
-    print(f"{bold}USAGE{reset}")
+    print(f"{bold}USAGE:{reset}")
     print("  kray [--host <ssh-host>] [--daemon <path>] <COMMAND> [OPTIONS]\n")
-    print(f"{bold}GLOBAL OPTIONS{reset}")
+    print(f"{bold}GLOBAL OPTIONS:{reset}")
     print("  --host <ssh-host>      Run live kernel commands against a remote Linux host via SSH")
     print("  --daemon <path>        Explicit path to kray-daemon / tracer_daemon binary")
+    print("  --json, --format       Emit machine-readable JSON or NDJSON on supporting subcommands")
     print("  -h, --help             Show this help message and exit")
     print("  -V, --version          Show version information and exit\n")
     print(f"{bold}PRODUCTION COMMANDS{reset}")
@@ -75,12 +76,17 @@ def print_kray_usage(exit_code: int = EX_OK) -> int:
     )
     for name, desc in lab_cmds:
         print(f"  {name:<40} {desc}")
-    print(f"\n{bold}EXAMPLES{reset}")
+    print(f"\n{bold}EXAMPLES:{reset}")
     print("  sudo kray trace --always-on -p 8080 -m 10000 -d 10")
     print("  kray --host ebpf-wire-to-code-tracer trace --always-on -p 8080 -j")
     print("  kray doctor --host ebpf-wire-to-code-tracer --json")
-    print("  kray proto inspect http2")
+    print("  kray proto list --json")
     print("  eval \"$(kray completion zsh)\"")
+    print(f"\n{bold}EXIT CODES:{reset}")
+    print("  0    Success")
+    print("  1    Runtime or remote execution error")
+    print("  2    Invalid CLI option or argument (64 = BSD EX_USAGE)")
+    print("  141  Closed stdout pipe (SIGPIPE)")
     return exit_code
 
 
