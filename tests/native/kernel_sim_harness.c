@@ -237,11 +237,9 @@ int sim_test_percpu_template_poisoning(u32 polluted_cpu, u32 clean_cpu)
 /* ============================================================================
  * Focus Area 2: BPF Map Capacity (max_entries), True LRU vs Strict Hash, & Flags
  * ============================================================================ */
-int sim_test_map_capacity_and_flags(void)
+static int sim_test_map_update_flags(void)
 {
     sim_reset_all();
-
-    /* 1. Test BPF_NOEXIST (BPF_F_NO_EXIST), BPF_EXIST (BPF_F_EXIST), BPF_ANY & invalid flags */
     u32 tid_key = 4242;
     u32 missing_key = 9999;
     struct tid_ctx_t val1 = {};
@@ -249,35 +247,34 @@ int sim_test_map_capacity_and_flags(void)
     val1.req_id = 0x1111ULL;
     val2.req_id = 0x2222ULL;
 
-    /* Updating non-existent key with BPF_EXIST must fail with KRAY_ERR_ENOENT (-2) */
     if (bpf_map_update_elem(&active_ctx_map, &missing_key, &val1, BPF_EXIST) != KRAY_ERR_ENOENT)
         return -1;
-
-    /* Inserting new key with BPF_NOEXIST (BPF_F_NO_EXIST) must succeed (0) */
     if (bpf_map_update_elem(&active_ctx_map, &tid_key, &val1, BPF_F_NO_EXIST) != 0)
         return -2;
-
-    /* Re-inserting existing key with BPF_F_NO_EXIST must fail with KRAY_ERR_EEXIST (-17) and preserve val1 */
     if (bpf_map_update_elem(&active_ctx_map, &tid_key, &val2, BPF_F_NO_EXIST) != KRAY_ERR_EEXIST)
         return -3;
     struct tid_ctx_t *looked = bpf_map_lookup_elem(&active_ctx_map, &tid_key);
     if (!looked || looked->req_id != 0x1111ULL)
         return -4;
-
-    /* Updating existing key with BPF_EXIST must succeed (0) and overwrite with val2 */
     if (bpf_map_update_elem(&active_ctx_map, &tid_key, &val2, BPF_EXIST) != 0)
         return -5;
     looked = bpf_map_lookup_elem(&active_ctx_map, &tid_key);
     if (!looked || looked->req_id != 0x2222ULL)
         return -6;
-
-    /* Invalid flag (> BPF_EXIST) or NULL key/val must return KRAY_ERR_EINVAL (-22) */
     if (bpf_map_update_elem(&active_ctx_map, &tid_key, &val2, 99ULL) != KRAY_ERR_EINVAL)
         return -7;
     if (bpf_map_update_elem(&active_ctx_map, NULL, &val2, BPF_ANY) != KRAY_ERR_EINVAL)
         return -8;
+    return 0;
+}
 
-    /* 2. Test strict capacity limit (-E2BIG = -7) when non-LRU hash table reaches max_entries */
+static int sim_test_strict_hash_and_lru(void)
+{
+    struct tid_ctx_t val1 = {};
+    struct tid_ctx_t val2 = {};
+    val1.req_id = 0x1111ULL;
+    val2.req_id = 0x2222ULL;
+
     sim_reset_all();
     __sim_cap_active_ctx_map    = 4;
     __sim_is_lru_active_ctx_map = 0; /* Strict BPF_MAP_TYPE_HASH mode */
@@ -287,16 +284,13 @@ int sim_test_map_capacity_and_flags(void)
         if (bpf_map_update_elem(&active_ctx_map, &k, &v, BPF_ANY) != 0)
             return -9;
     }
-    /* 5th distinct key must fail with KRAY_ERR_E2BIG (-7) */
     u32 fifth_key = 5;
     if (bpf_map_update_elem(&active_ctx_map, &fifth_key, &val1, BPF_ANY) != KRAY_ERR_E2BIG)
         return -10;
-    /* Updating an existing key (k=2) when full must still succeed (0) */
     u32 second_key = 2;
     if (bpf_map_update_elem(&active_ctx_map, &second_key, &val2, BPF_EXIST) != 0)
         return -11;
 
-    /* 3. Test True LRU eviction in BPF_LRU_HASH (accessing key=1 protects it from eviction!) */
     sim_reset_all();
     __sim_cap_active_ctx_map    = 4;
     __sim_is_lru_active_ctx_map = 1; /* True LRU mode */
@@ -306,20 +300,21 @@ int sim_test_map_capacity_and_flags(void)
         if (active_ctx_map.update(&k, &v) != 0)
             return -12;
     }
-    /* Touch key=1 via lookup so key=2 becomes the Least Recently Used entry */
     u32 hot_key = 1;
     u32 cold_key = 2;
     if (active_ctx_map.lookup(&hot_key) == NULL)
         return -13;
-    /* Insert key=5: must evict cold_key (2), NOT hot_key (1)! */
     if (active_ctx_map.update(&fifth_key, &val1) != 0)
         return -14;
     if (active_ctx_map.lookup(&hot_key) == NULL)
-        return -15; /* Failed: round-robin evicted hot_key (1)! */
+        return -15;
     if (active_ctx_map.lookup(&cold_key) != NULL)
-        return -16; /* Failed: cold_key (2) was not evicted! */
+        return -16;
+    return 0;
+}
 
-    /* 4. Verify real max_entries > 256 (e.g. 300 concurrent entries in active_ctx_map) without eviction */
+static int sim_test_high_capacity_300(void)
+{
     sim_reset_all();
     for (u32 k = 1; k <= 300; k++) {
         struct tid_ctx_t v = {};
@@ -332,9 +327,19 @@ int sim_test_map_capacity_and_flags(void)
         if (!p || p->req_id != k)
             return -18;
     }
-
     sim_reset_all();
     return 0;
+}
+
+int sim_test_map_capacity_and_flags(void)
+{
+    int rc = sim_test_map_update_flags();
+    if (rc != 0)
+        return rc;
+    rc = sim_test_strict_hash_and_lru();
+    if (rc != 0)
+        return rc;
+    return sim_test_high_capacity_300();
 }
 
 /* ============================================================================

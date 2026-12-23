@@ -264,12 +264,8 @@ static void trigger_loopback_followup(int port) {
     }).detach();
 }
 
-int main(int argc, char **argv) {
-    ::signal(SIGPIPE, SIG_IGN);
-    int port = 8080;
-    bool fast_storage = false;
-    bool run_once = false;
-
+static int parse_mock_server_args(
+    int argc, char **argv, int &port, bool &fast_storage, bool &run_once) {
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--port" && i + 1 < argc) {
@@ -290,9 +286,10 @@ int main(int argc, char **argv) {
             }
         }
     }
+    return 0;
+}
 
-    pin_current_thread_to_cpu(0);
-
+static void *load_mock_crypto_library(int argc, char **argv) {
     void *lib_handle = nullptr;
     if (argc > 0 && argv[0]) {
         std::string bin_path(argv[0]);
@@ -308,13 +305,15 @@ int main(int argc, char **argv) {
     if (lib_handle) {
         g_verify_fn = reinterpret_cast<VerifyTokenFn>(::dlsym(lib_handle, "verify_request_token"));
     }
+    return lib_handle;
+}
 
+static int open_loopback_listen_socket(int port) {
     int srv_fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (srv_fd < 0) {
         std::perror("socket");
-        return 1;
+        return -1;
     }
-
     int opt = 1;
     ::setsockopt(srv_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
@@ -326,11 +325,139 @@ int main(int argc, char **argv) {
     if (::bind(srv_fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
         std::perror("bind");
         ::close(srv_fd);
-        return 1;
+        return -1;
     }
     if (::listen(srv_fd, 64) < 0) {
         std::perror("listen");
         ::close(srv_fd);
+        return -1;
+    }
+    return srv_fd;
+}
+
+static bool has_any_substring(const std::string &haystack, const char *a, const char *b, const char *c) {
+    if (a && haystack.find(a) != std::string::npos) return true;
+    if (b && haystack.find(b) != std::string::npos) return true;
+    if (c && haystack.find(c) != std::string::npos) return true;
+    return false;
+}
+
+static bool peek_and_read_client_request(int cli_fd, bool fast_storage, std::string &out_parsed) {
+    struct pollfd pfd{};
+    pfd.fd = cli_fd;
+    pfd.events = POLLIN;
+    (void)::poll(&pfd, 1, 50);
+
+    char peek_buf[512] = {};
+    ssize_t peek_n = ::recv(cli_fd, peek_buf, sizeof(peek_buf) - 1, MSG_PEEK);
+    std::string peek_uri(peek_buf, (peek_n > 0) ? static_cast<size_t>(peek_n) : 0);
+
+    const bool is_normal_fast = (peek_uri.find("normal") != std::string::npos || fast_storage);
+    const bool is_rcvbuf_stall = has_any_substring(peek_uri, "rcvbuf_stall", "gc_pause", nullptr);
+    const bool is_page_fault = has_any_substring(peek_uri, "page_fault", "fsync_disk_mm", "mm_fault");
+
+    int queued_stall_ms = g_next_recv_stall_ms.exchange(0);
+    int stall_us = is_rcvbuf_stall ? 20000
+                                   : (queued_stall_ms > 0 ? queued_stall_ms * 1000
+                                                          : (is_normal_fast ? 0 : 1000));
+    if (stall_us > 0) {
+        ::usleep(static_cast<useconds_t>(stall_us));
+    }
+
+    size_t mmap_sz = 65536;
+    char *mmap_buf = static_cast<char *>(MAP_FAILED);
+    if (is_page_fault) {
+        mmap_buf = static_cast<char *>(
+            ::mmap(nullptr, mmap_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    }
+    char fallback_buf[4096];
+    char *read_target = (mmap_buf != MAP_FAILED) ? mmap_buf : fallback_buf;
+
+    ssize_t n = ::read(cli_fd, read_target, 4095);
+    bool ok = false;
+    if (n > 0) {
+        read_target[n] = '\0';
+        out_parsed = parse_http_request(read_target, static_cast<size_t>(n));
+        ok = true;
+    }
+    if (mmap_buf != MAP_FAILED) {
+        ::munmap(mmap_buf, mmap_sz);
+    }
+    return ok;
+}
+
+static void dispatch_authenticated_task(
+    int cli_fd, const std::string &parsed, bool fast_storage) {
+    const bool zero_futex = fast_storage || has_any_substring(parsed, "normal", "redos", "pure_alu");
+    const bool heavy_futex = has_any_substring(parsed, "futex", "convoy", "thundering_herd");
+    int futex_hold_us = zero_futex ? 0 : (heavy_futex ? 8000 : 2500);
+
+    if (futex_hold_us > 0) {
+        ::pthread_mutex_lock(&g_handoff_futex_mtx);
+    }
+    bool enqueued = false;
+    {
+        std::lock_guard<std::mutex> lk(g_queue_mtx);
+        if (g_task_queue.size() < kMaxTaskQueueSize) {
+            g_task_queue.push(RequestTask{cli_fd, parsed, fast_storage});
+            enqueued = true;
+        }
+    }
+    if (enqueued) {
+        g_queue_cv.notify_one();
+    } else {
+        ::close(cli_fd);
+    }
+    if (futex_hold_us > 0) {
+        ::usleep(static_cast<useconds_t>(futex_hold_us));
+        ::pthread_mutex_unlock(&g_handoff_futex_mtx);
+    }
+}
+
+static void handle_client_connection(int cli_fd, int port, bool fast_storage, bool run_once) {
+    struct timeval io_tv{};
+    io_tv.tv_sec = 2;
+    io_tv.tv_usec = 0;
+    ::setsockopt(cli_fd, SOL_SOCKET, SO_RCVTIMEO, &io_tv, sizeof(io_tv));
+    ::setsockopt(cli_fd, SOL_SOCKET, SO_SNDTIMEO, &io_tv, sizeof(io_tv));
+
+    std::string parsed;
+    if (!peek_and_read_client_request(cli_fd, fast_storage, parsed)) {
+        ::close(cli_fd);
+        return;
+    }
+    if (has_any_substring(parsed, "gc_pause", "rcvbuf_stall", nullptr)) {
+        g_next_recv_stall_ms.store(20);
+        if (!run_once) {
+            trigger_loopback_followup(port);
+        }
+    }
+    if (validate_auth_header(parsed)) {
+        dispatch_authenticated_task(cli_fd, parsed, fast_storage);
+    } else {
+        ::close(cli_fd);
+    }
+}
+
+int main(int argc, char **argv) {
+    ::signal(SIGPIPE, SIG_IGN);
+    int port = 8080;
+    bool fast_storage = false;
+    bool run_once = false;
+
+    int parse_rc = parse_mock_server_args(argc, argv, port, fast_storage, run_once);
+    if (parse_rc != 0) {
+        return parse_rc;
+    }
+
+    pin_current_thread_to_cpu(0);
+    void *lib_handle = load_mock_crypto_library(argc, argv);
+
+    int srv_fd = open_loopback_listen_socket(port);
+    if (srv_fd < 0) {
+        if (lib_handle) {
+            ::dlclose(lib_handle);
+        }
         return 1;
     }
 
@@ -346,108 +473,7 @@ int main(int argc, char **argv) {
             }
             break;
         }
-        struct timeval io_tv{};
-        io_tv.tv_sec = 2;
-        io_tv.tv_usec = 0;
-        ::setsockopt(cli_fd, SOL_SOCKET, SO_RCVTIMEO, &io_tv, sizeof(io_tv));
-        ::setsockopt(cli_fd, SOL_SOCKET, SO_SNDTIMEO, &io_tv, sizeof(io_tv));
-
-        /* Wait until ingress payload arrives in sk_receive_queue (tcp_v4_rcv complete),
-         * then peek at the URI via MSG_PEEK so fault injection is strictly conditional
-         * on the query parameter while /compute?input=normal runs a clean Fast Path. */
-        struct pollfd pfd{};
-        pfd.fd = cli_fd;
-        pfd.events = POLLIN;
-        (void)::poll(&pfd, 1, 50);
-
-        char peek_buf[512] = {};
-        ssize_t peek_n = ::recv(cli_fd, peek_buf, sizeof(peek_buf) - 1, MSG_PEEK);
-        std::string peek_uri(peek_buf, (peek_n > 0) ? static_cast<size_t>(peek_n) : 0);
-
-        const bool is_normal_fast = (peek_uri.find("normal") != std::string::npos || fast_storage);
-        const bool is_rcvbuf_stall = (peek_uri.find("rcvbuf_stall") != std::string::npos ||
-                                      peek_uri.find("gc_pause") != std::string::npos);
-        const bool is_page_fault = (peek_uri.find("page_fault") != std::string::npos ||
-                                    peek_uri.find("fsync_disk_mm") != std::string::npos ||
-                                    peek_uri.find("mm_fault") != std::string::npos);
-
-        int queued_stall_ms = g_next_recv_stall_ms.exchange(0);
-        int stall_us = is_rcvbuf_stall ? 20000
-                                       : (queued_stall_ms > 0 ? queued_stall_ms * 1000
-                                                              : (is_normal_fast ? 0 : 1000));
-        if (stall_us > 0) {
-            ::usleep(static_cast<useconds_t>(stall_us));
-        }
-
-        /* Only allocate an un-faulted demand-zero anonymous page when page_fault /
-         * fsync_disk_mm is requested; normal requests use the pre-faulted stack buffer (pf:0). */
-        size_t mmap_sz = 65536;
-        char *mmap_buf = static_cast<char *>(MAP_FAILED);
-        if (is_page_fault) {
-            mmap_buf = static_cast<char *>(
-                ::mmap(nullptr, mmap_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-        }
-        char fallback_buf[4096];
-        char *read_target = (mmap_buf != MAP_FAILED) ? mmap_buf : fallback_buf;
-
-        ssize_t n = ::read(cli_fd, read_target, 4095);
-        if (n > 0) {
-            read_target[n] = '\0';
-            std::string parsed = parse_http_request(read_target, static_cast<size_t>(n));
-            if (mmap_buf != MAP_FAILED) {
-                ::munmap(mmap_buf, mmap_sz);
-                mmap_buf = static_cast<char *>(MAP_FAILED);
-            }
-
-            if (parsed.find("gc_pause") != std::string::npos ||
-                parsed.find("rcvbuf_stall") != std::string::npos) {
-                g_next_recv_stall_ms.store(20);
-                if (!run_once) {
-                    trigger_loopback_followup(port);
-                }
-            }
-
-            bool auth_ok = validate_auth_header(parsed);
-            if (auth_ok) {
-                const bool zero_futex = (parsed.find("normal") != std::string::npos ||
-                                         parsed.find("redos") != std::string::npos ||
-                                         parsed.find("pure_alu") != std::string::npos ||
-                                         fast_storage);
-                const bool heavy_futex = (parsed.find("futex") != std::string::npos ||
-                                          parsed.find("convoy") != std::string::npos ||
-                                          parsed.find("thundering_herd") != std::string::npos);
-                int futex_hold_us = zero_futex ? 0 : (heavy_futex ? 8000 : 2500);
-
-                if (futex_hold_us > 0) {
-                    ::pthread_mutex_lock(&g_handoff_futex_mtx);
-                }
-                bool enqueued = false;
-                {
-                    std::lock_guard<std::mutex> lk(g_queue_mtx);
-                    if (g_task_queue.size() < kMaxTaskQueueSize) {
-                        g_task_queue.push(RequestTask{cli_fd, parsed, fast_storage});
-                        enqueued = true;
-                    }
-                }
-                if (enqueued) {
-                    g_queue_cv.notify_one();
-                } else {
-                    ::close(cli_fd);
-                }
-                if (futex_hold_us > 0) {
-                    ::usleep(static_cast<useconds_t>(futex_hold_us));
-                    ::pthread_mutex_unlock(&g_handoff_futex_mtx);
-                }
-            } else {
-                ::close(cli_fd);
-            }
-        } else {
-            if (mmap_buf != MAP_FAILED) {
-                ::munmap(mmap_buf, mmap_sz);
-            }
-            ::close(cli_fd);
-        }
-
+        handle_client_connection(cli_fd, port, fast_storage, run_once);
         if (run_once) {
             std::this_thread::sleep_for(std::chrono::milliseconds(80));
             break;

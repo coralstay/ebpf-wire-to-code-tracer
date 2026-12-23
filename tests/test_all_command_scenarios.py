@@ -608,31 +608,12 @@ class TestAllCommandScenarios(unittest.TestCase):
             self.assertTrue(line.startswith("{") and line.endswith("}"), f"Non-JSON line on stdout: {line}")
             self.assertIn('"req_id":', line)
 
-    def test_scen_105_documentation_consistency_and_clickable_links(self):
-        """Scenario 105: Enforce docs/code link integrity, zero symlink paths, strict #L bounds, filename-label parity & semantic symbol anchors."""
-        import re
-        doc_path = ROOT_DIR / "README.md"
-        ref_book_path = ROOT_DIR / "docs" / "COMPLETE_LEARNING_REFERENCE.md"
-        self.assertTrue(doc_path.exists(), "Missing unified master document: README.md")
-        self.assertTrue(ref_book_path.exists(), "Missing 10-book reference document: docs/COMPLETE_LEARNING_REFERENCE.md")
-        content = doc_path.read_text(encoding="utf-8")
-        self.assertIn("docs/COMPLETE_LEARNING_REFERENCE.md", content)
-        self.assertIn("GPL-2.0-only", content)
-        ref_content = ref_book_path.read_text(encoding="utf-8")
-        # 1. Verify all 10 consolidated Books and 5 verification scenarios exist in COMPLETE_LEARNING_REFERENCE.md
-        for required_token in [
-            "[Book I]", "[Book II]", "[Book III]", "[Book IV]", "[Book V]",
-            "[Book VI]", "[Book VII]", "[Book VIII]", "[Book IX]", "[Book X]",
-            "krayctl verify 1", "krayctl verify 5", "sk_rcvbuf",
-            "kernel-5.14.0-687.10.1.el9_8.0.1.src.rpm",
-            "Apple Virtualization.framework", "utmctl start", "Rocky-9.8-aarch64-minimal.iso",
-        ]:
-            self.assertIn(required_token, ref_content, f"COMPLETE_LEARNING_REFERENCE.md missing required token: {required_token}")
-        # 2. Verify no fragmented root .md files remain outside README.md
-        root_mds = [p.name for p in ROOT_DIR.glob("*.md")]
-        self.assertEqual(root_mds, ["README.md"], f"Expected only README.md in root, found: {root_mds}")
+    @staticmethod
+    def _is_active_non_bak(path: Path) -> bool:
+        return path.is_file() and not path.name.endswith(".bak") and ".bak." not in path.name
 
-        # 3. Collect all active docs + root & subdirectory code/test files (strictly excluding *.bak and historical 01..03 logs)
+    @classmethod
+    def _collect_doc_and_code_audit_files(cls, doc_path: Path, ref_book_path: Path) -> list[Path]:
         active_md_files = [doc_path, ref_book_path]
         docs_readme = ROOT_DIR / "docs" / "README.md"
         if docs_readme.is_file():
@@ -647,9 +628,9 @@ class TestAllCommandScenarios(unittest.TestCase):
         ):
             sub_dir = ROOT_DIR / "docs" / sub
             if sub_dir.is_dir():
-                for p in sorted(sub_dir.iterdir()):
-                    if p.is_file() and p.suffix == ".md" and not p.name.endswith(".bak") and ".bak." not in p.name:
-                        active_md_files.append(p)
+                active_md_files.extend(
+                    p for p in sorted(sub_dir.iterdir()) if cls._is_active_non_bak(p) and p.suffix == ".md"
+                )
         exp_dir = ROOT_DIR / "docs" / "experiment_archives"
         for exp_name in (
             "00_EXPERIMENT_AND_INTERACTION_MASTER_ARCHIVE.md",
@@ -660,28 +641,132 @@ class TestAllCommandScenarios(unittest.TestCase):
                 active_md_files.append(exp_p)
 
         code_exts = {".c", ".h", ".cpp", ".py"}
-        code_files = []
-        for p in sorted(ROOT_DIR.iterdir()):
-            if (
-                p.is_file()
-                and not p.name.endswith(".bak")
-                and ".bak." not in p.name
-                and p.suffix in code_exts
-            ):
-                code_files.append(p)
+        code_files = [p for p in sorted(ROOT_DIR.iterdir()) if cls._is_active_non_bak(p) and p.suffix in code_exts]
         for sub in ("progs", "daemon", "kray", "tests", "tests/native", "bin"):
             sub_dir = ROOT_DIR / sub
             if sub_dir.is_dir():
-                for p in sorted(sub_dir.iterdir()):
-                    if p.is_file() and not p.name.endswith(".bak") and ".bak." not in p.name and (p.name == "kray" or p.suffix in code_exts):
-                        code_files.append(p)
+                code_files.extend(
+                    p
+                    for p in sorted(sub_dir.iterdir())
+                    if cls._is_active_non_bak(p) and (p.name == "kray" or p.suffix in code_exts)
+                )
+        return active_md_files + code_files
 
-        # 4. Enforce all four invariants across active docs + code/test files
-        old_symlink_re = re.compile(r"/githubs/" + r"ebpf-wire-to-code-tracer(?:/|$|[\s`\"')\]>])")
-        md_link_re = re.compile(r"\[([^\[\]\n]+)\]\(([^)\s]+)\)")
-        line_frag_re = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
-        ident_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-        code_label_re = re.compile(r"^[A-Za-z0-9_./-]+\.(c|h|py|cpp|S)$")
+    @staticmethod
+    def _extract_anchor_symbol(label: str, ident_re) -> str | None:
+        s = label.strip()
+        if s.startswith("`") and s.endswith("`"):
+            s = s[1:-1].strip()
+        for pref in ("struct ", "enum ", "union ", "def ", "class ", "fn "):
+            if s.startswith(pref):
+                s = s[len(pref):].strip()
+        if s.endswith("()"):
+            s = s[:-2].strip()
+        file_exts = (".c", ".h", ".py", ".md", ".cpp", ".json", ".sh", ".o", ".so", ".html", ".dot", ".svg", ".txt", ".S")
+        if "." in s and not any(s.endswith(ext) for ext in file_exts):
+            parts = s.split(".")
+            return parts[-1] if all(ident_re.match(part) for part in parts) else None
+        if "::" in s:
+            parts = s.split("::")
+            return parts[-1] if all(ident_re.match(part) for part in parts) else None
+        return s if ident_re.match(s) else None
+
+    @staticmethod
+    def _extract_code_filename_label(label: str, code_label_re) -> str | None:
+        s = label.strip()
+        if s.startswith("`") and s.endswith("`"):
+            s = s[1:-1].strip()
+        return os.path.basename(s) if code_label_re.match(s) else None
+
+    @staticmethod
+    def _resolve_doc_link_target(
+        target: str, src_path: Path, ref_book_path: Path, is_md: bool, in_book_x: bool
+    ) -> tuple[Path, str, str] | None:
+        if target.startswith(("http://", "https://", "#", "mailto:")):
+            return None
+        if target.startswith("file://"):
+            raw_url = target[len("file://"):]
+            raw_path, _, frag = raw_url.partition("#")
+            target_file = Path(raw_path)
+            if not target_file.exists():
+                if "/ebpf-wire-to-code-tracer/" in raw_path:
+                    target_file = ROOT_DIR / raw_path.split("/ebpf-wire-to-code-tracer/", 1)[1]
+                elif raw_path.rstrip("/").endswith("/ebpf-wire-to-code-tracer"):
+                    target_file = ROOT_DIR
+            return target_file, raw_path, frag
+        if not (is_md and not in_book_x):
+            return None
+        raw_path, _, frag = target.partition("#")
+        if not raw_path:
+            return None
+        base_dir = ROOT_DIR if src_path == ref_book_path else src_path.parent
+        target_file = Path(os.path.normpath(str(base_dir / raw_path)))
+        if not target_file.exists() and src_path == ref_book_path:
+            target_file = Path(os.path.normpath(str(src_path.parent / raw_path)))
+        return target_file, str(target_file), frag
+
+    @classmethod
+    def _verify_line_and_symbol_anchor(
+        cls,
+        *,
+        rel_src: str,
+        lno: int,
+        label: str,
+        target: str,
+        frag: str,
+        target_file: Path,
+        line_cache: dict[str, list[str]],
+        line_frag_re,
+        ident_re,
+        errors: list[str],
+    ) -> int:
+        if not frag.startswith("L"):
+            return 0
+        lm = line_frag_re.match(frag)
+        if not lm:
+            return 0
+        key = str(target_file)
+        if key not in line_cache:
+            line_cache[key] = target_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        target_lines = line_cache[key]
+        total_lines = len(target_lines)
+        start_l = int(lm.group(1))
+        end_l = int(lm.group(2)) if lm.group(2) else start_l
+        if not (1 <= start_l <= end_l <= total_lines):
+            errors.append(
+                f"Out-of-bounds line anchor in {rel_src}:L{lno}: [{label}]({target}) (valid 1..{total_lines})"
+            )
+            return 0
+        sym = cls._extract_anchor_symbol(label, ident_re)
+        if not sym:
+            return 0
+        win_lo = max(1, start_l - 25)
+        win_hi = min(total_lines, end_l + 25)
+        window_text = "\n".join(target_lines[win_lo - 1 : win_hi])
+        if sym not in window_text:
+            errors.append(
+                f"Semantic anchor drift in {rel_src}:L{lno}: symbol '{sym}' (label '{label}') "
+                f"not found in {target_file.name}:L{win_lo}-L{win_hi}"
+            )
+        return 1
+
+    @classmethod
+    def _audit_single_link_match(
+        cls,
+        *,
+        rel_src: str,
+        lno: int,
+        label: str,
+        target: str,
+        src_path: Path,
+        ref_book_path: Path,
+        is_md: bool,
+        in_book_x: bool,
+        line_cache: dict[str, list[str]],
+        regexes: tuple,
+        errors: list[str],
+    ) -> tuple[int, int]:
+        _, _, line_frag_re, ident_re, code_label_re = regexes
         linux_unsynced_prefixes = (
             "/.gemini/",
             "/ref/oss/",
@@ -689,134 +774,117 @@ class TestAllCommandScenarios(unittest.TestCase):
             "/ref/snapshots/",
             "/docs/experiment_archives/raw_transcripts",
         )
-        line_cache = {}
+        resolved = cls._resolve_doc_link_target(target, src_path, ref_book_path, is_md, in_book_x)
+        if resolved is None:
+            return 0, 0
+        target_file, raw_path, frag = resolved
+        if sys.platform.startswith("linux") and not target_file.exists():
+            if any(tok in raw_path for tok in linux_unsynced_prefixes):
+                return 0, 0
+        if not target_file.exists():
+            errors.append(f"Broken link in {rel_src}:L{lno}: [{label}]({target}) -> {target_file}")
+            return 1, 0
+        if not target_file.is_file():
+            return 1, 0
+        code_lbl = cls._extract_code_filename_label(label, code_label_re)
+        if code_lbl and code_lbl != target_file.name:
+            errors.append(
+                f"Filename label mismatch in {rel_src}:L{lno}: label '{label}' points to '{target_file.name}'"
+            )
+        sem = cls._verify_line_and_symbol_anchor(
+            rel_src=rel_src,
+            lno=lno,
+            label=label,
+            target=target,
+            frag=frag,
+            target_file=target_file,
+            line_cache=line_cache,
+            line_frag_re=line_frag_re,
+            ident_re=ident_re,
+            errors=errors,
+        )
+        return 1, sem
 
-        def _get_lines(path: Path) -> list:
-            key = str(path)
-            if key not in line_cache:
-                line_cache[key] = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            return line_cache[key]
-
-        def _extract_symbol(label: str):
-            s = label.strip()
-            if s.startswith("`") and s.endswith("`"):
-                s = s[1:-1].strip()
-            for pref in ("struct ", "enum ", "union ", "def ", "class ", "fn "):
-                if s.startswith(pref):
-                    s = s[len(pref):].strip()
-            if s.endswith("()"):
-                s = s[:-2].strip()
-            if "." in s and not any(
-                s.endswith(ext)
-                for ext in (".c", ".h", ".py", ".md", ".cpp", ".json", ".sh", ".o", ".so", ".html", ".dot", ".svg", ".txt", ".S")
-            ):
-                parts = s.split(".")
-                if all(ident_re.match(part) for part in parts):
-                    return parts[-1]
-            if "::" in s:
-                parts = s.split("::")
-                if all(ident_re.match(part) for part in parts):
-                    return parts[-1]
-            if ident_re.match(s):
-                return s
-            return None
-
-        def _extract_code_filename(label: str):
-            s = label.strip()
-            if s.startswith("`") and s.endswith("`"):
-                s = s[1:-1].strip()
-            if code_label_re.match(s):
-                return os.path.basename(s)
-            return None
-
-        errors = []
+    @classmethod
+    def _audit_single_doc_file_links(
+        cls,
+        src_path: Path,
+        doc_path: Path,
+        ref_book_path: Path,
+        line_cache: dict[str, list[str]],
+        regexes: tuple,
+        errors: list[str],
+    ) -> tuple[int, int]:
+        old_symlink_re, md_link_re, _, _, _ = regexes
+        rel_src = str(src_path.relative_to(ROOT_DIR))
+        key = str(src_path)
+        if key not in line_cache:
+            line_cache[key] = src_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        is_book_doc = src_path in (doc_path, ref_book_path)
+        is_md = src_path.suffix == ".md"
+        in_book_x = False
         links_checked = 0
         semantic_checked = 0
-        for src_path in active_md_files + code_files:
-            rel_src = str(src_path.relative_to(ROOT_DIR))
-            src_lines = _get_lines(src_path)
-            is_book_doc = src_path in (doc_path, ref_book_path)
-            is_md = (src_path.suffix == ".md")
-            in_book_x = False
+        for lno, line in enumerate(line_cache[key], 1):
+            if is_book_doc and line.startswith("# [Book X]"):
+                in_book_x = True
+            if old_symlink_re.search(line):
+                errors.append(f"Old symlink path in {rel_src}:L{lno}: {line.strip()[:120]}")
+            for match in md_link_re.finditer(line):
+                lc, sc = cls._audit_single_link_match(
+                    rel_src=rel_src,
+                    lno=lno,
+                    label=match.group(1),
+                    target=match.group(2),
+                    src_path=src_path,
+                    ref_book_path=ref_book_path,
+                    is_md=is_md,
+                    in_book_x=in_book_x,
+                    line_cache=line_cache,
+                    regexes=regexes,
+                    errors=errors,
+                )
+                links_checked += lc
+                semantic_checked += sc
+        return links_checked, semantic_checked
 
-            for lno, line in enumerate(src_lines, 1):
-                if is_book_doc and line.startswith("# [Book X]"):
-                    in_book_x = True
+    def test_scen_105_documentation_consistency_and_clickable_links(self):
+        """Scenario 105: Enforce docs/code link integrity, zero symlink paths, strict #L bounds, filename-label parity & semantic symbol anchors."""
+        import re
+        doc_path = ROOT_DIR / "README.md"
+        ref_book_path = ROOT_DIR / "docs" / "COMPLETE_LEARNING_REFERENCE.md"
+        self.assertTrue(doc_path.exists(), "Missing unified master document: README.md")
+        self.assertTrue(ref_book_path.exists(), "Missing 10-book reference document: docs/COMPLETE_LEARNING_REFERENCE.md")
+        content = doc_path.read_text(encoding="utf-8")
+        self.assertIn("docs/COMPLETE_LEARNING_REFERENCE.md", content)
+        self.assertIn("GPL-2.0-only", content)
+        ref_content = ref_book_path.read_text(encoding="utf-8")
+        for required_token in [
+            "[Book I]", "[Book II]", "[Book III]", "[Book IV]", "[Book V]",
+            "[Book VI]", "[Book VII]", "[Book VIII]", "[Book IX]", "[Book X]",
+            "krayctl verify 1", "krayctl verify 5", "sk_rcvbuf",
+            "kernel-5.14.0-687.10.1.el9_8.0.1.src.rpm",
+            "Apple Virtualization.framework", "utmctl start", "Rocky-9.8-aarch64-minimal.iso",
+        ]:
+            self.assertIn(required_token, ref_content, f"COMPLETE_LEARNING_REFERENCE.md missing required token: {required_token}")
+        root_mds = [p.name for p in ROOT_DIR.glob("*.md")]
+        self.assertEqual(root_mds, ["README.md"], f"Expected only README.md in root, found: {root_mds}")
 
-                # Invariant A: Zero old symlink paths anywhere in active docs or code/test files
-                if old_symlink_re.search(line):
-                    errors.append(f"Old symlink path in {rel_src}:L{lno}: {line.strip()[:120]}")
-
-                for match in md_link_re.finditer(line):
-                    label, target = match.group(1), match.group(2)
-                    if target.startswith(("http://", "https://", "#", "mailto:")):
-                        continue
-
-                    if target.startswith("file://"):
-                        raw_url = target[len("file://"):]
-                        raw_path, _, frag = raw_url.partition("#")
-                        target_file = Path(raw_path)
-                        if not target_file.exists():
-                            if "/ebpf-wire-to-code-tracer/" in raw_path:
-                                rel_part = raw_path.split("/ebpf-wire-to-code-tracer/", 1)[1]
-                                target_file = ROOT_DIR / rel_part
-                            elif raw_path.rstrip("/").endswith("/ebpf-wire-to-code-tracer"):
-                                target_file = ROOT_DIR
-                    elif is_md and not in_book_x:
-                        raw_path, _, frag = target.partition("#")
-                        if not raw_path:
-                            continue
-                        base_dir = ROOT_DIR if src_path == ref_book_path else src_path.parent
-                        target_file = Path(os.path.normpath(str(base_dir / raw_path)))
-                        if not target_file.exists() and src_path == ref_book_path:
-                            target_file = Path(os.path.normpath(str(src_path.parent / raw_path)))
-                        raw_path = str(target_file)
-                    else:
-                        continue
-
-                    if sys.platform.startswith("linux") and not target_file.exists():
-                        if any(tok in raw_path for tok in linux_unsynced_prefixes):
-                            continue
-
-                    links_checked += 1
-                    # Invariant B: Target file/directory exists on disk
-                    if not target_file.exists():
-                        errors.append(f"Broken link in {rel_src}:L{lno}: [{label}]({target}) -> {target_file}")
-                        continue
-                    if not target_file.is_file():
-                        continue
-
-                    # Invariant C1: Code-filename label parity (prevent [tracer_daemon.c](.../daemon/daemon_formatter.h))
-                    code_lbl = _extract_code_filename(label)
-                    if code_lbl and code_lbl != target_file.name:
-                        errors.append(
-                            f"Filename label mismatch in {rel_src}:L{lno}: label '{label}' points to '{target_file.name}'"
-                        )
-
-                    # Invariant C2 & D: Strict #L line bounds + semantic symbol anchor verification
-                    if frag.startswith("L"):
-                        lm = line_frag_re.match(frag)
-                        if lm:
-                            target_lines = _get_lines(target_file)
-                            total_lines = len(target_lines)
-                            start_l = int(lm.group(1))
-                            end_l = int(lm.group(2)) if lm.group(2) else start_l
-                            if not (1 <= start_l <= end_l <= total_lines):
-                                errors.append(
-                                    f"Out-of-bounds line anchor in {rel_src}:L{lno}: [{label}]({target}) (valid 1..{total_lines})"
-                                )
-                            else:
-                                sym = _extract_symbol(label)
-                                if sym:
-                                    semantic_checked += 1
-                                    win_lo = max(1, start_l - 25)
-                                    win_hi = min(total_lines, end_l + 25)
-                                    window_text = "\n".join(target_lines[win_lo - 1 : win_hi])
-                                    if sym not in window_text:
-                                        errors.append(
-                                            f"Semantic anchor drift in {rel_src}:L{lno}: symbol '{sym}' (label '{label}') "
-                                            f"not found in {target_file.name}:L{win_lo}-L{win_hi}"
-                                        )
+        regexes = (
+            re.compile(r"/githubs/" + r"ebpf-wire-to-code-tracer(?:/|$|[\s`\"')\]>])"),
+            re.compile(r"\[([^\[\]\n]+)\]\(([^)\s]+)\)"),
+            re.compile(r"^L(\d+)(?:-L?(\d+))?$"),
+            re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$"),
+            re.compile(r"^[A-Za-z0-9_./-]+\.(c|h|py|cpp|S)$"),
+        )
+        line_cache: dict[str, list[str]] = {}
+        errors: list[str] = []
+        links_checked = 0
+        semantic_checked = 0
+        for src_path in self._collect_doc_and_code_audit_files(doc_path, ref_book_path):
+            lc, sc = self._audit_single_doc_file_links(src_path, doc_path, ref_book_path, line_cache, regexes, errors)
+            links_checked += lc
+            semantic_checked += sc
 
         self.assertGreater(links_checked, 500, f"Expected >500 verified doc/code links, got {links_checked}")
         self.assertGreater(semantic_checked, 100, f"Expected >100 verified semantic symbol anchors, got {semantic_checked}")

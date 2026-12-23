@@ -70,6 +70,59 @@ static uint32_t get_map_kernel_id(struct bpf_object *obj, const char *map_name)
     return info.id;
 }
 
+static int maps_share_id(struct bpf_object *a, struct bpf_object *b, const char *name)
+{
+    uint32_t ida = get_map_kernel_id(a, name);
+    uint32_t idb = get_map_kernel_id(b, name);
+    return (ida > 0 && ida == idb) ? 0 : -1;
+}
+
+static int verify_shared_map_ids(
+    struct bpf_object *obj2,
+    struct bpf_object *obj3,
+    struct bpf_object *obj4,
+    struct bpf_object *obj5,
+    struct bpf_object *obj7)
+{
+    static const char *const kL2ToL7SharedMaps[] = {
+        "__bpf_rb_events",
+        "__bpf_map_layer_hist_map",
+        "__bpf_map_always_on_cfg_map",
+        "__bpf_map_req_exemplar_map",
+    };
+    if (maps_share_id(obj2, obj3, "__bpf_map_ingress_flow_map") != 0 ||
+        maps_share_id(obj2, obj4, "__bpf_map_ingress_flow_map") != 0 ||
+        maps_share_id(obj2, obj5, "__bpf_map_ingress_flow_map") != 0) {
+        return -1;
+    }
+    for (size_t i = 0; i < sizeof(kL2ToL7SharedMaps) / sizeof(kL2ToL7SharedMaps[0]); i++) {
+        if (maps_share_id(obj2, obj7, kL2ToL7SharedMaps[i]) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int load_shared_modular_skels(
+    struct tracer_l2_xdp_bpf *s2,
+    struct tracer_l3_ip_bpf *s3,
+    struct tracer_l4_tcp_bpf *s4,
+    struct tracer_l5_syscall_bpf *s5,
+    struct tracer_l6_sched_bpf *s6,
+    struct tracer_l7_uprobe_bpf *s7)
+{
+    if (share_maps_from_base(s2->obj, s3->obj) || tracer_l3_ip_bpf__load(s3))
+        return -1;
+    if (share_maps_from_base(s2->obj, s4->obj) || tracer_l4_tcp_bpf__load(s4))
+        return -1;
+    if (share_maps_from_base(s2->obj, s5->obj) || tracer_l5_syscall_bpf__load(s5))
+        return -1;
+    if (share_maps_from_base(s2->obj, s6->obj) || tracer_l6_sched_bpf__load(s6))
+        return -1;
+    if (share_maps_from_base(s2->obj, s7->obj) || tracer_l7_uprobe_bpf__load(s7))
+        return -1;
+    return 0;
+}
+
 static int verify_modular_map_sharing(void)
 {
     int ret = -1;
@@ -82,32 +135,10 @@ static int verify_modular_map_sharing(void)
     if (!s2 || !s3 || !s4 || !s5 || !s6 || !s7)
         goto cleanup;
 
-    if (share_maps_from_base(s2->obj, s3->obj) || tracer_l3_ip_bpf__load(s3) ||
-        share_maps_from_base(s2->obj, s4->obj) || tracer_l4_tcp_bpf__load(s4) ||
-        share_maps_from_base(s2->obj, s5->obj) || tracer_l5_syscall_bpf__load(s5) ||
-        share_maps_from_base(s2->obj, s6->obj) || tracer_l6_sched_bpf__load(s6) ||
-        share_maps_from_base(s2->obj, s7->obj) || tracer_l7_uprobe_bpf__load(s7)) {
+    if (load_shared_modular_skels(s2, s3, s4, s5, s6, s7) != 0)
         goto cleanup;
-    }
 
-    uint32_t id2 = get_map_kernel_id(s2->obj, "__bpf_map_ingress_flow_map");
-    uint32_t id3 = get_map_kernel_id(s3->obj, "__bpf_map_ingress_flow_map");
-    uint32_t id4 = get_map_kernel_id(s4->obj, "__bpf_map_ingress_flow_map");
-    uint32_t id5 = get_map_kernel_id(s5->obj, "__bpf_map_ingress_flow_map");
-    uint32_t rb2 = get_map_kernel_id(s2->obj, "__bpf_rb_events");
-    uint32_t rb7 = get_map_kernel_id(s7->obj, "__bpf_rb_events");
-    uint32_t hist2 = get_map_kernel_id(s2->obj, "__bpf_map_layer_hist_map");
-    uint32_t hist7 = get_map_kernel_id(s7->obj, "__bpf_map_layer_hist_map");
-    uint32_t ao2   = get_map_kernel_id(s2->obj, "__bpf_map_always_on_cfg_map");
-    uint32_t ao7   = get_map_kernel_id(s7->obj, "__bpf_map_always_on_cfg_map");
-    uint32_t ex2   = get_map_kernel_id(s2->obj, "__bpf_map_req_exemplar_map");
-    uint32_t ex7   = get_map_kernel_id(s7->obj, "__bpf_map_req_exemplar_map");
-
-    ret = (id2 > 0 && id2 == id3 && id2 == id4 && id2 == id5 &&
-           rb2 > 0 && rb2 == rb7 &&
-           hist2 > 0 && hist2 == hist7 &&
-           ao2 > 0 && ao2 == ao7 &&
-           ex2 > 0 && ex2 == ex7) ? 0 : -1;
+    ret = verify_shared_map_ids(s2->obj, s3->obj, s4->obj, s5->obj, s7->obj);
 
 cleanup:
     if (s7) tracer_l7_uprobe_bpf__destroy(s7);
@@ -434,6 +465,79 @@ static int test_l7_uprobe(void)
     return 0;
 }
 
+static void attach_and_detach_unified_programs(
+    struct bpf_object *obj, int *out_attached, int *out_skipped)
+{
+    struct bpf_program *prog;
+    struct bpf_link *links[64] = {};
+    int attached_count = 0;
+    int skipped_count = 0;
+
+    bpf_object__for_each_program(prog, obj) {
+        const char *sec = bpf_program__section_name(prog);
+        if (strncmp(sec, "xdp", 3) == 0 || strncmp(sec, "uprobe", 6) == 0 || strncmp(sec, "uretprobe", 9) == 0) {
+            skipped_count++;
+            continue;
+        }
+        struct bpf_link *link = bpf_program__attach(prog);
+        if (libbpf_get_error(link) || !link) {
+            skipped_count++;
+        } else if (attached_count < 64) {
+            links[attached_count++] = link;
+        } else {
+            bpf_link__destroy(link);
+            skipped_count++;
+        }
+    }
+
+    for (int i = 0; i < attached_count && i < 64; i++) {
+        if (links[i])
+            bpf_link__destroy(links[i]);
+    }
+    *out_attached = attached_count;
+    *out_skipped = skipped_count;
+}
+
+static int verify_always_on_maps_abi(struct tracer_kernel_bpf *skel)
+{
+    int ao_cfg_fd  = bpf_map__fd(skel->maps.__bpf_map_always_on_cfg_map);
+    int ao_stat_fd = bpf_map__fd(skel->maps.__bpf_map_always_on_stats_map);
+    int hist_fd    = bpf_map__fd(skel->maps.__bpf_map_layer_hist_map);
+    int ex_fd      = bpf_map__fd(skel->maps.__bpf_map_req_exemplar_map);
+    int ncpus      = libbpf_num_possible_cpus();
+    if (ao_cfg_fd < 0 || ao_stat_fd < 0 || hist_fd < 0 || ex_fd < 0 || ncpus <= 0)
+        return 0;
+
+    uint32_t zero = 0;
+    struct kray_always_on_cfg_t ao_cfg = {
+        .min_latency_ns = 10000000ULL,
+        .enabled = 1U,
+        .exemplar_flags_mask = KRAY_EXEMPLAR_FLAGS_DEFAULT,
+    };
+    struct kray_always_on_cfg_t ao_readback = {0};
+    int maps_ok = (bpf_map_update_elem(ao_cfg_fd, &zero, &ao_cfg, BPF_ANY) == 0 &&
+                   bpf_map_lookup_elem(ao_cfg_fd, &zero, &ao_readback) == 0 &&
+                   ao_readback.enabled == 1U &&
+                   ao_readback.min_latency_ns == 10000000ULL &&
+                   ao_readback.exemplar_flags_mask == KRAY_EXEMPLAR_FLAGS_DEFAULT);
+    ao_cfg.enabled = 0U;
+    (void)bpf_map_update_elem(ao_cfg_fd, &zero, &ao_cfg, BPF_ANY);
+    if (!maps_ok)
+        return 0;
+
+    struct kray_layer_hist_t *percpu_buf = calloc((size_t)ncpus, sizeof(*percpu_buf));
+    if (!percpu_buf)
+        return 0;
+    for (uint32_t l = 0; l < KRAY_HIST_LAYERS; l++) {
+        if (bpf_map_lookup_elem(hist_fd, &l, percpu_buf) != 0) {
+            maps_ok = 0;
+            break;
+        }
+    }
+    free(percpu_buf);
+    return maps_ok;
+}
+
 static int test_unified_composite(void)
 {
     struct tracer_kernel_bpf *skel = tracer_kernel_bpf__open();
@@ -448,78 +552,11 @@ static int test_unified_composite(void)
         return -1;
     }
 
-    struct bpf_program *prog;
-    struct bpf_link *links[64] = {};
     int attached_count = 0;
     int skipped_count = 0;
+    attach_and_detach_unified_programs(skel->obj, &attached_count, &skipped_count);
 
-    bpf_object__for_each_program(prog, skel->obj) {
-        const char *sec = bpf_program__section_name(prog);
-
-        /* Skip hooks requiring dynamic runtime bindings (ifindex, binary path) */
-        if (strncmp(sec, "xdp", 3) == 0 || strncmp(sec, "uprobe", 6) == 0 || strncmp(sec, "uretprobe", 9) == 0) {
-            skipped_count++;
-            continue;
-        }
-
-        struct bpf_link *link = bpf_program__attach(prog);
-        long err_code = libbpf_get_error(link);
-        if (err_code || !link) {
-            skipped_count++;
-        } else if (attached_count < 64) {
-            links[attached_count++] = link;
-        } else {
-            bpf_link__destroy(link);
-            skipped_count++;
-        }
-    }
-
-    for (int i = 0; i < attached_count && i < 64; i++) {
-        if (links[i])
-            bpf_link__destroy(links[i]);
-    }
-
-    /* Verify Always-On log2 histogram & exemplar maps are present and readable/writable */
-    int ao_cfg_fd  = bpf_map__fd(skel->maps.__bpf_map_always_on_cfg_map);
-    int ao_stat_fd = bpf_map__fd(skel->maps.__bpf_map_always_on_stats_map);
-    int hist_fd    = bpf_map__fd(skel->maps.__bpf_map_layer_hist_map);
-    int ex_fd      = bpf_map__fd(skel->maps.__bpf_map_req_exemplar_map);
-    int ncpus      = libbpf_num_possible_cpus();
-    int maps_ok    = (ao_cfg_fd >= 0 && ao_stat_fd >= 0 && hist_fd >= 0 && ex_fd >= 0 && ncpus > 0);
-    if (maps_ok) {
-        uint32_t zero = 0;
-        struct kray_always_on_cfg_t ao_cfg = {
-            .min_latency_ns = 10000000ULL,
-            .enabled = 1U,
-            .exemplar_flags_mask = KRAY_EXEMPLAR_FLAGS_DEFAULT,
-        };
-        struct kray_always_on_cfg_t ao_readback = {0};
-        if (bpf_map_update_elem(ao_cfg_fd, &zero, &ao_cfg, BPF_ANY) != 0 ||
-            bpf_map_lookup_elem(ao_cfg_fd, &zero, &ao_readback) != 0 ||
-            ao_readback.enabled != 1U ||
-            ao_readback.min_latency_ns != 10000000ULL ||
-            ao_readback.exemplar_flags_mask != KRAY_EXEMPLAR_FLAGS_DEFAULT) {
-            maps_ok = 0;
-        }
-        /* Reset always_on_cfg_map back to disabled (0) before exit */
-        ao_cfg.enabled = 0U;
-        (void)bpf_map_update_elem(ao_cfg_fd, &zero, &ao_cfg, BPF_ANY);
-
-        /* Verify all per-CPU layer_hist_map entries are readable with exact ABI struct */
-        struct kray_layer_hist_t *percpu_buf = calloc((size_t)ncpus, sizeof(*percpu_buf));
-        if (!percpu_buf) {
-            maps_ok = 0;
-        } else {
-            for (uint32_t l = 0; l < KRAY_HIST_LAYERS; l++) {
-                if (bpf_map_lookup_elem(hist_fd, &l, percpu_buf) != 0) {
-                    maps_ok = 0;
-                    break;
-                }
-            }
-            free(percpu_buf);
-        }
-    }
-
+    int maps_ok = verify_always_on_maps_abi(skel);
     printf("    [Attached: %d hooks, Deferred: %d dynamic hooks]\n", attached_count, skipped_count);
     tracer_kernel_bpf__destroy(skel);
     if (!maps_ok) {

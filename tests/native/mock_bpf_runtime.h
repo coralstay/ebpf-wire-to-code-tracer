@@ -375,9 +375,25 @@ static inline int bpf_probe_read_user(void *dst, u32 size, const void *unsafe_pt
         } \
         return NULL; \
     } \
+    static int __sim_pick_insert_slot_##name(int cap) { \
+        for (int i = 0; i < cap; i++) { \
+            if (!__sim_store_##name[i].used) \
+                return i; \
+        } \
+        if (!__sim_is_lru_##name) \
+            return KRAY_ERR_E2BIG; \
+        int victim = 0; \
+        u64 min_seq = __sim_store_##name[0].last_used; \
+        for (int i = 1; i < cap; i++) { \
+            if (__sim_store_##name[i].last_used < min_seq) { \
+                min_seq = __sim_store_##name[i].last_used; \
+                victim = i; \
+            } \
+        } \
+        return victim; \
+    } \
     static int __sim_update_flags_##name(const key_t *k, const val_t *v, u64 flags) { \
-        if (!k || !v) return KRAY_ERR_EINVAL; \
-        if (flags > BPF_EXIST) return KRAY_ERR_EINVAL; \
+        if (!k || !v || flags > BPF_EXIST) return KRAY_ERR_EINVAL; \
         int cap = (__sim_cap_##name > 0 && __sim_cap_##name <= (max_entries)) ? __sim_cap_##name : (max_entries); \
         for (int i = 0; i < cap; i++) { \
             if (__sim_store_##name[i].used && memcmp(&__sim_store_##name[i].key, k, sizeof(key_t)) == 0) { \
@@ -390,30 +406,13 @@ static inline int bpf_probe_read_user(void *dst, u32 size, const void *unsafe_pt
         } \
         if (flags == BPF_EXIST) \
             return KRAY_ERR_ENOENT; \
-        for (int i = 0; i < cap; i++) { \
-            if (!__sim_store_##name[i].used) { \
-                __sim_store_##name[i].used = 1; \
-                __sim_store_##name[i].last_used = ++g_sim_lru_seq; \
-                memcpy(&__sim_store_##name[i].key, k, sizeof(key_t)); \
-                memcpy(&__sim_store_##name[i].val, v, sizeof(val_t)); \
-                return 0; \
-            } \
-        } \
-        if (!__sim_is_lru_##name) \
-            return KRAY_ERR_E2BIG; \
-        /* True LRU eviction: find entry with minimum last_used sequence */ \
-        int victim = 0; \
-        u64 min_seq = __sim_store_##name[0].last_used; \
-        for (int i = 1; i < cap; i++) { \
-            if (__sim_store_##name[i].last_used < min_seq) { \
-                min_seq = __sim_store_##name[i].last_used; \
-                victim = i; \
-            } \
-        } \
-        __sim_store_##name[victim].used = 1; \
-        __sim_store_##name[victim].last_used = ++g_sim_lru_seq; \
-        memcpy(&__sim_store_##name[victim].key, k, sizeof(key_t)); \
-        memcpy(&__sim_store_##name[victim].val, v, sizeof(val_t)); \
+        int slot = __sim_pick_insert_slot_##name(cap); \
+        if (slot < 0) \
+            return slot; \
+        __sim_store_##name[slot].used = 1; \
+        __sim_store_##name[slot].last_used = ++g_sim_lru_seq; \
+        memcpy(&__sim_store_##name[slot].key, k, sizeof(key_t)); \
+        memcpy(&__sim_store_##name[slot].val, v, sizeof(val_t)); \
         return 0; \
     } \
     static int __sim_update_##name(const key_t *k, const val_t *v) { \
