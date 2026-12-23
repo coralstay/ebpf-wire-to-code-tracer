@@ -1384,20 +1384,20 @@ class TestCliAndRuntimePropertiesAndRegression(unittest.TestCase):
                 lib.sim_configure_runtime(0, 8080, 1, 1)
                 rc = int(
                     lib.sim_run_full_wire_to_code_pipeline(
+                        1000,
+                        1001,
+                        1002,
                         0x0100007F,
                         0x0100007F,
                         54321,
                         8080,
-                        1000,
-                        1001,
-                        1002,
+                        128,
+                        256,
                         0x401100,
                         0x401200,
                         0x401300,
                         0x401400,
                         0x401500,
-                        12_000_000,
-                        0,
                         0,
                     ),
                 )

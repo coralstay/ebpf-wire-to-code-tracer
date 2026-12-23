@@ -144,7 +144,8 @@ class TestRenderDashboardAndTextExporters(unittest.TestCase):
             self.assertEqual(script_section.count("</script>"), 1)
             self.assertIn("\\u003c/script\\u003e", script_section)
             self.assertNotIn("<!--", script_section)
-            self.assertIn("const KRAY_API_TOKEN = \"__KRAY_API_TOKEN__\";", script_section)
+            self.assertIn('document.getElementById("kray-api-token")', script_section)
+            self.assertNotIn("__KRAY_API_TOKEN__", script_section)
             self.assertIn("hopMatchesLayer(", script_section)
             self.assertIn("triggerTraceAction(", script_section)
 
@@ -587,7 +588,9 @@ class TestGatewayRestStateAndMcp(unittest.TestCase):
             fake_gw.snapshot_diagnosis.side_effect = None
             fake_gw.snapshot_diagnosis.return_value = {"req_id": "r2"}
             (work / "trace_dashboard.html").write_bytes(b"<html>__KRAY_API_TOKEN__</html>")
-            self.assertEqual(proc.handle_get("/", get_hdrs)[2], f"<html>{proc.api_token}</html>".encode())
+            served_body = proc.handle_get("/", get_hdrs)[2]
+            self.assertEqual(served_body, b"<html>__KRAY_API_TOKEN__</html>")
+            self.assertNotIn(proc.api_token.encode(), served_body)
 
             # PUT defaults, 413 oversized body (kills err-masking into 400), & errors
             self.assertEqual(proc.handle_put("/api/v1/other", b"{}", mut_hdrs)[0], 404)
@@ -1055,7 +1058,7 @@ class TestGatewayRestStateAndMcp(unittest.TestCase):
                 self.assertEqual(json.loads(cfg_r["result"]["content"][0]["text"])["target_port"], 8081)  # type: ignore[index]
             with mock.patch.object(gw_opt, "capture_trace", return_value={"ok": True}) as mock_cap_def:
                 gw_opt.handle_jsonrpc({"jsonrpc": "2.0", "id": 221, "method": "tools/call", "params": {"name": "ebpf_capture_trace", "arguments": {}}})
-            mock_cap_def.assert_called_once_with(mode="baseline", focus_symbol=None, uprobe_offset=None, simulate_drops=0)
+            mock_cap_def.assert_called_once_with(mode=None, focus_symbol=None, uprobe_offset=None, simulate_drops=0)
             nl_r = gw_opt.handle_jsonrpc({"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "ebpf_inspect_network_layers", "arguments": {"layer": "L4", "proto": "tcp"}}})
             self.assertIn("selected_layer", json.loads(nl_r["result"]["content"][0]["text"]))  # type: ignore[index]
             code_r = gw_opt.handle_jsonrpc({"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "ebpf_inspect_code_or_asm", "arguments": {"target": "execute_storage_query"}}})
@@ -1146,13 +1149,59 @@ class TestCorrelatorAndCliTraceArgs(unittest.TestCase):
         self.assertEqual(set(c_exp.snapshot_completed_traces().keys()), {21, 22})
 
         # Constructor min-clamp (0 -> 1), fractional sampling_rate=0.5, and flush_and_get_completed_traces(None)
-        c_min = rc_mod.RequestCorrelator(max_completed_traces=0, max_active_buffers=0, max_lifecycle_events=0, sampling_rate=0.5)
-        self.assertEqual((c_min.max_completed_traces, c_min.max_active_buffers, c_min.connection_lifecycle_events.maxlen), (1, 1, 1))
+        c_min = rc_mod.RequestCorrelator(
+            grace_window_ms=0.0,
+            max_completed_traces=0,
+            max_active_buffers=0,
+            max_lifecycle_events=0,
+            max_events_per_trace=0,
+            sampling_rate=0.5,
+        )
+        self.assertEqual(
+            (
+                c_min.grace_window_ns,
+                c_min.max_completed_traces,
+                c_min.max_active_buffers,
+                c_min.max_events_per_trace,
+                c_min.connection_lifecycle_events.maxlen,
+                c_min.dropped_trace_events,
+            ),
+            (0, 1, 1, 1, 1, 0),
+        )
+        for bad_grace in (-0.1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                rc_mod.RequestCorrelator(grace_window_ms=bad_grace)
         for rid in range(1, 30):
             c_min.ingest(make_event(rid, 1000 + rid, 10, ac.LAYER_INGRESS_NIC))
         flushed = c_min.flush_and_get_completed_traces()
         self.assertEqual(len(flushed), 1)
         self.assertFalse(c_min._is_request_expired(999999, 10_000_000))
+
+        # Per-trace event cap (active & completed), call_depth-matched shadow stack unwind, snapshot isolation
+        c_cap = rc_mod.RequestCorrelator(max_events_per_trace=3)
+        c_cap.ingest(make_event(70, 100, 0, ac.LAYER_USER_FUNC, call_depth=0, is_return=0, ip=0x111, tid=5))
+        c_cap.ingest(make_event(70, 150, 0, ac.LAYER_USER_FUNC, call_depth=1, is_return=0, ip=0x222, tid=5))
+        c_cap.ingest(make_event(70, 250, 0, ac.LAYER_USER_FUNC, call_depth=0, is_return=1, ip=0, tid=5))
+        c_cap.ingest(make_event(70, 300, 0, ac.LAYER_INGRESS_NIC))
+        self.assertEqual(c_cap.dropped_trace_events, 1)
+        done_cap = c_cap.flush_and_get_completed_traces()
+        self.assertEqual(len(done_cap[70]), 3)
+        self.assertEqual((int(done_cap[70][2].ip), int(done_cap[70][2].duration_ns)), (0x111, 150))
+        # Late event onto completed trace at cap increments dropped_trace_events
+        c_cap.ingest(make_event(70, 400, 0, ac.LAYER_INGRESS_NIC))
+        self.assertEqual(c_cap.dropped_trace_events, 2)
+        # Mismatched call_depth does not pop lower-depth frame; late completed event is sorted on snapshot
+        c_lat = rc_mod.RequestCorrelator(max_events_per_trace=4)
+        c_lat.ingest(make_event(80, 100, 0, ac.LAYER_USER_FUNC, call_depth=0, is_return=0, ip=0xAAA, tid=6))
+        c_lat.ingest(
+            make_event(80, 200, 0, ac.LAYER_EGRESS_NIC, call_depth=ac.OSI_L2_DATALINK, is_return=1)
+        )
+        c_lat.ingest(make_event(80, 150, 0, ac.LAYER_USER_FUNC, call_depth=2, is_return=1, ip=0, tid=6))
+        snap_lat = c_lat.snapshot_completed_traces()
+        self.assertEqual([int(e.timestamp) for e in snap_lat[80]], [100, 150, 200])
+        self.assertEqual(int(snap_lat[80][1].ip), 0)
+        snap_lat[80][0].ip = 0xDEAD
+        self.assertEqual(int(c_lat.snapshot_completed_traces()[80][0].ip), 0xAAA)
 
     def test_trace_args_exact_tokens_posix_dd_port_bva_and_offset_policy(self) -> None:
         """Cover port BVA (0/65535/65536/-1), POSIX '--' isolation, exact token steps, and OffsetResolutionPolicy."""
@@ -1494,7 +1543,7 @@ class TestRenderRuntimeCorrelatorCliAndGuards(unittest.TestCase):
                     mock.patch.object(bmo.subprocess, "run") as mock_rm,
                 ):
                     bmo.clear_pinned_runtime_config_map(pin)
-                self.assertEqual(mock_rm.call_args.args[0], ["sudo", "-n", "rm", "-f", str(pin)])
+                self.assertEqual(mock_rm.call_args.args[0], ["sudo", "-n", "rm", "-f", "--", str(pin)])
 
             # wait_for_pinned_runtime_config_map: early exit, exact default max_polls=100, exact deadline==monotonic
             exited = mock.MagicMock()
@@ -1667,7 +1716,7 @@ class TestRenderRuntimeCorrelatorCliAndGuards(unittest.TestCase):
 
         with (
             mock.patch.object(Path, "exists", _fake_exists),
-            mock.patch.object(Path, "read_text", return_value="1000-2000 r-xp 0 0:0 1 /app/other\n"),
+            mock.patch.object(Path, "open", mock.mock_open(read_data=b"1000-2000 r-xp 0 0:0 1 /app/other\n")),
         ):
             live_m1 = sc_mod._load_proc_maps_text(fake_sym, 1, "live", "")
             live_m0 = sc_mod._load_proc_maps_text(fake_sym, 0, "live", "")

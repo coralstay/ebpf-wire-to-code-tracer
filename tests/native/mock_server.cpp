@@ -8,6 +8,8 @@
  */
 
 #include <arpa/inet.h>
+#include <cerrno>
+#include <csignal>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -18,6 +20,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -62,26 +65,48 @@ static void pin_current_thread_to_cpu(int cpu_id) {
 #endif
 }
 
+static constexpr size_t kMaxTaskQueueSize = 256;
+
+static bool send_all_fd(int fd, const char *data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t written = ::send(fd, data + sent, len - sent, 0);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (written == 0) {
+            return false;
+        }
+        sent += static_cast<size_t>(written);
+    }
+    return true;
+}
+
 static void perform_sync_wal_block_io(uint64_t seed) {
     void *aligned_buf = nullptr;
     if (::posix_memalign(&aligned_buf, 4096, 4096) != 0 || !aligned_buf) {
         return;
     }
     std::memset(aligned_buf, static_cast<int>(seed & 0xff), 4096);
-    int flags = O_CREAT | O_RDWR | O_SYNC;
+    std::string wal_path = "/tmp/.kray_wal_sync_" + std::to_string(static_cast<long>(::getpid())) + ".bin";
+    int flags = O_CREAT | O_RDWR | O_SYNC | O_NOFOLLOW;
 #ifdef O_DIRECT
-    int fd = ::open("./.kray_wal_sync.bin", flags | O_DIRECT, 0644);
+    int fd = ::open(wal_path.c_str(), flags | O_DIRECT, 0600);
     if (fd < 0) {
-        fd = ::open("./.kray_wal_sync.bin", flags, 0644);
+        fd = ::open(wal_path.c_str(), flags, 0600);
     }
 #else
-    int fd = ::open("./.kray_wal_sync.bin", flags, 0644);
+    int fd = ::open(wal_path.c_str(), flags, 0600);
 #endif
     if (fd >= 0) {
         off_t offset = static_cast<off_t>((seed & 0x0f) * 4096);
         (void)::pwrite(fd, aligned_buf, 4096, offset);
         (void)::fsync(fd);
         ::close(fd);
+        ::unlink(wal_path.c_str());
     }
     std::free(aligned_buf);
 }
@@ -197,11 +222,11 @@ static void worker_thread_loop() {
                 int one = 1;
                 int zero = 0;
                 ::setsockopt(task.client_fd, IPPROTO_TCP, TCP_CORK, &one, sizeof(one));
-                (void)::write(task.client_fd, http_resp.data(), http_resp.size());
+                (void)send_all_fd(task.client_fd, http_resp.data(), http_resp.size());
                 ::usleep(12000);
                 ::setsockopt(task.client_fd, IPPROTO_TCP, TCP_CORK, &zero, sizeof(zero));
 #else
-                (void)::write(task.client_fd, http_resp.data(), http_resp.size());
+                (void)send_all_fd(task.client_fd, http_resp.data(), http_resp.size());
 #endif
             } else if (task.raw_request.find("slow_consumer") != std::string::npos ||
                        task.raw_request.find("sndbuf") != std::string::npos) {
@@ -211,9 +236,9 @@ static void worker_thread_loop() {
                  * consumer drains its receive window. */
                 int sndbuf = 4096;
                 ::setsockopt(task.client_fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
-                (void)::send(task.client_fd, http_resp.data(), http_resp.size(), 0);
+                (void)send_all_fd(task.client_fd, http_resp.data(), http_resp.size());
             } else {
-                (void)::write(task.client_fd, http_resp.data(), http_resp.size());
+                (void)send_all_fd(task.client_fd, http_resp.data(), http_resp.size());
             }
             ::close(task.client_fd);
         }
@@ -240,6 +265,7 @@ static void trigger_loopback_followup(int port) {
 }
 
 int main(int argc, char **argv) {
+    ::signal(SIGPIPE, SIG_IGN);
     int port = 8080;
     bool fast_storage = false;
     bool run_once = false;
@@ -247,7 +273,12 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--port" && i + 1 < argc) {
-            port = std::atoi(argv[++i]);
+            int parsed = std::atoi(argv[++i]);
+            if (parsed < 1 || parsed > 65535) {
+                std::fprintf(stderr, "invalid --port: %d\n", parsed);
+                return 2;
+            }
+            port = parsed;
         } else if (arg == "--fast-storage" || arg == "--fast-mode") {
             fast_storage = true;
         } else if (arg == "--once") {
@@ -262,14 +293,17 @@ int main(int argc, char **argv) {
 
     pin_current_thread_to_cpu(0);
 
-    void *lib_handle = ::dlopen("./libcrypto_mock.so", RTLD_NOW);
-    if (!lib_handle && argc > 0 && argv[0]) {
+    void *lib_handle = nullptr;
+    if (argc > 0 && argv[0]) {
         std::string bin_path(argv[0]);
         auto slash_pos = bin_path.find_last_of('/');
         if (slash_pos != std::string::npos) {
             std::string sibling_so = bin_path.substr(0, slash_pos + 1) + "libcrypto_mock.so";
             lib_handle = ::dlopen(sibling_so.c_str(), RTLD_NOW);
         }
+    }
+    if (!lib_handle) {
+        lib_handle = ::dlopen("./libcrypto_mock.so", RTLD_NOW);
     }
     if (lib_handle) {
         g_verify_fn = reinterpret_cast<VerifyTokenFn>(::dlsym(lib_handle, "verify_request_token"));
@@ -307,8 +341,16 @@ int main(int argc, char **argv) {
         socklen_t cli_len = sizeof(cli_addr);
         int cli_fd = ::accept(srv_fd, reinterpret_cast<sockaddr *>(&cli_addr), &cli_len);
         if (cli_fd < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
             break;
         }
+        struct timeval io_tv{};
+        io_tv.tv_sec = 2;
+        io_tv.tv_usec = 0;
+        ::setsockopt(cli_fd, SOL_SOCKET, SO_RCVTIMEO, &io_tv, sizeof(io_tv));
+        ::setsockopt(cli_fd, SOL_SOCKET, SO_SNDTIMEO, &io_tv, sizeof(io_tv));
 
         /* Wait until ingress payload arrives in sk_receive_queue (tcp_v4_rcv complete),
          * then peek at the URI via MSG_PEEK so fault injection is strictly conditional
@@ -379,11 +421,19 @@ int main(int argc, char **argv) {
                 if (futex_hold_us > 0) {
                     ::pthread_mutex_lock(&g_handoff_futex_mtx);
                 }
+                bool enqueued = false;
                 {
                     std::lock_guard<std::mutex> lk(g_queue_mtx);
-                    g_task_queue.push(RequestTask{cli_fd, parsed, fast_storage});
+                    if (g_task_queue.size() < kMaxTaskQueueSize) {
+                        g_task_queue.push(RequestTask{cli_fd, parsed, fast_storage});
+                        enqueued = true;
+                    }
                 }
-                g_queue_cv.notify_one();
+                if (enqueued) {
+                    g_queue_cv.notify_one();
+                } else {
+                    ::close(cli_fd);
+                }
                 if (futex_hold_us > 0) {
                     ::usleep(static_cast<useconds_t>(futex_hold_us));
                     ::pthread_mutex_unlock(&g_handoff_futex_mtx);
@@ -400,15 +450,15 @@ int main(int argc, char **argv) {
 
         if (run_once) {
             std::this_thread::sleep_for(std::chrono::milliseconds(80));
-            {
-                std::lock_guard<std::mutex> lk(g_queue_mtx);
-                g_shutdown = true;
-            }
-            g_queue_cv.notify_all();
             break;
         }
     }
 
+    {
+        std::lock_guard<std::mutex> lk(g_queue_mtx);
+        g_shutdown = true;
+    }
+    g_queue_cv.notify_all();
     if (worker.joinable()) {
         worker.join();
     }

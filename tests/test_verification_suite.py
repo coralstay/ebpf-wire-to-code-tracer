@@ -20,11 +20,11 @@
 test_verification_suite.py — 24-Suite Master Integration & Architectural Verifier
 ================================================================================
 Authoritative References & Standards:
-  - Rocky Linux 9.8 aarch64 Kernel BTF: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
-  - Upstream BPF Selftests: [selftests/bpf](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/local/upstream-kernel-bpf-docs/selftests/)
-  - Libbpf CO-RE Templates: [libbpf-bootstrap](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_libbpf_bootstrap/examples/c/)
-  - Production Incident Hardening: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
-  - Unified Technical Specification: [README.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+  - Rocky Linux 9.8 aarch64 Kernel BTF: ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/
+  - Upstream BPF Selftests: ref/local/upstream-kernel-bpf-docs/selftests/
+  - Libbpf CO-RE Templates: ref/oss/oss_libbpf_bootstrap/examples/c/
+  - Production Incident Hardening: ref/PRODUCTION_EBPF_POSTMORTEMS.md
+  - Unified Technical Specification: README.md
 
 Strictly validates TEST-01 through TEST-24 and all 45 Pre-Implementation Design Audit Invariants
 specified against Rocky Linux 9.8 (5.14.0-687.10.1.el9_8.0.1.aarch64) references.
@@ -1167,8 +1167,7 @@ def test_12_seven_layer_precompute_matrix_and_multiproto_port_discovery(tmp_path
 KERNEL_SIM_LIB = ROOT_DIR / ("libtracer_kernel_sim.dylib" if sys.platform == "darwin" else "libtracer_kernel_sim.so")
 
 
-class SimKrayEvent(ctypes.Structure):
-    _pack_ = 1
+class SimKrayEvent(ctypes.LittleEndianStructure):
     _fields_ = [
         ("req_id", ctypes.c_uint64),
         ("ip", ctypes.c_uint64),
@@ -1900,12 +1899,18 @@ def test_adv_03_ebpf_verifier_stack_512b_loop_and_null_guards(tmp_path: Path):
     assert "BPF_PERCPU_ARRAY(zero_ring_map, struct handoff_ring_t, 1)" in src
     assert "BPF_PERCPU_ARRAY(zero_exemplar_map, struct kray_req_exemplar_t, 1)" in src
 
-    # Ensure every 'for (' loop in tracer_kernel.c has #pragma unroll immediately above it
+    # Ensure every 'for (' loop in tracer_kernel.c has #pragma unroll OR a strict compile-time constant bound
+    # (Linux 5.3+ BPF verifier natively proves bounded loops without bytecode bloat from 64x unrolling).
+    const_bound_re = re.compile(r"\bfor\s*\([^;]*;\s*\w+\s*<\s*(?:[0-9]+|[A-Z][A-Z0-9_]+)\s*;")
     lines = src.splitlines()
     for idx, line in enumerate(lines):
         if re.search(r"\bfor\s*\(", line):
             prev_window = "\n".join(lines[max(0, idx - 3):idx])
-            assert "#pragma unroll" in prev_window, f"Unbounded loop without #pragma unroll at line {idx + 1}"
+            has_unroll = "#pragma unroll" in prev_window
+            has_const_bound = bool(const_bound_re.search(line))
+            assert has_unroll or has_const_bound, (
+                f"Unbounded loop without #pragma unroll or constant bound at line {idx + 1}: {line.strip()}"
+            )
 
 
 # ==============================================================================

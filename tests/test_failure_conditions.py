@@ -4,23 +4,23 @@
 test_failure_conditions.py — Failure Conditions & Defensive Hardening Test Suite
 ================================================================================
 Authoritative References & Postmortems:
-  - Production Incidents: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
-  - Hardening Engineering Report: [failure-conditions-and-hardening-report.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
-  - 20-Iteration Empirical Telemetry: [tests/test_failure_conditions.py](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/tests/test_failure_conditions.py)
-  - CLI Standards: [cli-argument-standards-and-conventions.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+  - Production Postmortems: ref/PRODUCTION_EBPF_POSTMORTEMS.md
+  - Claim & Metric Audit: references/01_claim_and_metric_audit.md
+  - Empirical Verification Suite: tests/test_failure_conditions.py
+  - CLI Standards: tests/test_cli_standards.py
 
-Systematic Experimental Verification of 8 Critical Operating Failure Modes:
-  FAIL-01: Root Privileges & Kernel BTF Pre-Flight Interception
-  FAIL-02: Microburst Ringbuffer Saturation & Drop Telemetry
-  FAIL-03: TCP Ephemeral Port Reuse (TIME_WAIT Collision) & SYN Epoch Rollover
-  FAIL-04: Stranded Orphan Flow Context Leak & TTL Garbage Collection
-  FAIL-05: Malformed, Truncated, & Fuzzed Wire Payloads (All 22 Protocols)
-  FAIL-06: Stripped Binary & ASLR Drift in L7 Uprobes
-  FAIL-07: Thread Migration & 64-Slot Handoff Ring Wraparound (HANDOFF_RING_SIZE=64)
-  FAIL-08: IP Fragmentation & Non-Linear SKB Buffer Truncation
+Systematic Local Unit & C-Simulator Verification of 8 Operating Failure Modes:
+  FAIL-01: Root Privileges & Kernel BTF Pre-Flight Interception (mocked helpers + C preflight guards)
+  FAIL-02: Microburst Ringbuffer Saturation & Drop Telemetry (userspace C sim + correlator)
+  FAIL-03: TCP Ephemeral Port Reuse (TIME_WAIT Collision) & SYN Epoch Rollover (userspace C sim)
+  FAIL-04: Stranded Orphan Flow Context Leak & TTL Garbage Collection (correlator + sweeper check)
+  FAIL-05: Malformed, Truncated, & Fuzzed Wire Payloads (offline 22 core protocols, seeded RNG)
+  FAIL-06: Stripped Binary & ASLR Drift in L7 Uprobes (local ELF symbolicator)
+  FAIL-07: Thread Migration & 64-Slot Handoff Ring Wraparound (userspace C sim HANDOFF_RING_SIZE=64)
+  FAIL-08: IPv4 Fragmentation Rejection in XDP Ingress Filter (linear XDP frames in C sim)
 
-Target Kernel: Rocky Linux 9.8 aarch64 (5.14.0-687.10.1.el9_8.0.1.aarch64)
-Local Host:    macOS Darwin (Simulated Harness & Unit Assertions)
+Scope Boundary: Local offline unit & userspace C simulator (libtracer_kernel_sim) checks;
+NOT live Linux kernel fault injection. Live kernel verification runs separately via test_progs.
 ================================================================================
 """
 
@@ -35,6 +35,7 @@ import random
 import struct
 import sys
 import time
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -224,6 +225,7 @@ class FailureConditionsSuite:
     # --------------------------------------------------------------------------
     def test_fail_05_fuzzed_truncated_corrupted_wire_payloads(self) -> tuple[bool, str]:
         """Verify all 22 protocol dissectors never crash on zero-length, truncated, or random fuzz data."""
+        seeded_rng = random.Random(20261223)
         fuzz_vectors = [
             b"",                                                                     # Vector 1: 0-byte empty payload
             b"\x00",                                                                 # Vector 2: 1-byte null
@@ -231,8 +233,8 @@ class FailureConditionsSuite:
             b"\x00" * 4,                                                             # Vector 4: 4-byte null
             b"\xff\xff\xff\xff",                                                     # Vector 5: 4-byte 0xFF
             b"\x7f\x45\x4c\x46\x02\x01\x01\x00",                                     # Vector 6: ELF header disguised as network frame
-            bytes(random.getrandbits(8) for _ in range(16)),                         # Vector 7: 16-byte random noise
-            bytes(random.getrandbits(8) for _ in range(64)),                         # Vector 8: 64-byte random noise
+            bytes(seeded_rng.getrandbits(8) for _ in range(16)),                     # Vector 7: 16-byte seeded random noise
+            bytes(seeded_rng.getrandbits(8) for _ in range(64)),                     # Vector 8: 64-byte seeded random noise
             b"GET / HTTP/1.1\r\nContent-Length: 4294967295\r\n\r\n",                 # Vector 9: Integer overflow length header
             b"\x16\x03\x03\x00\x05\x01\x00\x00\xff\xff",                           # Vector 10: TLS Handshake length mismatch
             b"\x00\x00\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\xc0\x0c",           # Vector 11: DNS pointer self-reference loop
@@ -320,18 +322,18 @@ class FailureConditionsSuite:
         assert req_id == 0x1008
         assert waker == 108
 
-        # Execute real C 64-slot pending_handoff_map ring (HANDOFF_RING_SIZE=64) in libtracer_kernel_sim
+        # Execute real C 64-slot pending_handoff_map ring (HANDOFF_RING_SIZE=64) wraparound in libtracer_kernel_sim
         lib = test_verification_suite._get_kernel_sim_lib()
         lib.sim_reset_all()
         lib.sim_configure_runtime(7500, 8080, 1, 1)
-        for slot in range(8):
+        for slot in range(72):
             lib.sim_publish_handoff_burst(7500, 0xABC0 + slot, 7500, 41000 + slot, 8080, slot % 4)
-        for slot in range(8):
-            worker_tid = 7600 + slot
-            lib.sim_claim_handoff_via_futex_exit(7500, worker_tid, (slot + 1) % 4)
-            assert lib.sim_get_tid_req_id(worker_tid) == 0xABC0 + slot
+        for idx in range(64):
+            worker_tid = 7600 + idx
+            lib.sim_claim_handoff_via_futex_exit(7500, worker_tid, (idx + 1) % 4)
+            assert lib.sim_get_tid_req_id(worker_tid) == 0xABC0 + 8 + idx
 
-        return True, "Handoff sequence tracking & C atomic 64-slot ring (HANDOFF_RING_SIZE=64) verified across multi-core thread migration"
+        return True, "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
 
     # --------------------------------------------------------------------------
     # FAIL-08: IP Fragmentation & Non-Linear SKB Buffer Truncation
@@ -434,8 +436,8 @@ class FailureConditionsSuite:
         ]
 
         print("================================================================================")
-        print(f" eBPF-WireToCode-Tracer Failure Conditions: {count}-Iteration Reliability Verification")
-        print(" Validating Deterministic Containment Across 160 Discrete Failure Injections")
+        print(f" eBPF-WireToCode-Tracer Failure Conditions: {count}-Iteration Repeatability Check")
+        print(f" Repeating 8 Local Unit/Simulator Failure Checks x {count} Runs ({8 * count} evaluations)")
         print("================================================================================")
         print()
 
@@ -527,6 +529,45 @@ class FailureConditionsSuite:
         return all_passed
 
 
+class TestFailureConditionsUnit(unittest.TestCase):
+    """Standard unittest adapter so `unittest discover` and `pytest` assert all 8 failure checks."""
+
+    def setUp(self) -> None:
+        self.suite = FailureConditionsSuite(verbose=False)
+
+    def test_fail_01_root_and_btf_preflight(self) -> None:
+        ok, msg = self.suite.test_fail_01_root_and_btf_preflight()
+        self.assertTrue(ok, msg)
+
+    def test_fail_02_ringbuffer_burst_saturation_and_drop_tracking(self) -> None:
+        ok, msg = self.suite.test_fail_02_ringbuffer_burst_saturation_and_drop_tracking()
+        self.assertTrue(ok, msg)
+
+    def test_fail_03_ephemeral_port_reuse_and_syn_epoch_rollover(self) -> None:
+        ok, msg = self.suite.test_fail_03_ephemeral_port_reuse_and_syn_epoch_rollover()
+        self.assertTrue(ok, msg)
+
+    def test_fail_04_stranded_orphan_flow_ttl_eviction(self) -> None:
+        ok, msg = self.suite.test_fail_04_orphan_flow_leak_and_ttl_garbage_collection()
+        self.assertTrue(ok, msg)
+
+    def test_fail_05_malformed_truncated_fuzzed_payloads(self) -> None:
+        ok, msg = self.suite.test_fail_05_fuzzed_truncated_corrupted_wire_payloads()
+        self.assertTrue(ok, msg)
+
+    def test_fail_06_stripped_binary_and_aslr_drift(self) -> None:
+        ok, msg = self.suite.test_fail_06_stripped_binary_aslr_uprobe_diagnostic()
+        self.assertTrue(ok, msg)
+
+    def test_fail_07_thread_migration_and_handoff_wraparound(self) -> None:
+        ok, msg = self.suite.test_fail_07_thread_migration_and_handoff_ring_contention()
+        self.assertTrue(ok, msg)
+
+    def test_fail_08_ipv4_fragmentation_rejection_in_xdp(self) -> None:
+        ok, msg = self.suite.test_fail_08_ip_fragmentation_and_non_linear_skb_handling()
+        self.assertTrue(ok, msg)
+
+
 if __name__ == "__main__":
     iter_count = 1
     json_path = ""
@@ -555,7 +596,7 @@ if __name__ == "__main__":
     suite = FailureConditionsSuite(verbose=(iter_count == 1))
     if iter_count > 1:
         if not json_path:
-            json_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "references", "failure_conditions_20_iterations_report.json")
+            json_path = str(ROOT_DIR / "references" / "raw_evidence" / "failure_conditions_20_iterations_report.json")
         success = suite.run_iterations(count=iter_count, json_out_path=json_path)
     else:
         success = suite.run_all()

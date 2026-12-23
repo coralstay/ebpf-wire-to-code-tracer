@@ -1853,7 +1853,7 @@ class TestRound1AuditRegressions(unittest.TestCase):
             self.assertEqual(rc, 0)
             mock_write.assert_called_once_with({"ok": True}, mock.ANY)
             remote_exec_cmd = seen_cmds[1]
-            self.assertIn("cd ~/'dir with space' && python3 -u -m kray bench", remote_exec_cmd[-1])
+            self.assertIn("cd -- ~/'dir with space' && python3 -u -m kray bench", remote_exec_cmd[-1])
             self.assertIn("/tmp/kray_sla_report.A1b2C3.json", remote_exec_cmd[-1])
 
             # Non-zero remote exit code returns early without calling _write_sla_outputs
@@ -2502,9 +2502,9 @@ class TestRound2AuditRegressions(unittest.TestCase):
         self.assertEqual(init_resp["result"]["serverInfo"]["version"], VERSION)
 
         with mock.patch.dict(os.environ, {"KRAY_DIR": "/opt/custom kray"}, clear=True):
-            self.assertEqual(remote_cd_prefix(), "cd '/opt/custom kray'")
+            self.assertEqual(remote_cd_prefix(), "cd -- '/opt/custom kray'")
         with mock.patch.dict(os.environ, {"VM_DIR": "/opt/vm_dir"}, clear=True):
-            self.assertEqual(remote_cd_prefix(), "cd /opt/vm_dir")
+            self.assertEqual(remote_cd_prefix(), "cd -- /opt/vm_dir")
 
         rest_tree = ast.parse((ROOT_DIR / "kray" / "gateway" / "rest_server.py").read_text(encoding="utf-8"))
         rest_imports = {

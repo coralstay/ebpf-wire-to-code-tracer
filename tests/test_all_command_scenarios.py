@@ -23,7 +23,7 @@ Authoritative References:
   - Michael Kerrisk, "The Linux Programming Interface", Chapter 56, 63, Appendix B
   - POSIX IEEE Std 1003.1-2017 Utility Guidelines 1..13
   - BSD <sysexits.h> Standardized Process Exit Status Codes
-  - Master Specification & Reference: [README.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+  - Master Specification & Reference: README.md
 
 Validates 59 Unittest Methods Covering 111 CLI Command Scenarios Across All Subcommands, Flags, Error Codes,
 and Stream Separation Invariants on Both Host and Target VM Environments.

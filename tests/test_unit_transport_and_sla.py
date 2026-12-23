@@ -253,6 +253,30 @@ class TestTransportCacheStore(unittest.TestCase):
             self.assertEqual(fp[2], len("hello world"))
             self.assertIsNone(cs.compute_file_fingerprint(base / "missing.txt"))
 
+            # Disk cache pruning bounds file count and byte budget inside kray_cache_uid*
+            prune_dir = base / "kray_cache_uid999"
+            self.assertTrue(cs.ensure_private_dir(prune_dir))
+            old_f = prune_dir / "old.json"
+            new_f = prune_dir / "new.json"
+            hidden_f = prune_dir / ".hidden"
+            old_f.write_text("123456", encoding="utf-8")
+            os.utime(old_f, (1000, 1000))
+            new_f.write_text("abcdef", encoding="utf-8")
+            os.utime(new_f, (2000, 2000))
+            hidden_f.write_text("keep", encoding="utf-8")
+            with mock.patch.object(cs, "_MAX_DISK_CACHE_FILES", 1), mock.patch.object(
+                cs, "_MAX_DISK_CACHE_TOTAL_BYTES", 1024
+            ):
+                cs._prune_disk_cache_dir(prune_dir)
+            self.assertFalse(old_f.exists())
+            self.assertTrue(new_f.exists())
+            self.assertTrue(hidden_f.exists())
+            with mock.patch.object(cs, "_MAX_DISK_CACHE_FILES", 10), mock.patch.object(
+                cs, "_MAX_DISK_CACHE_TOTAL_BYTES", 2
+            ):
+                cs._prune_disk_cache_dir(prune_dir)
+            self.assertFalse(new_f.exists())
+
             d1 = cs.cache_digest(("a", 1))
             d2 = cs.cache_digest(("a", 2))
             self.assertEqual(len(d1), 32)
@@ -491,10 +515,10 @@ class TestTransportCliPolicySafeRegexAndSsh(unittest.TestCase):
             self.assertIn(name, exported)
 
         self.assertEqual(stx.quote_remote_arg("hello world"), "'hello world'")
-        self.assertEqual(stx.remote_cd_prefix(""), "cd ~/ebpf-wire-to-code-tracer")
-        self.assertEqual(stx.remote_cd_prefix("/opt/kray"), "cd /opt/kray")
-        self.assertEqual(stx.remote_cd_prefix("~/work/dir"), "cd ~/work/dir")
-        self.assertEqual(stx.remote_cd_prefix("sub/dir"), "cd ~/sub/dir")
+        self.assertEqual(stx.remote_cd_prefix(""), "cd -- ~/ebpf-wire-to-code-tracer")
+        self.assertEqual(stx.remote_cd_prefix("/opt/kray"), "cd -- /opt/kray")
+        self.assertEqual(stx.remote_cd_prefix("~/work/dir"), "cd -- ~/work/dir")
+        self.assertEqual(stx.remote_cd_prefix("sub/dir"), "cd -- ~/sub/dir")
 
         cmd = stx.build_remote_ssh_command("uname -a", host="target-vm")
         self.assertEqual(cmd[0], "ssh")
@@ -567,6 +591,7 @@ class TestTransportProcessRunner(unittest.TestCase):
                 ["sudo", "-n", "kill", "-0", "--", "777"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                timeout=5.0,
                 check=False,
             )
         with mock.patch.object(pr.subprocess, "run", return_value=mock.MagicMock(returncode=1)):
@@ -582,13 +607,18 @@ class TestTransportProcessRunner(unittest.TestCase):
         proc.poll.return_value = None
         proc.wait.return_value = 0
         proc.stdin, proc.stdout, proc.stderr = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
-        with mock.patch.object(pr.os, "kill") as mock_kill:
+        with (
+            mock.patch.object(pr.os, "kill") as mock_kill,
+            mock.patch.object(pr.time, "monotonic", side_effect=[0.0, 2.0]),
+            mock.patch.object(pr.time, "sleep"),
+        ):
             pr.stop_process_safely(proc, use_sudo=False, inner_pid=200, timeout_sec=2.0)
         self.assertEqual(
             mock_kill.call_args_list,
             [
                 mock.call(200, signal.SIGINT),
                 mock.call(100, signal.SIGTERM),
+                mock.call(200, 0),
                 mock.call(200, 0),
                 mock.call(200, signal.SIGKILL),
             ],
@@ -632,9 +662,12 @@ class TestTransportProcessRunner(unittest.TestCase):
         proc_sudo = mock.MagicMock(pid=500, stdin=None, stdout=None, stderr=None)
         proc_sudo.poll.return_value = None
         proc_sudo.wait.return_value = 0
-        with mock.patch.object(pr.os, "geteuid", return_value=1000), mock.patch.object(
-            pr.subprocess, "run", return_value=mock.MagicMock(returncode=0)
-        ) as mock_run:
+        with (
+            mock.patch.object(pr.os, "geteuid", return_value=1000),
+            mock.patch.object(pr.subprocess, "run", return_value=mock.MagicMock(returncode=0)) as mock_run,
+            mock.patch.object(pr.time, "monotonic", side_effect=[0.0, 2.0]),
+            mock.patch.object(pr.time, "sleep"),
+        ):
             pr.stop_process_safely(proc_sudo, use_sudo=True, inner_pid=501)
         cmds = [call.args[0] for call in mock_run.call_args_list]
         self.assertEqual(
@@ -642,6 +675,7 @@ class TestTransportProcessRunner(unittest.TestCase):
             [
                 ["sudo", "-n", "kill", "-INT", "--", "501"],
                 ["sudo", "-n", "kill", "-INT", "--", "500"],
+                ["sudo", "-n", "kill", "-0", "--", "501"],
                 ["sudo", "-n", "kill", "-0", "--", "501"],
                 ["sudo", "-n", "kill", "-KILL", "--", "501"],
             ],
@@ -1717,6 +1751,33 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
             self.assertNotIn("--close", mock_ol.call_args_list[0].args[0])
             self.assertIn("--close", mock_ol.call_args_list[1].args[0])
             self.assertEqual(mock_ol.call_args_list[0].kwargs["timeout"], 32.0)
+
+            # BVA numeric validation for port, conns, rps, duration_sec
+            with mock.patch.object(hr, "run_command", return_value='{"achieved_rps": 1.0}\n'):
+                self.assertEqual(hr.run_openloop(gen_b, 1, 1_000_000.0, 3600.0, conns=1)["achieved_rps"], 1.0)
+                self.assertEqual(hr.run_openloop(gen_b, 65535, 0.5, 0.5, conns=256)["achieved_rps"], 1.0)
+            for bad_kwargs in (
+                {"port": 0},
+                {"port": 65536},
+                {"port": True},
+                {"conns": 0},
+                {"conns": 257},
+                {"conns": True},
+                {"rps": 0.0},
+                {"rps": -1.0},
+                {"rps": 1_000_001.0},
+                {"rps": float("nan")},
+                {"rps": float("inf")},
+                {"duration_sec": 0.0},
+                {"duration_sec": -1.0},
+                {"duration_sec": 3601.0},
+                {"duration_sec": float("nan")},
+                {"duration_sec": float("inf")},
+            ):
+                kw = {"port": 18089, "rps": 100.0, "duration_sec": 2.0, "conns": 8}
+                kw.update(bad_kwargs)
+                with self.assertRaises(ValueError, msg=repr(bad_kwargs)):
+                    hr.run_openloop(gen_b, **kw)
 
             # Reject CRLF smuggling, >384B C stack over-read path, non-slash, whitespace, NUL
             self.assertEqual(hr._validate_openloop_path("/" + ("a" * 384)), "/" + ("a" * 384))

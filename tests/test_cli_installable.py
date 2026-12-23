@@ -849,11 +849,13 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
         wf_text = wf_path.read_text(encoding="utf-8")
         for needle in (
             "tags:",
-            "alpine:3.21",
-            "debian:12-slim",
             "rockylinux:9",
-            "-static",
+            "debian:12-slim",
+            "ubuntu:24.04",
+            "glibc",
             "-Wl,-z,noexecstack",
+            "-Wl,-z,relro,-z,now",
+            "--max-glibc",
             "strip --strip-debug",
             "verify_release_gate.py",
             "verify-linux-kernel",
@@ -865,6 +867,18 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             "KRAY_RELEASE_BASE_URL",
         ):
             self.assertIn(needle, wf_text)
+        self.assertNotIn("alpine:3.21", wf_text)
+        self.assertNotIn("musl", wf_text.lower())
+
+        dockerfile_text = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("FROM rockylinux:9", dockerfile_text)
+        self.assertIn("crb", dockerfile_text)
+        self.assertNotIn("musl", dockerfile_text.lower())
+
+        release_badge_text = (ROOT_DIR / "badges" / "release.svg").read_text(encoding="utf-8")
+        self.assertIn("glibc", release_badge_text.lower())
+        self.assertIn(f"v{VERSION}", release_badge_text)
+        self.assertNotIn("musl", release_badge_text.lower())
 
         target_os, target_arch = detect_default_target()
         install_script_text = INSTALL_SH.read_text(encoding="utf-8")
@@ -975,7 +989,7 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
             self.assertIn("unsafe path traversal", res_slip.stderr)
 
     def test_16_verify_release_gate_elf_hardening_and_install_e2e(self) -> None:
-        """verify_release_gate.py enforces ELF static/NX/strip guards and runs real HTTP install-e2e gate."""
+        """verify_release_gate.py enforces glibc ELF linkage, zero musl refs, NX/strip guards, and install-e2e gate."""
         from scripts import verify_release_gate
         from scripts.package_release import build_release_archive, detect_default_target
 
@@ -987,8 +1001,16 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
 
             def _make_run_stub(
                 *,
-                dyn: str = "There is no dynamic section in this file.\n",
-                phdr: str = "  GNU_STACK      0x000000 0x000000 0x000000 0x000000 0x000000 RW  0x10\n",
+                dyn: str = (
+                    " 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]\n"
+                    " 0x0000000000000018 (BIND_NOW)\n"
+                ),
+                ver_info: str = "  0x0010:   Name: GLIBC_2.34  Flags: none  Version: 2\n",
+                phdr: str = (
+                    "  INTERP         0x000318 0x0000000000400318 [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]\n"
+                    "  GNU_STACK      0x000000 0x000000 0x000000 0x000000 0x000000 RW  0x10\n"
+                    "  GNU_RELRO      0x000000 0x000000 0x000000 0x000000 0x000000 R   0x1\n"
+                ),
                 sec: str = "  [ 1] .text PROGBITS\n",
                 ver: str = f"tracer_daemon v{VERSION} (Linux CO-RE amd64)\n",
             ):
@@ -997,6 +1019,8 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
                         out = "  Class: ELF64\n  Machine: Advanced Micro Devices X86-64\n"
                     elif argv[:2] == ["readelf", "-d"]:
                         out = dyn
+                    elif argv[:2] == ["readelf", "-V"]:
+                        out = ver_info
                     elif argv[:2] == ["readelf", "-lW"]:
                         out = phdr
                     elif argv[:2] == ["readelf", "-SW"]:
@@ -1011,11 +1035,56 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
                 rep = verify_release_gate._check_elf_binary(
                     fake_elf, expected_version=f"v{VERSION}", expected_arch="amd64", require_stripped=True
                 )
-                self.assertTrue(rep["static_no_dynamic_section"])
+                self.assertTrue(rep["glibc_linked"])
+                self.assertFalse(rep["musl_detected"])
+                self.assertTrue(rep["full_relro"])
+                self.assertEqual(rep["needed_libraries"], ["libc.so.6"])
+                self.assertEqual(rep["max_glibc_version"], "2.34")
                 self.assertFalse(rep["has_debug_info"])
 
             with (
-                mock.patch.object(verify_release_gate, "_run", side_effect=_make_run_stub(dyn="NEEDED libc.so.6\n")),
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(dyn="There is no dynamic section in this file.\n"),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            with (
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(
+                        dyn=" 0x0000000000000001 (NEEDED) Shared library: [libc.musl-x86_64.so.1]\n"
+                    ),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            with (
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(ver_info="  0x0010:   Name: GLIBC_2.39  Flags: none  Version: 3\n"),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True, max_glibc="2.34")
+
+            with (
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(
+                        dyn=(
+                            " 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]\n"
+                            " 0x0000000000000001 (NEEDED) Shared library: [libunexpected.so.1]\n"
+                        )
+                    ),
+                ),
                 self.assertRaises(RuntimeError),
             ):
                 verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
@@ -1039,6 +1108,86 @@ class TestCliHardeningAndRegressions(unittest.TestCase):
                 self.assertRaises(RuntimeError),
             ):
                 verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            # Fail-closed checks: musl PT_INTERP, missing libc.so.6, missing GLIBC_* version entries, allow_system_libs
+            with (
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(
+                        phdr=(
+                            "  INTERP [Requesting program interpreter: /lib/ld-musl-x86_64.so.1]\n"
+                            "  GNU_STACK 0x0 0x0 0x0 0x0 0x0 RW 0x10\n"
+                        )
+                    ),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            with (
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(dyn=" 0x0000000000000001 (NEEDED) Shared library: [libm.so.6]\n"),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            with (
+                mock.patch.object(verify_release_gate, "_run", side_effect=_make_run_stub(ver_info="No version info\n")),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True, max_glibc="2.34")
+
+            # Fail-closed Full RELRO (missing BIND_NOW / GNU_RELRO) and empty --max-glibc
+            with (
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(dyn=" 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]\n"),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            with (
+                mock.patch.object(
+                    verify_release_gate,
+                    "_run",
+                    side_effect=_make_run_stub(
+                        phdr=(
+                            "  INTERP [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]\n"
+                            "  GNU_STACK 0x0 0x0 0x0 0x0 0x0 RW 0x10\n"
+                        )
+                    ),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True)
+
+            with (
+                mock.patch.object(verify_release_gate, "_run", side_effect=_make_run_stub()),
+                self.assertRaises(RuntimeError),
+            ):
+                verify_release_gate._check_elf_binary(fake_elf, f"v{VERSION}", "amd64", True, max_glibc="")
+
+            with mock.patch.object(
+                verify_release_gate,
+                "_run",
+                side_effect=_make_run_stub(
+                    dyn=(
+                        " 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]\n"
+                        " 0x0000000000000001 (NEEDED) Shared library: [libbpf.so.1]\n"
+                        " 0x0000000000000018 (BIND_NOW)\n"
+                    )
+                ),
+            ):
+                rep_sys = verify_release_gate._check_elf_binary(
+                    fake_elf, f"v{VERSION}", "amd64", True, allow_system_libs=True
+                )
+                self.assertIn("libbpf.so.1", rep_sys["needed_libraries"])
 
             # Run the real install-e2e gate over local HTTP server on current host OS
             target_os, target_arch = detect_default_target()

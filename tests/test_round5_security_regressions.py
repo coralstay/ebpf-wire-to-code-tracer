@@ -1,6 +1,6 @@
 # ---
 # title: test_round5_security_regressions
-# description: Round 5 보안·신뢰성 감사 결함 19건(F01~F19)에 대한 결정론적·격리 회귀 테스트 스위트
+# description: Round 5 보안·신뢰성 감사 및 후속 결함 20건(F01~F20)에 대한 결정론적·격리 회귀 테스트 스위트
 # authors: [antigravity]
 # license: GPL-2.0-only
 # status: draft
@@ -958,6 +958,79 @@ class TestRound5SecurityAuditRegressions(unittest.TestCase):
                 self.assertIsNotNone(resp)
                 assert resp is not None
                 self.assertEqual(resp["error"]["code"], -32602, f"arguments={bad_args!r}")
+
+    def test_f20_code_hardening_and_references_hub_invariants(self) -> None:
+        """F20: Verify empty symbolicator path, DNS vs WS detection, kray-daemon PID, drop sum, and playground cmds."""
+        from kray.abi.events import KrayEvent
+        from kray.proto.detector import detect_protocol
+        from kray.runtime.diagnostics_builder import (
+            DiagnosisContext,
+            build_diagnosis_bundle,
+        )
+        from kray.symbolicator.symbolicator import BinarySymbolicator
+        from playground.catalog_1000 import get_catalog
+
+        sym_empty = BinarySymbolicator(binary_path="", lib_path="   ")
+        self.assertNotEqual(sym_empty.binary_path, Path.cwd())
+        self.assertNotEqual(sym_empty.lib_path, Path.cwd())
+        self.assertEqual(sym_empty.binary_path.name, "mock_server")
+        self.assertEqual(sym_empty.lib_path.name, "libcrypto_mock.so")
+
+        # DNS query whose random Transaction ID starts with 0x81 0x80 must NOT be hijacked as WebSocket on port 53
+        dns_txid_collision = b"\x81\x80\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03www\x04test\x00\x00\x01\x00\x01"
+        self.assertEqual(detect_protocol(dns_txid_collision, port_hint=53), "dns")
+        self.assertEqual(detect_protocol(b"\x81\x80", port_hint=80), "websocket")
+
+        # find_daemon_pid prefers installed kray-daemon as well as tracer_daemon
+        self.assertEqual(
+            kernel_introspect.find_daemon_pid([{"pids": [{"comm": "other", "pid": 11}, {"comm": "kray-daemon", "pid": 777}]}]),
+            777,
+        )
+
+        # Diagnostics drop_count uses additive compute_final_drop_count (obs_ringbuf_drops + simulate_drops)
+        ev_with_drop = KrayEvent(req_id=1, layer_type=1, timestamp=1_000_000, duration_ns=500_000, drop_count=5)
+        bundle = build_diagnosis_bundle(
+            {"events": [ev_with_drop], "observed_net": {}},
+            sym_empty,
+            DiagnosisContext(port=8080, simulate_drops=7, effective_mode="simulate"),
+        )
+        self.assertEqual(bundle["drop_count"], 12)
+
+        # Live gateway default_mode must not be overwritten by hardcoded 'baseline' when JSON-RPC omits mode
+        with tempfile.TemporaryDirectory(prefix="kray_f20_gw_") as td:
+            gw_live = mcp_server.MCPGatewayServer("mock_server", "libcrypto_mock.so", work_dir=td, default_mode="live")
+            with mock.patch.object(gw_live, "capture_trace", return_value={"ok": True}) as mock_cap:
+                gw_live.handle_jsonrpc(
+                    {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "ebpf_capture_trace", "arguments": {}}}
+                )
+            mock_cap.assert_called_once_with(mode=None, focus_symbol=None, uprobe_offset=None, simulate_drops=0)
+
+        # Playground catalog must not emit invalid `kray trace --proto` flags or claim IPv6 jhash
+        catalog = get_catalog()
+        for scenario in catalog:
+            cmd = str(scenario.command)
+            if "trace " in cmd:
+                self.assertNotIn("--proto", cmd, f"Invalid --proto in {scenario.scenario_id}: {cmd}")
+            self.assertNotIn("jhash", f"{scenario.concept} {scenario.learning_point}".lower())
+
+        # References evidence hub core files must exist and contain zero local personal home paths
+        import re
+
+        personal_path_pattern = re.compile(r"(?:file://)?/Users/[A-Za-z0-9_.-]+/githubs")
+        ref_dir = ROOT_DIR / "references"
+        for rel_name in (
+            "README.md",
+            "01_claim_and_metric_audit.md",
+            "02_code_implementation_audit.md",
+            "03_glibc_migration_decision.md",
+            "04_external_standards_and_sources.md",
+            "05_full_follow_along_blueprint.md",
+            "audit_rounds/40_rounds_audit_log.md",
+            "audit_rounds/rounds_ledger.json",
+        ):
+            target = ref_dir / rel_name
+            self.assertTrue(target.is_file(), f"Missing references file: {target}")
+            self.assertIsNone(personal_path_pattern.search(target.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

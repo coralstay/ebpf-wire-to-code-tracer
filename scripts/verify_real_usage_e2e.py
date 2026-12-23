@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -134,7 +135,7 @@ _NODE_KEEPALIVE_JS = (
 )
 
 _PY_HTTP_SERVER = (
-    "import http.server,time;"
+    "import http.server,time\n"
     "class H(http.server.BaseHTTPRequestHandler):\n"
     " def do_GET(self):\n"
     "  time.sleep(0.025)\n"
@@ -201,9 +202,13 @@ def _stop_proc(proc: subprocess.Popen[str] | None) -> None:
 
 
 def _drive_remote_curl(host: str, urls: list[str], delay_sec: float = 1.6) -> None:
-    time.sleep(delay_sec)
+    time.sleep(min(delay_sec, 0.8))
     joined = " ".join(f"'{u}'" for u in urls)
-    _run_ssh(host, f"curl -s --max-time 6 {joined} >/dev/null 2>&1 || true", timeout=20.0)
+    wait_and_curl = (
+        "for _i in $(seq 1 40); do sudo -n test -e /sys/fs/bpf/kray_runtime_config_map && break; sleep 0.15; done; "
+        f"sleep 0.2; curl -s --max-time 6 {joined} >/dev/null 2>&1 || true"
+    )
+    _run_ssh(host, wait_and_curl, timeout=25.0)
 
 
 def _gate_1_doctor(host: str, out_dir: Path) -> dict[str, Any]:
@@ -333,7 +338,7 @@ def _gate_jvm_http_always_on(host: str, out_dir: Path) -> dict[str, Any]:
 
 def _gate_3_python_http_agent_live(host: str, out_dir: Path) -> dict[str, Any]:
     py_src = _PY_HTTP_SERVER.replace("__PORT__", str(PY_PORT))
-    srv = _start_remote_bg(host, f"exec python3 -c {json.dumps(py_src)}")
+    srv = _start_remote_bg(host, f"exec python3 -c {shlex.quote(py_src)}")
     ai_json = out_dir / "agent_live_ai.json"
     html_out = out_dir / "agent_live_dash.html"
     out_prefix = out_dir / "agent_live_trace"
@@ -378,7 +383,7 @@ def _gate_3_python_http_agent_live(host: str, out_dir: Path) -> dict[str, Any]:
     html_txt = html_out.read_text(encoding="utf-8")
     if float(diag.get("total_rtt_ms", 0)) <= 0 or not diag.get("hop_timeline"):
         raise RuntimeError(f"Gate 3 invalid ai_diagnosis.json: {diag}")
-    for token in ("<svg", "filterLayer(", "KRAY_API_TOKEN"):
+    for token in ("<svg", "filterLayer(", "kray-api-token"):
         if token not in html_txt:
             raise RuntimeError(f"Gate 3 dashboard HTML missing {token!r}")
     return {

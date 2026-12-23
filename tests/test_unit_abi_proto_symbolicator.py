@@ -30,6 +30,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -1465,25 +1466,31 @@ class TestSymbolicatorAndElfParser(unittest.TestCase):
         self.assertEqual(t_direct[("m", 0x1100)], "handle_req")
         self.assertNotIn(("m", 0x401350), t_direct)
 
-        # _compute_file_offset_from_nm_line (sec_base>0, non-PIE >=0x400000, PIE <0x400000, non-hex, mismatch)
+        # _compute_file_offset_from_nm_line (sec_base>0 non-PIE, sec_base==0 confirmed PIE, sec_base=None fallback)
         self.assertIsNone(ep._compute_file_offset_from_nm_line("00001000 T other", "target", 0))
         self.assertIsNone(ep._compute_file_offset_from_nm_line("U target", "target", 0))
+        self.assertIsNone(ep._compute_file_offset_from_nm_line("00401234 D target", "target", 0))
         self.assertEqual(ep._compute_file_offset_from_nm_line("00401234 T target", "target", 0x400000), "0x1234")
-        self.assertEqual(ep._compute_file_offset_from_nm_line("00401234 T target", "target", 0), "0x1234")
+        self.assertEqual(ep._compute_file_offset_from_nm_line("00401234 T target", "target", 0), "0x401234")
+        self.assertEqual(ep._compute_file_offset_from_nm_line("00401234 T target", "target", None), "0x1234")
         self.assertEqual(ep._compute_file_offset_from_nm_line("00001234 T target", "target", 0), "0x1234")
 
         # Exact boundaries in _record_symbol_offsets, _is_in_text_section, and nm fallback
         t_bva: dict[tuple[str, int], str] = {}
-        ep._record_symbol_offsets(t_bva, "m", 0x400000, 0, "at_400000")
-        self.assertEqual(t_bva[("m", 0)], "at_400000")
-        ep._record_symbol_offsets(t_bva, "m", 0x3FFFFF, 0, "below_400000")
+        ep._record_symbol_offsets(t_bva, "m", 0x400000, 0, "pie_at_400000")
+        self.assertEqual(t_bva[("m", 0x400000)], "pie_at_400000")
+        self.assertNotIn(("m", 0), t_bva)
+        ep._record_symbol_offsets(t_bva, "m", 0x400000, None, "fallback_at_400000")
+        self.assertEqual(t_bva[("m", 0)], "fallback_at_400000")
+        ep._record_symbol_offsets(t_bva, "m", 0x3FFFFF, None, "below_400000")
         self.assertNotIn(("m", -1), t_bva)
         ep._record_symbol_offsets(t_bva, "m", 1, 1, "at_sec1")
         self.assertEqual(t_bva[("m", 0)], "at_sec1")
         self.assertTrue(ep._is_in_text_section("14", 0x401000, ("14", 0x401000, 0x100, 0x400000)))
         self.assertFalse(ep._is_in_text_section("14", 0x401100, ("14", 0x401000, 0x100, 0x400000)))
         self.assertTrue(ep._is_in_text_section("14", 0x999999, ("14", 0x401000, 0, 0x400000)))
-        self.assertEqual(ep._compute_file_offset_from_nm_line("00400000 T exact_400k", "exact_400k", 0), "0x0")
+        self.assertEqual(ep._compute_file_offset_from_nm_line("00400000 T exact_400k", "exact_400k", 0), "0x400000")
+        self.assertEqual(ep._compute_file_offset_from_nm_line("00400000 T exact_400k", "exact_400k", None), "0x0")
         self.assertEqual(ep._compute_file_offset_from_nm_line("003fffff T below_400k", "below_400k", 0), "0x3fffff")
         self.assertEqual(ep._compute_file_offset_from_nm_line("00000001 T exact_1", "exact_1", 1), "0x0")
 
@@ -1529,18 +1536,23 @@ class TestSymbolicatorAndElfParser(unittest.TestCase):
         self.assertEqual(ep._split_remote_sections("SEC===NM_SPLIT===NM"), ("SEC", "", "NM"))
         self.assertEqual(ep._split_remote_sections("ONLY_NM"), ("", "", "ONLY_NM"))
 
-        batch_stdout = (
-            "===KRAY_MOD_BEGIN:0===\n===KRAY_EXISTS:1===\n"
-            + self._SAMPLE_SECTIONS_NONPIE
-            + "\n===SYMS_SPLIT===\n"
-            + self._SAMPLE_READELF_SYMS
-            + "\n===NM_SPLIT===\n"
-            + self._SAMPLE_NM_OUT
-            + "\n===KRAY_MOD_END:0===\n"
-            "===KRAY_MOD_BEGIN:1===\n===KRAY_EXISTS:0===\n===KRAY_MOD_END:1===\n"
-        )
+        def _mock_remote_batch(argv: list[str], **_kwargs: object) -> str:
+            remote_cmd = argv[-1]
+            nonce_match = re.search(r"===KRAY_MOD_BEGIN_([0-9a-f]+):0===", remote_cmd)
+            sfx = f"_{nonce_match.group(1)}" if nonce_match else ""
+            return (
+                f"===KRAY_MOD_BEGIN{sfx}:0===\n===KRAY_EXISTS{sfx}:1===\n"
+                + self._SAMPLE_SECTIONS_NONPIE
+                + f"\n===SYMS_SPLIT{sfx}===\n"
+                + self._SAMPLE_READELF_SYMS
+                + f"\n===NM_SPLIT{sfx}===\n"
+                + self._SAMPLE_NM_OUT
+                + f"\n===KRAY_MOD_END{sfx}:0===\n"
+                f"===KRAY_MOD_BEGIN{sfx}:1===\n===KRAY_EXISTS{sfx}:0===\n===KRAY_MOD_END{sfx}:1===\n"
+            )
+
         remote_cache: dict[str, tc.RemoteElfInfo] = {}
-        with mock.patch.object(ep.subprocess, "check_output", return_value=batch_stdout) as mock_co:
+        with mock.patch.object(ep.subprocess, "check_output", side_effect=_mock_remote_batch) as mock_co:
             ep.fetch_remote_elf_batch(["./app", "./missing", "./unmarked"], remote_cache)
             # Second call with cached entries makes 0 SSH calls
             ep.fetch_remote_elf_batch(["./app", "./missing"], remote_cache)
