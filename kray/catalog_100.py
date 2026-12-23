@@ -301,10 +301,10 @@ SCENARIOS_100 = [
         "id": 30, "inc": 19, "aliases": ["inc19", "p19", "lab30"], "domain": "Domain 3: Top Production Incidents (L5-L7)",
         "layer": "L7 Guard", "title": "Observer Effect & High-Frequency Scheduler Tracepoint Overload Triage",
         "symptom": "Full-kernel tracing on overloaded node risks extra CPU tax from sched_switch.",
-        "probe": "Selective Layer Isolation (-L 7 skips 6 L6 hooks: 48 -> 42 attached out of 54 BPF programs) + -d 3 guard",
+        "probe": "Selective Layer Isolation (-L 7 skips 5 L6 hooks while keeping sched_switch for On-CPU/Off-CPU delta) + -d 3 guard",
         "kind": "trace", "args": ["-L", "7", "-b", "./mock_server", "-s", "execute_storage_query", "-c", "2", "-d", "3"],
         "expect_stdout": ["L7:USER_ENTRY", "L7:USER_EXIT"],
-        "expect_stderr": ["Selective Layer Isolation (L7): bypassed 6 high-frequency L6 scheduler/futex hooks"],
+        "expect_stderr": ["Selective Layer Isolation (L7): bypassed 5 high-frequency L6 scheduler/futex hooks"],
         "manual_cmd": "kray trace --demo -L 7 -b ./mock_server -s execute_storage_query -c 2 -d 3",
     },
     {

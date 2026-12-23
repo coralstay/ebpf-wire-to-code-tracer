@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -58,13 +59,17 @@ def pid_alive_priv(pid: int) -> bool:
     """Check whether a strictly positive possibly privileged PID exists using kill -0 --."""
     if not is_valid_positive_pid(pid):
         return False
-    probe_result = subprocess.run(
-        [*sudo_prefix(), "kill", "-0", "--", str(pid)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    return probe_result.returncode == 0
+    try:
+        probe_result = subprocess.run(
+            [*sudo_prefix(), "kill", "-0", "--", str(pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5.0,
+            check=False,
+        )
+        return probe_result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def pid_alive(pid: int, *, use_sudo: bool = False) -> bool:
@@ -88,12 +93,16 @@ def _signal_pid(pid: int, signal_name: str, *, use_sudo: bool) -> None:
     if not isinstance(signal_name, str) or signal_name not in _ALLOWED_SIGNALS:
         raise ValueError(f"Unsupported signal_name: {signal_name!r}")
     if use_sudo:
-        subprocess.run(
-            [*sudo_prefix(), "kill", f"-{signal_name}", "--", str(pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        try:
+            subprocess.run(
+                [*sudo_prefix(), "kill", f"-{signal_name}", "--", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
         return
     signal_value = getattr(signal, f"SIG{signal_name}")
     try:
@@ -132,6 +141,16 @@ def _force_kill_process(
         pass
 
 
+def _wait_and_kill_inner_pid(inner_pid: int, *, use_sudo: bool, grace_sec: float) -> None:
+    if not pid_alive(inner_pid, use_sudo=use_sudo):
+        return
+    grace_deadline = time.monotonic() + min(1.0, max(0.0, float(grace_sec)))
+    while time.monotonic() < grace_deadline and pid_alive(inner_pid, use_sudo=use_sudo):
+        time.sleep(0.05)
+    if pid_alive(inner_pid, use_sudo=use_sudo):
+        _signal_pid(inner_pid, "KILL", use_sudo=use_sudo)
+
+
 def stop_process_safely(
     process: subprocess.Popen[Any] | None,
     *,
@@ -152,8 +171,8 @@ def stop_process_safely(
                 process.wait(timeout=timeout_sec)
             except subprocess.TimeoutExpired:
                 _force_kill_process(process, use_sudo=use_sudo, inner_pid=inner_pid)
-        if has_inner and inner_pid is not None and pid_alive(inner_pid, use_sudo=use_sudo):
-            _signal_pid(inner_pid, "KILL", use_sudo=use_sudo)
+        if has_inner and inner_pid is not None:
+            _wait_and_kill_inner_pid(inner_pid, use_sudo=use_sudo, grace_sec=timeout_sec)
     finally:
         _close_process_streams(process)
 
@@ -186,6 +205,7 @@ class ManagedSubprocess:
             timeout_sec=self._timeout_sec,
         )
         self.process = None
+        self.inner_pid = None
 
     def __enter__(self) -> Self:
         """Start the configured subprocess and return this lifecycle guard."""

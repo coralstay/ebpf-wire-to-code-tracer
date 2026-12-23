@@ -139,12 +139,12 @@ class DissectedField:
         self.description = description
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize this field into a JSON-compatible dictionary."""
+        """Serialize this field into a JSON-compatible dictionary with control-char escaping."""
         return {
-            "name": self.name,
-            "value": str(self.value),
+            "name": escape_control_chars(self.name),
+            "value": escape_control_chars(self.value),
             "hex": self.hex_repr,
-            "desc": self.description,
+            "desc": escape_control_chars(self.description),
         }
 
 

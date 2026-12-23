@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -109,12 +110,23 @@ STRIPPED_OFFSET_CACHE: BoundedLruCache[tuple[str, int, int], str] = BoundedLruCa
 
 
 def is_elf_file(path: Path) -> bool:
-    """Return True if path begins with the 4-byte ELF magic header (\\x7fELF)."""
+    """Return True if path is a regular file beginning with the 4-byte ELF magic header (\\x7fELF)."""
+    fd: int | None = None
     try:
-        with open(path, "rb") as binary_file:
-            return binary_file.read(4) == b"\x7fELF"
+        open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(str(path), open_flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        return os.read(fd, 4) == b"\x7fELF"
     except OSError:
         return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def resolve_fast_tool(tool_name: str) -> str | None:

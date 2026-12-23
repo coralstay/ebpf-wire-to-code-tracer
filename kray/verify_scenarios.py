@@ -160,7 +160,9 @@ def _print_incidents_catalog(run_live: bool) -> int:
 
 def _print_full_catalog(scenario: str, run_live: bool) -> int:
     palette = ColorPolicy.palette_for(sys.stdout)
-    print(f"{palette.bold}WHY THIS PROJECT EXISTS (BEYOND JAVA NIO/NETTY, GO NETPOLL, RUST TOKIO):{palette.reset}")
+    print(f"{palette.bold}WHY KERNEL TRACING MATTERS (BEYOND USER-SPACE I/O API CLOCKS):{palette.reset}")
+    print("  Note: v2.0.4 supports 1:1 OS threads & sequential HTTP/1.1 (M:N Go/Tokio/VirtualThread/asyncio deferred).")
+    print("  100 catalog breakdown: 59 mock_server eBPF trace, 23 offline proto, 7 test_progs, 6 host checks, 5 agent.")
     print("  High-level language I/O APIs only start their clock AFTER epoll_wait() wakes up")
     print("  and read()/recvmsg() is invoked, and stop their clock as soon as write()/sendmsg()")
     print("  copies bytes into the kernel socket buffer. They are structurally blind to:")

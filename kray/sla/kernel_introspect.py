@@ -191,11 +191,11 @@ def _extract_valid_pid(process_info: dict[str, Any]) -> int | None:
 
 
 def find_daemon_pid(kray_progs: list[dict[str, Any]]) -> int | None:
-    """Locate the strictly positive tracer_daemon PID owning the attached BPF programs."""
+    """Locate the strictly positive kray-daemon or tracer_daemon PID owning the attached BPF programs."""
     for prog in kray_progs:
         for process_info in prog.get("pids", []):
             pid = _extract_valid_pid(process_info)
-            if pid is not None and process_info.get("comm") == "tracer_daemon":
+            if pid is not None and process_info.get("comm") in ("kray-daemon", "tracer_daemon"):
                 return pid
     for prog in kray_progs:
         for process_info in prog.get("pids", []):

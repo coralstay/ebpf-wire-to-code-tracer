@@ -229,12 +229,60 @@ def _parse_resp_aggregate(
     return " ".join(items), cursor
 
 
+def _redact_redis_hello_tokens(frame: DissectedFrame, tokens: list[str]) -> str:
+    out = list(tokens)
+    idx = 1
+    while idx < len(out):
+        if out[idx].upper() == "AUTH" and idx + 2 < len(out):
+            for secret_idx in (idx + 1, idx + 2):
+                frame.redact_secret_bytes(out[secret_idx].encode("latin1", errors="ignore"))
+                out[secret_idx] = REDACTED_VALUE
+            idx += 3
+            continue
+        idx += 1
+    return " ".join(out)
+
+
+def _redact_redis_acl_tokens(frame: DissectedFrame, tokens: list[str]) -> str:
+    out = list(tokens)
+    for idx in range(3, len(out)):
+        tok = out[idx]
+        if tok.startswith((">", "<", "#", "!")):
+            if len(tok) > 1:
+                frame.redact_secret_bytes(tok[1:].encode("latin1", errors="ignore"))
+            out[idx] = f"{tok[0]}{REDACTED_VALUE}"
+    return " ".join(out)
+
+
+def _redact_redis_config_tokens(frame: DissectedFrame, tokens: list[str]) -> str | None:
+    if (
+        len(tokens) >= 4
+        and tokens[1].upper() == "SET"
+        and tokens[2].lower() in ("requirepass", "masterauth")
+    ):
+        for secret_tok in tokens[3:]:
+            frame.redact_secret_bytes(secret_tok.encode("latin1", errors="ignore"))
+        return " ".join([*tokens[:3], *([REDACTED_VALUE] * (len(tokens) - 3))])
+    return None
+
+
 def _redact_redis_command_tokens(frame: DissectedFrame, raw_command: str) -> str:
     tokens = raw_command.split()
-    if len(tokens) >= 2 and tokens[0].upper() == "AUTH":
+    if not tokens:
+        return raw_command
+    cmd = tokens[0].upper()
+    if cmd == "AUTH" and len(tokens) >= 2:
         for secret_tok in tokens[1:]:
             frame.redact_secret_bytes(secret_tok.encode("latin1", errors="ignore"))
         return " ".join(["AUTH", *([REDACTED_VALUE] * (len(tokens) - 1))])
+    if cmd == "HELLO":
+        return _redact_redis_hello_tokens(frame, tokens)
+    if cmd == "CONFIG":
+        redacted_cfg = _redact_redis_config_tokens(frame, tokens)
+        if redacted_cfg is not None:
+            return redacted_cfg
+    if cmd == "ACL" and len(tokens) >= 4 and tokens[1].upper() == "SETUSER":
+        return _redact_redis_acl_tokens(frame, tokens)
     return raw_command
 
 
@@ -396,6 +444,7 @@ def dissect_postgres(data: bytes) -> DissectedFrame:
         "D": "DataRow",
         "R": "Authentication",
         "Z": "ReadyForQuery",
+        "p": "PasswordMessage",
     }
     type_label = type_names.get(msg_type, f"Message({msg_type})")
     frame.add_field("Message Type", f"'{msg_type}' ({type_label})", data[:1].hex())
@@ -407,7 +456,11 @@ def dissect_postgres(data: bytes) -> DissectedFrame:
 
     msg_end = min(len(data), 1 + msg_len)
     frame.summary = f"Postgres: {type_label} (Len: {msg_len})"
-    if msg_type == "Q" and msg_end > 5:
+    if msg_type == "p" and msg_end > 5:
+        frame.redact_raw_slice(5, msg_end)
+        frame.summary = "Postgres: PasswordMessage [REDACTED]"
+        frame.add_field("Credentials", REDACTED_VALUE, "", "Redacted PostgreSQL PasswordMessage payload")
+    elif msg_type == "Q" and msg_end > 5:
         query_str = data[5:msg_end].rstrip(b"\x00").decode("latin1", errors="replace")
         frame.summary = f"Postgres Query: {query_str[:60]}"
         frame.add_field("SQL Query", query_str)
@@ -474,6 +527,79 @@ def _decode_mqtt_varint(data: bytes, start_offset: int) -> tuple[int, int] | Non
     return None
 
 
+def _skip_mqtt_utf8_field(data: bytes, cursor: int, limit: int) -> tuple[int, int, int] | None:
+    if cursor + 2 > limit:
+        return None
+    field_len = (data[cursor] << 8) | data[cursor + 1]
+    start = cursor + 2
+    end = start + field_len
+    if end > limit:
+        return None
+    return start, end, end
+
+
+def _advance_mqtt_v5_props(data: bytes, cursor: int, limit: int, proto_level: int) -> int | None:
+    if proto_level < 5:
+        return cursor
+    prop_varint = _decode_mqtt_varint(data, cursor)
+    if prop_varint is None:
+        return None
+    next_cursor = prop_varint[1] + prop_varint[0]
+    return next_cursor if next_cursor <= limit else None
+
+
+def _advance_mqtt_will_fields(
+    data: bytes, cursor: int, limit: int, proto_level: int, connect_flags: int
+) -> int | None:
+    if not (connect_flags & 0x04):
+        return cursor
+    next_cursor = _advance_mqtt_v5_props(data, cursor, limit, proto_level)
+    if next_cursor is None:
+        return None
+    for _ in range(2):  # Will Topic + Will Payload
+        span = _skip_mqtt_utf8_field(data, next_cursor, limit)
+        if span is None:
+            return None
+        next_cursor = span[2]
+    return next_cursor
+
+
+def _redact_mqtt_connect_credentials(
+    frame: DissectedFrame,
+    data: bytes,
+    body_offset: int,
+    remaining_length: int,
+) -> None:
+    limit = min(len(data), body_offset + remaining_length)
+    proto_span = _skip_mqtt_utf8_field(data, body_offset, limit)
+    if proto_span is None:
+        return
+    frame.add_field("Protocol Name", data[proto_span[0] : proto_span[1]].decode("latin1", errors="replace"))
+    cursor = proto_span[2]
+    if cursor + 4 > limit:
+        return
+    proto_level, connect_flags = data[cursor], data[cursor + 1]
+    cursor = _advance_mqtt_v5_props(data, cursor + 4, limit, proto_level)
+    if cursor is None:
+        return
+    client_span = _skip_mqtt_utf8_field(data, cursor, limit)
+    if client_span is None:
+        return
+    cursor = _advance_mqtt_will_fields(data, client_span[2], limit, proto_level, connect_flags)
+    if cursor is None:
+        return
+    if connect_flags & 0x80:  # Username Flag
+        user_span = _skip_mqtt_utf8_field(data, cursor, limit)
+        if user_span is None:
+            return
+        cursor = user_span[2]
+    if connect_flags & 0x40:  # Password Flag
+        pw_span = _skip_mqtt_utf8_field(data, cursor, limit)
+        if pw_span is not None:
+            frame.redact_raw_slice(pw_span[0], pw_span[1])
+            frame.add_field("Password", REDACTED_VALUE, "", "Redacted MQTT CONNECT password")
+
+
 def dissect_mqtt(data: bytes) -> DissectedFrame:
     """Dissect OASIS MQTT v3.1.1/5.0 packet with multi-byte Remaining Length and QoS ID (EC-08)."""
     frame = DissectedFrame("mqtt", "MQTT", "L7 (Application)", "MQTT Packet")
@@ -532,11 +658,7 @@ def dissect_mqtt(data: bytes) -> DissectedFrame:
             frame.add_field("Payload", payload[:48].decode("utf-8", errors="replace"))
     elif packet_type == 1 and len(data) >= body_offset + 2:
         frame.summary = "MQTT: CONNECT"
-        proto_name_len = (data[body_offset] << 8) | data[body_offset + 1]
-        proto_name = data[body_offset + 2 : body_offset + 2 + proto_name_len].decode(
-            "latin1", errors="replace"
-        )
-        frame.add_field("Protocol Name", proto_name)
+        _redact_mqtt_connect_credentials(frame, data, body_offset, remaining_length)
     return frame
 
 

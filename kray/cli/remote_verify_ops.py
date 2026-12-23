@@ -316,7 +316,7 @@ def _run_batch_trace_item(item: dict[str, Any], *, show_verdict: bool = False) -
         out, err = daemon_proc.communicate(timeout=25)
     finally:
         if daemon_proc.poll() is None:
-            stop_process_safely(daemon_proc)
+            stop_process_safely(daemon_proc, use_sudo=True)
     if daemon_proc.returncode != 0:
         sys.stderr.write(f"[FAIL] Scenario #{scenario_id:03d}: rc={daemon_proc.returncode}\n{err}\n")
         return 1
@@ -482,12 +482,6 @@ def remote_verify_batch(workspace_dir: Path, start_id: int = 1, end_id: int = 10
         sys.path.insert(0, str(workspace_dir))
     from kray.catalog_100 import SCENARIOS_100
 
-    subprocess.run(
-        ["sudo", "ip", "link", "set", "dev", "lo", "xdpgeneric", "off"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
     srv_holder: _ServerHolder = [
         subprocess.Popen(["./mock_server", "8080"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     ]

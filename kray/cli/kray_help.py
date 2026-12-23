@@ -57,7 +57,7 @@ def print_kray_usage(exit_code: int = EX_OK) -> int:
         ("trace [options]", "Live 7-layer eBPF trace (--always-on, -p, -t, -b, -s, -L, -j)"),
         ("doctor [--json]", "Check kernel BTF, BPF JIT, tracefs, privileges & kray-daemon"),
         ("status", "Show target Linux kernel readiness summary"),
-        ("proto <subcmd>", "22-protocol wire frame dissector (list, ports, ieee, frame, test, inspect)"),
+        ("proto <subcmd>", "22-core (30-catalog) wire frame dissector (list, ports, ieee, frame, test, inspect)"),
         ("frame <spec>", "IEEE 802.3/802.1Q/802.1ad/802.11/stack bit-level frame audit"),
         ("agent [options]", "AI diagnosis JSON, Graphviz SVG/HTML dashboard, MCP/REST gateway, TUI"),
         ("bench [options]", "Linux standard BPF profiling & Open-Loop Zero-Drop SLA benchmark"),
@@ -114,7 +114,10 @@ def print_kray_help_trace() -> int:
         ("-d, --duration <SEC>", "Auto-stop capture after N seconds (1..86400; omit to run until Ctrl-C)"),
         ("-c, --max-events <NUM>", "Auto-stop after capturing N events"),
         ("--ringbuf-mb <MB>", "BPF RingBuf size in MiB (power of 2: 1..256, default: 4)"),
-        ("-j, --json", "Emit pure JSON Lines (+ kernel_histogram summary) on stdout"),
+        ("-P, --packets", "Capture & display decoded Ingress/Egress wire & L7 packets (redacted, up to 160B)"),
+        ("--instance <NAME>", "Optional pin suffix for running concurrent daemons cleanly"),
+        ("--metrics-file <PATH>", "Export Prometheus textfile metrics atomically on exit"),
+        ("-j, --json", "Emit pure JSON Lines (+ kernel_histogram / packet_sample) on stdout"),
         ("-v, --verbose", "Enable verbose libbpf & daemon diagnostic logs"),
         ("--demo", "Run the built-in mock_server lab traffic workflow instead of production mode"),
     )
@@ -132,7 +135,7 @@ def print_kray_help_install() -> int:
     print("Usage: kray install [--user | --system | --prefix <DIR>]")
     print("       kray uninstall [--user | --system | --prefix <DIR>]\n")
     print("Symlink standalone kray CLI from the local checkout (use ./install.sh or make install")
-    print("on Linux hosts to also install the static kray-daemon binary).")
+    print("on Linux hosts to also install the glibc kray-daemon binary).")
     print("  --user          Install to ~/.local/bin (default for non-root)")
     print("  --system        Install to /usr/local/bin (recommended when running 'sudo kray')")
     print("  --prefix <DIR>  Install to <DIR>/bin")

@@ -204,6 +204,57 @@ def _create_missing_private_dirs(norm_path: Path, owner_uid: int) -> bool:
     return True
 
 
+_MAX_DISK_CACHE_FILES = 256
+_MAX_DISK_CACHE_TOTAL_BYTES = 64 * 1024 * 1024
+
+
+def _step_open_dir_chain(cur_fd: int | None, cur_path: Path, part: str) -> tuple[int | None, bool]:
+    """Advance one segment with openat(O_DIRECTORY|O_NOFOLLOW), stepping past unreadable root dirs."""
+    if cur_fd is not None:
+        try:
+            next_fd = os.open(part, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=cur_fd)
+            os.close(cur_fd)
+            return next_fd, True
+        except PermissionError:
+            os.close(cur_fd)
+            cur_fd = None
+    st = os.lstat(str(cur_path))
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return None, False
+    try:
+        return os.open(str(cur_path), os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW), True
+    except PermissionError:
+        return None, True
+
+
+def _open_dir_chain_nofollow(norm_path: Path) -> int | None:
+    """Walk each path segment with O_DIRECTORY | O_NOFOLLOW and verify leaf inode identity."""
+    cur_fd: int | None = None
+    try:
+        cur_fd = os.open("/", os.O_RDONLY | _O_DIRECTORY)
+    except PermissionError:
+        cur_fd = None
+    except OSError:
+        return None
+    cur_path = Path("/")
+    try:
+        for part in norm_path.parts[1:]:
+            cur_path = cur_path / part
+            cur_fd, ok = _step_open_dir_chain(cur_fd, cur_path, part)
+            if not ok:
+                return None
+        if cur_fd is None:
+            return None
+        if not _verify_no_symlink_ancestors(norm_path, allow_missing_tail=False):
+            os.close(cur_fd)
+            return None
+        return cur_fd
+    except (OSError, ValueError):
+        if cur_fd is not None:
+            os.close(cur_fd)
+        return None
+
+
 def _open_dir_nofollow(
     path: Path,
     *,
@@ -215,14 +266,11 @@ def _open_dir_nofollow(
         return None
     eff_uid = os.geteuid() if owner_uid is None else owner_uid
     try:
-        ok = (
-            _create_missing_private_dirs(norm_path, eff_uid)
-            if create_missing
-            else _verify_no_symlink_ancestors(norm_path, allow_missing_tail=False)
-        )
-        if not ok:
+        if create_missing and not _create_missing_private_dirs(norm_path, eff_uid):
             return None
-        dir_fd = os.open(str(norm_path), os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW)
+        dir_fd = _open_dir_chain_nofollow(norm_path)
+        if dir_fd is None:
+            return None
         return (dir_fd, norm_path)
     except (OSError, ValueError):
         return None
@@ -334,9 +382,56 @@ def _unlink_in_dirfd(parent_fd: int, name: str) -> None:
         pass
 
 
-def atomic_write_text(dest: Path, text: str, *, mode: int = 0o600) -> bool:
+def _collect_disk_cache_entries(cache_dir: Path) -> tuple[list[tuple[int, int, Path]], int]:
+    entries: list[tuple[int, int, Path]] = []
+    total_bytes = 0
+    for child in cache_dir.iterdir():
+        if child.name.startswith(".") or child.is_symlink():
+            continue
+        try:
+            st = child.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            entries.append((int(st.st_mtime_ns), int(st.st_size), child))
+            total_bytes += int(st.st_size)
+    return entries, total_bytes
+
+
+def _prune_disk_cache_dir(cache_dir: Path) -> None:
+    """Enforce bounded file count and total byte budget inside kray_cache_uid* directories."""
+    if not cache_dir.name.startswith("kray_cache_uid"):
+        return
+    try:
+        entries, total_bytes = _collect_disk_cache_entries(cache_dir)
+        if len(entries) <= _MAX_DISK_CACHE_FILES and total_bytes <= _MAX_DISK_CACHE_TOTAL_BYTES:
+            return
+        entries.sort(key=lambda item: item[0])
+        remaining = len(entries)
+        for _mtime, size, path in entries:
+            if remaining <= _MAX_DISK_CACHE_FILES and total_bytes <= _MAX_DISK_CACHE_TOTAL_BYTES:
+                break
+            try:
+                path.unlink()
+                remaining -= 1
+                total_bytes -= size
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def atomic_write_text(
+    dest: Path,
+    text: str,
+    *,
+    mode: int = 0o600,
+    max_bytes: int | None = None,
+) -> bool:
     """Atomically write UTF-8 text via CSPRNG O_EXCL|O_NOFOLLOW temp (0o600) + fsync + replace."""
     if _has_invalid_path_str(str(dest)) or dest.name in ("", ".", ".."):
+        return False
+    if max_bytes is not None and len(text.encode("utf-8")) > max_bytes:
         return False
     opened = _open_dir_nofollow(dest.parent, create_missing=False)
     if opened is None:
@@ -348,6 +443,7 @@ def atomic_write_text(dest: Path, text: str, *, mode: int = 0o600) -> bool:
             return False
         _write_temp_in_dirfd(parent_fd, tmp_name, text, mode)
         _replace_in_dirfd(parent_fd, norm_parent, tmp_name, dest.name)
+        _prune_disk_cache_dir(norm_parent)
         return True
     except (OSError, ValueError):
         _unlink_in_dirfd(parent_fd, tmp_name)
@@ -379,7 +475,8 @@ def read_safe_text_file(
         return None
     parent_fd, _ = opened
     try:
-        fd = os.open(file_path.name, os.O_RDONLY | _O_NOFOLLOW, dir_fd=parent_fd)
+        open_flags = os.O_RDONLY | _O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(file_path.name, open_flags, dir_fd=parent_fd)
         with os.fdopen(fd, "rb") as handle:
             st = os.fstat(handle.fileno())
             if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:

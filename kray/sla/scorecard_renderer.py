@@ -69,8 +69,8 @@ _ABABAB_TABLE_ROWS: tuple[tuple[str, str], ...] = (
     ("IETF RFC 5481 PDV `p50` (`lat - min`)", "rfc5481_pdv_p50_ms"),
     ("IETF RFC 5481 PDV `p99` (`lat - min`)", "rfc5481_pdv_p99_ms"),
     ("IETF RFC 5481 PDV `p99.9` (`lat - min`)", "rfc5481_pdv_p999_ms"),
-    ("IETF RFC 8239 IPDV Mean (`|lat_i - lat_{i-1}|`)", "rfc8239_ipdv_mean_ms"),
-    ("IETF RFC 8239 IPDV `p99` (`|lat_i - lat_{i-1}|`)", "rfc8239_ipdv_p99_ms"),
+    ("IETF RFC 3393 / RFC 5481 IPDV Mean (`|lat_i - lat_{i-1}|`)", "rfc8239_ipdv_mean_ms"),
+    ("IETF RFC 3393 / RFC 5481 IPDV `p99` (`|lat_i - lat_{i-1}|`)", "rfc8239_ipdv_p99_ms"),
 )
 
 
@@ -169,6 +169,20 @@ def _extract_pillar2_verdict_fields(
     )
 
 
+def _format_ababab_display_status(
+    has_valid_ababab: bool,
+    pillar3_summary: dict[str, Any],
+) -> str:
+    if not has_valid_ababab:
+        return "FAIL"
+    service_p999_delta_pct = float(
+        pillar3_summary.get("deltas", {}).get("service_p999_ms", {}).get("delta_median_pct", 0.0)
+    )
+    if service_p999_delta_pct >= 20.0:
+        return "MEASURED (Overhead Warning)"
+    return "PASS"
+
+
 def _compute_executive_verdicts(report: SlaReport) -> dict[str, Any]:
     pillar1_report = report["pillar1_bpf_profiling"]
     pillar2_report = report["pillar2_kretprobe_nmissed"]
@@ -185,11 +199,14 @@ def _compute_executive_verdicts(report: SlaReport) -> dict[str, Any]:
             int(pillar3_summary.get("on_total_dropped_samples", 0)) == 0,
         )
     )
+    pre_stats = guard.get("pre_run_bpf_stats_enabled", 0)
+    post_stats = guard["post_run_bpf_stats_enabled"]
     hygiene_ok = (
-        guard["post_run_bpf_stats_enabled"] == 0
+        (post_stats == 0 or post_stats == pre_stats)
         and pillar2_max_run["leftover_kprobe_events_after_exit"] == 0
     )
     pillar1_cpu_all = pillar1_report["prog_stats"]["total_bpf_cpu_pct_all_cores"]
+    ababab_display_status = _format_ababab_display_status(has_valid_ababab, pillar3_summary)
     return {
         "pillar2_max_run": pillar2_max_run,
         "pre_missed": pre_missed,
@@ -199,6 +216,7 @@ def _compute_executive_verdicts(report: SlaReport) -> dict[str, Any]:
         "daemon_rss_mib": daemon_rss_mib,
         "daemon_mem_status": "PASS" if daemon_rss_mib < _MEMLOCK_TARGET_MIB else "WARN",
         "ababab_status": "PASS" if has_valid_ababab else "FAIL",
+        "ababab_display_status": ababab_display_status,
         "hygiene_status": "PASS" if hygiene_ok else "FAIL",
         "pillar3_cpu_status": "PASS" if pillar3_summary["sla_bpf_cpu_under_3pct"] else "WARN",
         "pillar1_cpu_status": "PASS" if pillar1_cpu_all < 3.0 else "WARN",
@@ -293,11 +311,12 @@ def _render_executive_sla_rows(
         ),
         (
             f"| **ABABAB Tail Latency (`Δp99.9`)** | Open-Loop Coordinated Omission Corrected "
-            f"(`6` rounds) | Measured | OFF `{pillar3_summary['off']['intended_p999_ms']['median']:.3f} ms` "
+            f"(`6` rounds) | Measured | Intended OFF `{pillar3_summary['off']['intended_p999_ms']['median']:.3f} ms` "
             f"➔ ON `{pillar3_summary['on']['intended_p999_ms']['median']:.3f} ms` "
             f"(**`{p999_delta['delta_median_ms']:+.3f} ms`**, "
-            f"`{_format_pct_delta(p999_delta['delta_median_pct'])}`) | "
-            f"{verdicts['ababab_status']} |"
+            f"`{_format_pct_delta(p999_delta['delta_median_pct'])}`); "
+            f"Service `p99.9` `{_format_pct_delta(float(pillar3_summary['deltas'].get('service_p999_ms', {}).get('delta_median_pct', 0.0)))}` | "
+            f"{verdicts.get('ababab_display_status', verdicts['ababab_status'])} |"
         ),
         (
             f"| **IETF RFC 5481 PDV (`p99` / `p99.9`)** | `latency_i - min(latency)` "
@@ -307,7 +326,7 @@ def _render_executive_sla_rows(
             f"(`{pdv99_delta['delta_median_ms']:+.3f} ms`); `p99.9`: "
             f"`{pillar3_summary['off']['rfc5481_pdv_p999_ms']['median']:.3f}` ➔ "
             f"`{pillar3_summary['on']['rfc5481_pdv_p999_ms']['median']:.3f} ms` | "
-            f"{verdicts['ababab_status']} |"
+            f"{verdicts.get('ababab_display_status', verdicts['ababab_status'])} |"
         ),
         (
             f"| **Post-Run Kernel Hygiene** | `sysctl -n kernel.bpf_stats_enabled` & "
@@ -517,7 +536,7 @@ def _render_pillar2_section(
             f"`kprobe_events` with explicit `r2048:`."
         ),
         "",
-        "### 3.2 Post-Fix Empirical Verification (`kprobe_profile` + `bpftool` Entry/Return Parity)",
+        "### 3.1 Post-Fix Empirical Verification (`kprobe_profile` + `bpftool` Entry/Return Parity)",
         "",
         (
             "| Concurrent Blocking Sockets | Configured `maxactive` | "
@@ -581,7 +600,7 @@ def _render_pillar3_ababab_section(
             "",
             (
                 f"| Round | Mode | Requests | Achieved RPS | `p50` (ms) | `p99` (ms) | "
-                f"`p99.9` (ms) | RFC 5481 PDV `p99` (ms) | RFC 8239 IPDV `p99` (ms) | "
+                f"`p99.9` (ms) | RFC 5481 PDV `p99` (ms) | RFC 3393 IPDV `p99` (ms) | "
                 f"BPF CPU% ({core_label}) | RingBuf Drops |"
             ),
             "| :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",

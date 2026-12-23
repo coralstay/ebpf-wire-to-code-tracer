@@ -42,6 +42,7 @@ from kray.abi.constants import (
     LAYER_USER_EXIT,
     LAYER_USER_FUNC,
 )
+from kray.abi.events import compute_final_drop_count
 from kray.runtime.diagnostics_layers import (
     _assemble_network_layer_diagnostics,
     _build_bottleneck_summary,
@@ -821,7 +822,10 @@ def build_diagnosis_bundle(
         metrics, wire, filtered_app_hops, totals, diagnosis_context
     )
     primary_key = _primary_layer_key(primary_hop)
-    ringbuf_drops = max(int(diagnosis_context.simulate_drops), metrics.obs_ringbuf_drops)
+    ringbuf_drops = compute_final_drop_count(
+        metrics.obs_ringbuf_drops,
+        simulate_drops=int(diagnosis_context.simulate_drops),
+    )
     layers_dict = _build_layers_dict(
         metrics, wire, totals, primary_hop, primary_key, diagnosis_context,
         (len(filtered_app_hops), reported_handoffs),

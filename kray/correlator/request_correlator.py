@@ -45,6 +45,17 @@ def _validate_sampling_rate(rate: float) -> float:
     return max(0.0, min(1.0, parsed))
 
 
+def _validate_grace_window_ms(grace_window_ms: float) -> float:
+    parsed = float(grace_window_ms)
+    if not math.isfinite(parsed) or parsed < 0.0:
+        raise ValueError(f"grace_window_ms must be a finite non-negative number, got: {grace_window_ms!r}")
+    return parsed
+
+
+def _clone_event(event: KrayEvent) -> KrayEvent:
+    return KrayEvent.from_buffer_copy(event)
+
+
 def _backfill_shadow_stack(events_list: list[KrayEvent]) -> None:
     shadow_stacks: dict[int, list[KrayEvent]] = {}
     for event in events_list:
@@ -57,7 +68,15 @@ def _backfill_shadow_stack(events_list: list[KrayEvent]) -> None:
         stack = shadow_stacks.get(thread_id)
         if not stack:
             continue
-        entry_event = stack.pop()
+        match_idx = -1
+        for idx in range(len(stack) - 1, -1, -1):
+            if int(stack[idx].call_depth) == int(event.call_depth):
+                match_idx = idx
+                break
+        if match_idx < 0:
+            continue
+        entry_event = stack.pop(match_idx)
+        del stack[match_idx:]
         if int(event.ip) == 0:
             event.ip = entry_event.ip
         if int(event.duration_ns) == 0 and int(event.timestamp) >= int(entry_event.timestamp):
@@ -70,6 +89,7 @@ class RequestCorrelator:
     MAX_COMPLETED_TRACES = 4096
     MAX_LIFECYCLE_EVENTS = 4096
     MAX_ACTIVE_BUFFERS = 4096
+    MAX_EVENTS_PER_TRACE = 1024
 
     def __init__(
         self,
@@ -78,20 +98,25 @@ class RequestCorrelator:
         sampling_rate: float = 1.0,
         max_lifecycle_events: int = 4096,
         max_active_buffers: int = 4096,
+        max_events_per_trace: int = 1024,
     ) -> None:
         self._lock = threading.RLock()
-        self.grace_window_ns = int(grace_window_ms * 1_000_000)
+        valid_grace_ms = _validate_grace_window_ms(grace_window_ms)
+        self.grace_window_ns = int(valid_grace_ms * 1_000_000)
         self.max_completed_traces = max(1, int(max_completed_traces))
         self.max_active_buffers = max(1, int(max_active_buffers))
+        self.max_events_per_trace = max(1, int(max_events_per_trace))
         self.sampling_rate = _validate_sampling_rate(sampling_rate)
         self._buffers: dict[int, list[KrayEvent]] = {}
         self._first_seen_ts: dict[int, int] = {}
         self._exit_seen_ts: dict[int, int] = {}
         self._completed: dict[int, list[KrayEvent]] = {}
+        self._dirty_completed: set[int] = set()
         self.connection_lifecycle_events: deque[KrayEvent] = deque(
             maxlen=max(1, int(max_lifecycle_events))
         )
         self.max_event_drop_count: int = 0
+        self.dropped_trace_events: int = 0
 
     def set_sampling_rate(self, rate: float) -> None:
         validated = _validate_sampling_rate(rate)
@@ -119,10 +144,22 @@ class RequestCorrelator:
                 return
             if not self._should_sample(req_id):
                 return
+            if req_id in self._completed:
+                completed_events = self._completed[req_id]
+                if len(completed_events) >= self.max_events_per_trace:
+                    self.dropped_trace_events += 1
+                    return
+                completed_events.append(_clone_event(event))
+                self._dirty_completed.add(req_id)
+                return
             if req_id not in self._buffers:
                 self._evict_overflow_buffers()
                 self._first_seen_ts[req_id] = int(event.timestamp)
-            self._buffers.setdefault(req_id, []).append(event)
+            buf = self._buffers.setdefault(req_id, [])
+            if len(buf) >= self.max_events_per_trace:
+                self.dropped_trace_events += 1
+                return
+            buf.append(_clone_event(event))
             self._check_completion_trigger(req_id, event)
 
     ingest_event = ingest
@@ -147,19 +184,37 @@ class RequestCorrelator:
         ) or req_id in self._completed:
             self._finalize_request(req_id)
 
+    def _sort_and_backfill(self, events_list: list[KrayEvent]) -> None:
+        events_list.sort(key=lambda ev: (int(ev.timestamp), int(ev.layer_type), int(ev.is_return)))
+        _backfill_shadow_stack(events_list)
+
+    def _normalize_dirty_completed(self) -> None:
+        if not self._dirty_completed:
+            return
+        for dirty_req_id in list(self._dirty_completed):
+            events_list = self._completed.get(dirty_req_id)
+            if events_list is not None:
+                self._sort_and_backfill(events_list)
+        self._dirty_completed.clear()
+
     def _finalize_request(self, req_id: int) -> None:
         events_list = self._buffers.pop(req_id, [])
         self._first_seen_ts.pop(req_id, None)
         self._exit_seen_ts.pop(req_id, None)
         if req_id in self._completed:
             prev_events = self._completed.pop(req_id, [])
+            remaining = max(0, self.max_events_per_trace - len(prev_events))
+            if len(events_list) > remaining:
+                self.dropped_trace_events += len(events_list) - remaining
+                events_list = events_list[:remaining]
             events_list = prev_events + events_list
-        events_list.sort(key=lambda ev: (int(ev.layer_type), int(ev.timestamp), int(ev.is_return)))
-        _backfill_shadow_stack(events_list)
+        self._sort_and_backfill(events_list)
+        self._dirty_completed.discard(req_id)
         self._completed[req_id] = events_list
         while len(self._completed) > self.max_completed_traces:
             oldest_key = next(iter(self._completed))
             self._completed.pop(oldest_key, None)
+            self._dirty_completed.discard(oldest_key)
 
     def _is_request_expired(self, req_id: int, current_ts_ns: int | None) -> bool:
         if current_ts_ns is None:
@@ -178,15 +233,23 @@ class RequestCorrelator:
                     self._finalize_request(req_id)
 
     def snapshot_completed_traces(self) -> dict[int, list[KrayEvent]]:
-        """Pure CQS query returning completed traces without flushing active buffers (EC-17)."""  # ---- 2
+        """Pure CQS query returning immutable cloned completed traces without flushing active buffers (EC-17)."""  # ---- 2
         with self._lock:
-            return {req_id: list(events) for req_id, events in self._completed.items()}
+            self._normalize_dirty_completed()
+            return {
+                req_id: [_clone_event(ev) for ev in events]
+                for req_id, events in self._completed.items()
+            }
 
     def flush_and_get_completed_traces(self) -> dict[int, list[KrayEvent]]:
-        """Explicit command+query finalizing all buffered traces before returning them."""
+        """Explicit command+query finalizing all buffered traces before returning cloned snapshots."""
         with self._lock:
             self.flush_expired(current_ts_ns=None)
-            return {req_id: list(events) for req_id, events in self._completed.items()}
+            self._normalize_dirty_completed()
+            return {
+                req_id: [_clone_event(ev) for ev in events]
+                for req_id, events in self._completed.items()
+            }
 
     # Backward-compatible alias preserved for existing tests
     get_completed_traces = flush_and_get_completed_traces

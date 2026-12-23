@@ -201,6 +201,9 @@ def build_remote_daemon_exec_script(
         "fi; "
         'if [ "$(id -u)" -eq 0 ]; then '
         f'exec "$KRAY_BIN"{args_suffix}; '
+        'elif command -v getcap >/dev/null 2>&1 && '
+        'getcap "$KRAY_BIN" 2>/dev/null | grep -Eq "cap_(bpf|sys_admin)"; then '
+        f'exec "$KRAY_BIN"{args_suffix}; '
         "else "
         f'exec sudo -n -- "$KRAY_BIN"{args_suffix}; '
         "fi"

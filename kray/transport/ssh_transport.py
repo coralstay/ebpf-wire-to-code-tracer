@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -171,7 +172,7 @@ def build_ssh_control_opts() -> list[str]:
     if not _is_safe_control_dir_str(raw_dir):
         raise ValueError(f"Unsafe SSH ControlPath directory: {raw_dir!r}")
     escaped_dir = raw_dir.replace("%", "%%")
-    suffix = "c-%C" if len(raw_dir) <= _SUN_PATH_SAFE_DIR_MAX else "c-%h:%p"
+    suffix = "c-%C" if len(raw_dir) <= _SUN_PATH_SAFE_DIR_MAX else "c-%r@%h:%p"
     control_path = f"{escaped_dir.rstrip('/')}/{suffix}"
     return [
         "-o",
@@ -242,10 +243,10 @@ def remote_cd_prefix(remote_dir: str | None = None) -> str:
         target_dir = "ebpf-wire-to-code-tracer"
     _validate_remote_path_str(target_dir, field_name="remote_dir")
     if target_dir.startswith("/"):
-        return f"cd {shlex.quote(target_dir)}"
+        return f"cd -- {shlex.quote(target_dir)}"
     if target_dir.startswith("~/"):
-        return f"cd ~/{shlex.quote(target_dir[2:])}"
-    return f"cd ~/{shlex.quote(target_dir)}"
+        return f"cd -- ~/{shlex.quote(target_dir[2:])}"
+    return f"cd -- ~/{shlex.quote(target_dir)}"
 
 
 def build_remote_ssh_command(remote_command: str, host: str | None = None) -> list[str]:
@@ -268,10 +269,14 @@ def to_remote_linux_path(raw_ref: str | None, default_name: str) -> str:
     if raw_ref.startswith("/private/tmp/"):
         return raw_ref[len("/private") :]
     if raw_ref.startswith("/"):
-        norm_abs = raw_ref.rstrip("/") + "/"
+        collapsed = "/" + raw_ref.lstrip("/")
+        norm_clean = posixpath.normpath(collapsed)
+        if norm_clean == "/":
+            raise ValueError(f"Sensitive remote system path forbidden: {raw_ref!r}")
+        norm_abs = norm_clean.rstrip("/") + "/"
         if any(norm_abs.startswith(prefix) for prefix in _FORBIDDEN_REMOTE_ABS_PREFIXES):
             raise ValueError(f"Sensitive remote system path forbidden: {raw_ref!r}")
-        return raw_ref
+        return norm_clean
     return f"./{raw_ref}"
 
 

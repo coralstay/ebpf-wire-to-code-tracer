@@ -288,8 +288,7 @@ class RestRequestProcessor:
                 errors="replace",
             )
             if safe_html is not None:
-                served_html = safe_html.replace("__KRAY_API_TOKEN__", self.api_token)
-                return 200, "text/html; charset=utf-8", served_html.encode("utf-8")
+                return 200, "text/html; charset=utf-8", safe_html.encode("utf-8")
         return 200, "text/html; charset=utf-8", b"<html><body>OK</body></html>"
 
     def handle_put(
@@ -416,18 +415,42 @@ def _create_rest_handler(processor: RestRequestProcessor) -> type[BaseHTTPReques
     return RestHandler
 
 
+_MAX_CONCURRENT_REST_THREADS = 64
+
+
 class _HighConcurrencyHTTPServer(ThreadingHTTPServer):
     request_queue_size = 128
     allow_reuse_address = True
+    daemon_threads = True
     api_token: str = ""
+
+    def __init__(self, server_address: tuple[str, int], handler_cls: type[BaseHTTPRequestHandler]) -> None:
+        self._concurrency_gate = threading.BoundedSemaphore(_MAX_CONCURRENT_REST_THREADS)
+        super().__init__(server_address, handler_cls)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        acquired = self._concurrency_gate.acquire(timeout=2.0)
+        if not acquired:
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._concurrency_gate.release()
 
 
 def start_background_rest_server(
     host: str,
     port: int,
     mcp_gateway: MCPGatewayServer,
+    *,
+    allow_non_loopback: bool = False,
 ) -> ThreadingHTTPServer:
-    """Start a threaded HTTP REST/Web gateway server in a background daemon thread."""
+    """Start a threaded loopback HTTP REST/Web gateway server in a background daemon thread."""
+    if not allow_non_loopback and str(host).strip().lower() not in _LOOPBACK_HOSTS:
+        raise ValueError(
+            f"REST gateway is loopback-only by default (got {host!r}; pass allow_non_loopback=True explicitly)"
+        )
     mcp_gateway.warmup_local_runtime()
     processor = RestRequestProcessor(mcp_gateway, bound_port=port if port > 0 else None)
     http_server = _HighConcurrencyHTTPServer((host, port), _create_rest_handler(processor))

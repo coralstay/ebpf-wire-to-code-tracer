@@ -130,8 +130,10 @@ def _cmd_dashboard_inprocess(args: list[str]) -> int:
     dash_path = Path(html_out).resolve()
     if rc == 0 and dash_path.exists():
         print(f"[+] Dashboard generated at: {dash_path}")
-        if not no_open and shutil.which("open"):
-            subprocess.run(["open", str(dash_path)], check=False)
+        if not no_open:
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            if shutil.which(opener):
+                subprocess.run([opener, str(dash_path)], check=False)
     return rc
 
 

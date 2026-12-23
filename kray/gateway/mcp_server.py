@@ -395,7 +395,7 @@ class MCPGatewayServer:
             )
         if tool_name == "ebpf_capture_trace":
             return self.capture_trace(
-                mode=args.get("mode", "baseline"),
+                mode=args.get("mode"),
                 focus_symbol=args.get("focus_symbol"),
                 uprobe_offset=args.get("uprobe_offset"),
                 simulate_drops=args.get("simulate_drops", 0),

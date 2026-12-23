@@ -152,9 +152,19 @@ def remote_build() -> int:
     with open("tracer_kernel.skel.h", "wb") as skel_out:
         subprocess.run(["bpftool", "gen", "skeleton", "tracer_kernel_bpf.o"], stdout=skel_out, check=True)
     print("[*] Compiling test_progs, tracer_daemon, libtracer_kernel_sim.so, and mock binaries...")
+    hardening_flags = [
+        "-fstack-protector-strong",
+        "-D_FORTIFY_SOURCE=2",
+        "-Wformat",
+        "-Wformat-security",
+        "-fPIE",
+        "-pie",
+        "-Wl,-z,noexecstack",
+        "-Wl,-z,relro,-z,now",
+    ]
     subprocess.run(["gcc", "-std=gnu11", "-O2", "-Wall", "-Werror", "-I.", "-fPIC", "-shared", "tests/native/kernel_sim_harness.c", "-o", "libtracer_kernel_sim.so"], check=True)
     subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", "tests/native/test_progs.c", "-lbpf", "-lelf", "-lz", "-o", "test_progs"], check=True)
-    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", "daemon/tracer_daemon.c", "-lbpf", "-lelf", "-lz", "-o", "tracer_daemon"], check=True)
+    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", *hardening_flags, "daemon/tracer_daemon.c", "-lbpf", "-lelf", "-lz", "-o", "tracer_daemon"], check=True)
     subprocess.run(["g++", "-std=c++17", "-O0", "-g", "-Wall", "-Werror", "-fno-inline", "-fno-omit-frame-pointer", "-fPIC", "-shared", "tests/native/libcrypto_mock.cpp", "-o", "libcrypto_mock.so"], check=True)
     subprocess.run(["strip", "-x", "libcrypto_mock.so"], check=True)
     subprocess.run(["g++", "-std=c++17", "-O0", "-g", "-Wall", "-Werror", "-fno-inline", "-fno-omit-frame-pointer", "-pthread", "tests/native/mock_server.cpp", "-ldl", "-o", "mock_server"], check=True)
@@ -204,18 +214,29 @@ def remote_check_artifacts() -> int:
 
 def remote_test_sigkill_recovery() -> int:
     os.chdir(WORKSPACE_DIR)
-    subprocess.run(
-        ["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", "daemon/tracer_daemon.c", "-lbpf", "-lelf", "-lz", "-o", "tracer_daemon"],
-        check=True,
-    )
+    subprocess.run(["make", "tracer_daemon"], check=True)
     first_daemon = subprocess.Popen(
         ["sudo", "./tracer_daemon", "-p", "8080", "-i", "lo"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     time.sleep(1.2)
-    subprocess.run(["sudo", "killall", "-9", "tracer_daemon"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    first_daemon.wait()
+    child_res = subprocess.run(
+        ["pgrep", "-P", str(first_daemon.pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    target_pids = [tok for tok in child_res.stdout.split() if tok.isdigit()]
+    target_pids.append(str(first_daemon.pid))
+    for pid_tok in target_pids:
+        subprocess.run(
+            ["sudo", "kill", "-9", "--", pid_tok],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    first_daemon.wait(timeout=5)
     time.sleep(0.4)
     recovery_run = subprocess.run(
         ["sudo", "timeout", "2", "./tracer_daemon", "-p", "8080", "-i", "lo"],

@@ -86,7 +86,7 @@ def usage(exit_code: int = EX_OK) -> int:
         ("build", "Compile micro-BPF objects, skeletons, daemon, and test runners"),
         ("sync", "Sync workspace files from local host to target VM"),
         ("claims", "Verify all 6 empirical hardware, BTF, JIT & CLI claims on target VM"),
-        ("run-all", "Execute all 7 master automated test suites (7 master suites / 304 executed checks)"),
+        ("run-all", "Execute configured remote/local verification suites (selftest, packets, chaos, unittest)"),
         ("chaos", "Run edge-case chaos & fuzzing stress test suite"),
         ("dashboard", "Generate & open the HTML Trace Dashboard and SVG diagrams"),
         ("inspect", "Display Linux native commands (bpftool, ss, curl, ip) cheat-sheet"),
@@ -144,9 +144,8 @@ def help_trace() -> int:
             (
                 "DESCRIPTION",
                 [
-                    "Attaches eBPF probes across all 7 layers (L2 XDP through L7 Uprobe), spawns",
-                    "the target workload service, issues a test request, decodes live packet",
-                    "payloads, and outputs correlated latency metrics.",
+                    "Attaches eBPF probes across L2-L7 (metadata-only 64B kray_event_t), runs the",
+                    "configured workload in --demo mode, and outputs correlated latency metrics.",
                 ],
             ),
             (
@@ -250,7 +249,7 @@ def help_test() -> int:
                     "--scenarios, -m, scenarios Execute exhaustive CLI command scenario matrix test suite",
                     "--remote, -r               Execute real packet / failure tests remotely on target Linux VM",
                     "--suite, -s                Execute the full 24-suite integration test verification suite",
-                    "--all, all                 Execute all 7 master test suites (7 master suites / 304 executed checks)",
+                    "--all, all                 Execute configured verification suites (selftest, packets, chaos, unittest)",
                     "-h, --help                 Display this help and exit",
                 ],
             ),

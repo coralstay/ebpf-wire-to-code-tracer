@@ -63,6 +63,9 @@ _FUNC_HEADER_RE = re.compile(r"^[0-9a-fA-F]+\s+<[^>]+>:")
 _BRANCH_CALL_RE = re.compile(r"\b(?:bl|callq?)\s+(?:0x)?([0-9a-fA-F]+)")
 _FIRST_INSN_ADDR_RE = re.compile(r"^\s*([0-9a-fA-F]{4,16}):\s+")
 _STRICT_HEX_OFFSET_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
+_MAX_FULL_OBJDUMP_FILE_BYTES = 16 * 1024 * 1024
+_MAX_DISK_OBJDUMP_CACHE_BYTES = 8 * 1024 * 1024
+_LOCAL_OBJDUMP_TIMEOUT_SEC = 15.0
 
 _REMOTE_DISASM_SCRIPT = """\
 import re
@@ -133,14 +136,19 @@ def get_cached_objdump(lib_path: Path) -> str:
                 OBJDUMP_CACHE.put(fingerprint, disk_out)
                 return disk_out
 
+    if fingerprint is not None and fingerprint[2] > _MAX_FULL_OBJDUMP_FILE_BYTES:
+        return ""
     objdump_bin = resolve_fast_tool("objdump") or "objdump"
     objdump_output = subprocess.check_output(
-        [objdump_bin, "-d", "--", str(lib_path)], text=True, stderr=subprocess.DEVNULL
+        [objdump_bin, "-d", "--", str(lib_path)],
+        text=True,
+        stderr=subprocess.DEVNULL,
+        timeout=_LOCAL_OBJDUMP_TIMEOUT_SEC,
     )
     if fingerprint is not None:
         OBJDUMP_CACHE.put(fingerprint, objdump_output)
         if cache_file is not None:
-            atomic_write_text(cache_file, objdump_output)
+            atomic_write_text(cache_file, objdump_output, max_bytes=_MAX_DISK_OBJDUMP_CACHE_BYTES)
     return objdump_output
 
 
@@ -265,6 +273,7 @@ def _extract_local_elf_range(target_path: Path, candidate_addresses: list[int]) 
                 ],
                 text=True,
                 stderr=subprocess.DEVNULL,
+                timeout=_LOCAL_OBJDUMP_TIMEOUT_SEC,
             )
             instructions = extract_insn_lines(disasm_segment_stdout, address, max_lines=12)
             if not instructions:

@@ -13,7 +13,7 @@
 #   사용하지 않았다. 리팩터링 2판(Introduce Parameter Object, Remove Middle Man) 및
 #   Code Complete 2(리소스 수명관리)에 따라 전면 개선한다.
 #   참고 표준: Linux Documentation/trace/kprobetrace.rst(kprobe_events r2048·kprobe_profile nmissed),
-#   Linux bpf(2)(kernel.bpf_stats_enabled), bpftool-prog(8), RFC 5481(PDV), RFC 8239(IPDV).
+#   Linux bpf(2)(kernel.bpf_stats_enabled), bpftool-prog(8), RFC 5481(PDV), RFC 3393(IPDV).
 # [동작] 입력: OpenLoopSlaConfig 또는 하네스 경로/동시성 목록 → 처리: ManagedSubprocess 컨텍스트
 #   기반 데몬·서버 안전 기동/종료, bpf_stats_enabled·kprobe_profile·Open-Loop ABABAB 측정 및
 #   dropped_samples==0 검증 → 출력: Pillar 1/2/3 리포트 dict.
@@ -594,7 +594,7 @@ def run_pillar3_openloop_sla(config: OpenLoopSlaConfig) -> dict[str, Any]:
 # 2 C 생성기 dropped_samples 전파 및 zero_drop 불변식 강제
 #   설명: EC-26 샘플 버퍼 초과 시 dropped_samples > 0을 스윕 티어에 보존하고 zero_drop=False로 판정한다.
 #   관련: kray/sla/c_templates.py, kray/sla/openloop_stats.py, progs/kray_common.h, test_advanced_quality.py
-#   개념: RFC 5481, RFC 8239, 소프트웨어 아키텍처 The Hard Parts(Connascence of Meaning), EC-26
+#   개념: RFC 5481, RFC 3393, 소프트웨어 아키텍처 The Hard Parts(Connascence of Meaning), EC-26
 # 3 OpenLoopSlaConfig 직접 수용 및 ManagedSubprocess 통합
 #   설명: 7개 원시 파라미터 대신 공개 OpenLoopSlaConfig를 직접 수용하고 4곳의 수동 try/finally
 #   프로세스 정리를 ManagedSubprocess 컨텍스트 매니저로 일원화한다.

@@ -87,13 +87,15 @@ def clear_pinned_runtime_config_map(map_path: Path | None = None) -> None:
     """Remove any stale pinned kray_runtime_config_map before starting tracer_daemon."""
     target = _default_pin_path(map_path)
     if os.geteuid() != 0:
-        subprocess.run(
-            [*sudo_prefix(), "rm", "-f", str(target)],
+        res = subprocess.run(
+            [*sudo_prefix(), "rm", "-f", "--", str(target)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            timeout=5.0,
             check=False,
         )
-        return
+        if res.returncode == 0:
+            return
     try:
         target.unlink()
     except OSError:
@@ -107,6 +109,7 @@ def _pinned_map_exists(target: Path) -> bool:
         [*sudo_prefix(), "test", "-e", str(target)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        timeout=5.0,
         check=False,
     )
     return check_res.returncode == 0
@@ -163,11 +166,11 @@ def find_pids_by_comm(target_comm: str, exclude: set[int] | None = None) -> list
 
 
 def has_live_pinned_kray_map(pinned_map: Path | None = None) -> bool:
-    """Return True if the pinned BPF config map is visible or tracer_daemon is running."""
+    """Return True if the pinned BPF config map is visible or kray-daemon/tracer_daemon is running."""
     target = _default_pin_path(pinned_map)
     if os.geteuid() == 0 or os.access(target.parent, os.R_OK | os.X_OK):
         return target.exists()
-    return bool(find_pids_by_comm("tracer_daemon"))
+    return bool(find_pids_by_comm("kray-daemon") or find_pids_by_comm("tracer_daemon"))
 
 
 def sync_linux_pinned_bpf_map(

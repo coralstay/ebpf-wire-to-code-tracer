@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import shlex
 import subprocess
+from collections.abc import MutableMapping
 from pathlib import Path
 
 from kray.symbolicator.toolchain import (
@@ -64,9 +66,11 @@ _NON_CODE_NAMES = frozenset(
     ("data_start", "__data_start", "_edata", "_end", "__bss_start", "__TMC_END__")
 )
 _READELF_SYM_LINE_RE = re.compile(
-    r"^\s*\d+:\s*([0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+|\d+)\s+(\S+)\s+\S+\s+\S+\s+(\S+)\s+(\S+)"
+    r"^\s*\d+:\s*([0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+|\d+)\s+(\S+)\s+\S+\s+\S+\s+(?:\[[^\]]+\]\s+)*(\S+)\s+(\S+)"
 )
 _NM_TEXT_SYM_RE = re.compile(r"^\s*([0-9a-fA-F]+)\s+[Tt]\s+([A-Za-z_][A-Za-z0-9_:~<>\[\]]*)")
+_LOCAL_TOOL_TIMEOUT_SEC = 15.0
+_MAX_DISK_ELF_CACHE_BYTES = 8 * 1024 * 1024
 
 
 def extract_text_section_info(readelf_sections_text: str) -> tuple[str | None, int, int, int]:
@@ -108,6 +112,7 @@ def get_cached_elf_sec_base(bin_path: Path) -> int:
                 [readelf_bin, "-SW", "--", str(bin_path)],
                 text=True,
                 stderr=subprocess.DEVNULL,
+                timeout=_LOCAL_TOOL_TIMEOUT_SEC,
             )
             sec_base = extract_elf_section_base(readelf_sections_text)
         except (OSError, subprocess.SubprocessError):
@@ -120,12 +125,13 @@ def _record_symbol_offsets(
     table: dict[tuple[str, int], str],
     mod_name: str,
     symbol_address: int,
-    sec_base: int,
+    sec_base: int | None,
     symbol_label: str,
 ) -> None:
     table[(mod_name, symbol_address)] = symbol_label
-    if sec_base > 0 and symbol_address >= sec_base:
-        table[(mod_name, symbol_address - sec_base)] = symbol_label
+    if sec_base is not None:
+        if sec_base > 0 and symbol_address >= sec_base:
+            table[(mod_name, symbol_address - sec_base)] = symbol_label
     elif symbol_address >= 0x400000:
         table[(mod_name, symbol_address - 0x400000)] = symbol_label
 
@@ -181,7 +187,8 @@ def _parse_readelf_symbols(
     nm_demangled: dict[int, str],
     text_info: tuple[str | None, int, int, int],
 ) -> list[tuple[str, int, str]]:
-    sec_base = text_info[3]
+    text_ndx, _, _, raw_sec_base = text_info
+    sec_base: int | None = raw_sec_base if text_ndx is not None else None
     text_section_funcs: list[tuple[str, int, str]] = []
     seen_names: set[str] = set()
     for line in readelf_symbols_text.splitlines():
@@ -206,7 +213,8 @@ def ingest_readelf_and_nm(
 ) -> list[tuple[str, int, str]]:
     """Parse ELF .text STT_FUNC entries from readelf -sW with strict nm fallback."""
     text_info = extract_text_section_info(readelf_sections_text)
-    _, text_addr, text_size, sec_base = text_info
+    text_ndx, text_addr, text_size, raw_sec_base = text_info
+    sec_base: int | None = raw_sec_base if text_ndx is not None else None
     nm_demangled = _build_nm_demangled_map(nm_output_text)
     if readelf_symbols_text.strip():
         parsed = _parse_readelf_symbols(
@@ -235,7 +243,7 @@ def ingest_nm_output(
     table: dict[tuple[str, int], str],
     mod_name: str,
     nm_output_text: str,
-    sec_base: int,
+    sec_base: int | None,
 ) -> None:
     """Ingest strict text symbols from nm output into lookup table."""
     for line in nm_output_text.splitlines():
@@ -249,15 +257,24 @@ def ingest_nm_output(
         _record_symbol_offsets(table, mod_name, symbol_address, sec_base, sym_base)
 
 
-def _compute_file_offset_from_nm_line(line: str, symbol_sub: str, sec_base: int) -> str | None:
+def _compute_file_offset_from_nm_line(
+    line: str,
+    symbol_sub: str,
+    sec_base: int | None,
+) -> str | None:
     if symbol_sub not in line:
         return None
     parts = line.strip().split()
-    if not parts or not all(ch in "0123456789abcdefABCDEF" for ch in parts[0]):
+    if len(parts) < 3 or parts[1] not in ("T", "t", "W", "w"):
+        return None
+    if not all(ch in "0123456789abcdefABCDEF" for ch in parts[0]):
         return None
     symbol_vaddr = int(parts[0], 16)
-    if sec_base > 0 and symbol_vaddr >= sec_base:
-        file_offset = symbol_vaddr - sec_base
+    if sec_base is not None:
+        if sec_base > 0 and symbol_vaddr >= sec_base:
+            file_offset = symbol_vaddr - sec_base
+        else:
+            file_offset = symbol_vaddr
     elif symbol_vaddr >= 0x400000:
         file_offset = symbol_vaddr - 0x400000
     else:
@@ -271,12 +288,29 @@ def resolve_elf_hex_offset(binary: str, symbol_sub: str, fallback_hex: str) -> s
     nm_bin = resolve_fast_tool("nm") or "nm"
     try:
         section_result = subprocess.run(
-            [readelf_bin, "-SW", "--", binary], capture_output=True, text=True, check=False
+            [readelf_bin, "-SW", "--", binary],
+            capture_output=True,
+            text=True,
+            timeout=_LOCAL_TOOL_TIMEOUT_SEC,
+            check=False,
         )
-        sec_base = extract_elf_section_base(section_result.stdout)
-        nm_result = subprocess.run([nm_bin, "-C", "--", binary], capture_output=True, text=True, check=False)
+        text_ndx, _, _, parsed_base = extract_text_section_info(section_result.stdout)
+        sec_base: int | None = parsed_base if text_ndx is not None else None
+        nm_result = subprocess.run(
+            [nm_bin, "-C", "--", binary],
+            capture_output=True,
+            text=True,
+            timeout=_LOCAL_TOOL_TIMEOUT_SEC,
+            check=False,
+        )
         if nm_result.returncode != 0 or not nm_result.stdout.strip():
-            nm_result = subprocess.run([nm_bin, "-D", "--", binary], capture_output=True, text=True, check=False)
+            nm_result = subprocess.run(
+                [nm_bin, "-D", "--", binary],
+                capture_output=True,
+                text=True,
+                timeout=_LOCAL_TOOL_TIMEOUT_SEC,
+                check=False,
+            )
         for line in nm_result.stdout.splitlines():
             resolved = _compute_file_offset_from_nm_line(line, symbol_sub, sec_base)
             if resolved is not None:
@@ -288,28 +322,29 @@ def resolve_elf_hex_offset(binary: str, symbol_sub: str, fallback_hex: str) -> s
 
 def fetch_remote_elf_batch(
     remote_paths: list[str],
-    remote_cache: dict[str, RemoteElfInfo],
+    remote_cache: MutableMapping[str, RemoteElfInfo],
     timeout: float = 20.0,
 ) -> None:
     """Fetch readelf + nm symbol tables for multiple remote binaries in one SSH round-trip."""
     missing = [remote_path for remote_path in remote_paths if remote_path not in remote_cache]
     if not missing:
         return
+    nonce = secrets.token_hex(8)
     module_commands: list[str] = []
     for module_index, remote_path in enumerate(missing):
         quoted_remote_path = shlex.quote(remote_path)
         module_commands.append(
-            f"echo '===KRAY_MOD_BEGIN:{module_index}==='; "
+            f"echo '===KRAY_MOD_BEGIN_{nonce}:{module_index}==='; "
             f"if test -r {quoted_remote_path}; then "
-            f"echo '===KRAY_EXISTS:1==='; "
+            f"echo '===KRAY_EXISTS_{nonce}:1==='; "
             f"readelf -SW -- {quoted_remote_path} 2>/dev/null; "
-            f"echo '===SYMS_SPLIT==='; "
+            f"echo '===SYMS_SPLIT_{nonce}==='; "
             f"readelf -sW -- {quoted_remote_path} 2>/dev/null; "
-            f"echo '===NM_SPLIT==='; "
+            f"echo '===NM_SPLIT_{nonce}==='; "
             f"nm -C -- {quoted_remote_path} 2>/dev/null; "
             f"nm -D -C -- {quoted_remote_path} 2>/dev/null; "
-            f"else echo '===KRAY_EXISTS:0==='; fi; "
-            f"echo '===KRAY_MOD_END:{module_index}==='"
+            f"else echo '===KRAY_EXISTS_{nonce}:0==='; fi; "
+            f"echo '===KRAY_MOD_END_{nonce}:{module_index}==='"
         )
     remote_script = f"{remote_cd_prefix()} && {{ {'; '.join(module_commands)}; }}"  # ---- 2
     remote_stdout = subprocess.check_output(
@@ -318,25 +353,29 @@ def fetch_remote_elf_batch(
         stderr=subprocess.DEVNULL,
         timeout=timeout,
     )
-    _parse_remote_batch_chunks(missing, remote_stdout, remote_cache)
+    _parse_remote_batch_chunks(missing, remote_stdout, remote_cache, nonce=nonce)
 
 
 def _parse_remote_batch_chunks(
     missing: list[str],
     remote_stdout: str,
-    remote_cache: dict[str, RemoteElfInfo],
+    remote_cache: MutableMapping[str, RemoteElfInfo],
+    *,
+    nonce: str = "",
 ) -> None:
+    sfx = f"_{nonce}" if nonce else ""
+    exists_tag = f"===KRAY_EXISTS{sfx}:1==="
     for module_index, remote_path in enumerate(missing):
-        begin_marker = f"===KRAY_MOD_BEGIN:{module_index}==="
-        end_marker = f"===KRAY_MOD_END:{module_index}==="
+        begin_marker = f"===KRAY_MOD_BEGIN{sfx}:{module_index}==="
+        end_marker = f"===KRAY_MOD_END{sfx}:{module_index}==="
         if begin_marker not in remote_stdout or end_marker not in remote_stdout:
             continue
         chunk = remote_stdout.split(begin_marker, 1)[1].split(end_marker, 1)[0]
-        if "===KRAY_EXISTS:1===" not in chunk:
+        if exists_tag not in chunk:
             remote_cache[remote_path] = RemoteElfInfo(exists=False, entries=(), text_functions=())
             continue
-        body = chunk.split("===KRAY_EXISTS:1===", 1)[1]
-        readelf_sections_text, readelf_symbols_text, nm_text = _split_remote_sections(body)
+        body = chunk.split(exists_tag, 1)[1]
+        readelf_sections_text, readelf_symbols_text, nm_text = _split_remote_sections(body, nonce=nonce)
         mod_name = Path(remote_path).name
         module_symbol_table: dict[tuple[str, int], str] = {}
         text_section_funcs = ingest_readelf_and_nm(
@@ -350,15 +389,18 @@ def _parse_remote_batch_chunks(
         remote_cache[remote_path] = RemoteElfInfo(exists=True, entries=entries, text_functions=funcs)
 
 
-def _split_remote_sections(body: str) -> tuple[str, str, str]:
-    if "===SYMS_SPLIT===" in body:
-        sec_out, rest = body.split("===SYMS_SPLIT===", 1)
-        if "===NM_SPLIT===" in rest:
-            sym_out, nm_text = rest.split("===NM_SPLIT===", 1)
+def _split_remote_sections(body: str, *, nonce: str = "") -> tuple[str, str, str]:
+    sfx = f"_{nonce}" if nonce else ""
+    syms_tag = f"===SYMS_SPLIT{sfx}==="
+    nm_tag = f"===NM_SPLIT{sfx}==="
+    if syms_tag in body:
+        sec_out, rest = body.split(syms_tag, 1)
+        if nm_tag in rest:
+            sym_out, nm_text = rest.split(nm_tag, 1)
             return sec_out, sym_out, nm_text
         return sec_out, rest, ""
-    if "===NM_SPLIT===" in body:
-        sec_out, nm_text = body.split("===NM_SPLIT===", 1)
+    if nm_tag in body:
+        sec_out, nm_text = body.split(nm_tag, 1)
         return sec_out, "", nm_text
     return "", "", body
 
@@ -440,7 +482,7 @@ def load_local_elf_binary(
             "entries": [[entry.address, entry.symbol] for entry in entries],
             "funcs": [[func.raw_name, func.size, func.demangled_name] for func in funcs],
         }
-        atomic_write_text(cache_file, json.dumps(raw_payload))
+        atomic_write_text(cache_file, json.dumps(raw_payload), max_bytes=_MAX_DISK_ELF_CACHE_BYTES)
 
 
 def _run_local_readelf_and_nm(bin_file: Path) -> tuple[str, str, str]:
@@ -451,10 +493,16 @@ def _run_local_readelf_and_nm(bin_file: Path) -> tuple[str, str, str]:
     if readelf_bin:
         try:
             readelf_sections_text = subprocess.check_output(
-                [readelf_bin, "-SW", "--", str(bin_file)], text=True, stderr=subprocess.DEVNULL
+                [readelf_bin, "-SW", "--", str(bin_file)],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=_LOCAL_TOOL_TIMEOUT_SEC,
             )
             readelf_symbols_text = subprocess.check_output(
-                [readelf_bin, "-sW", "--", str(bin_file)], text=True, stderr=subprocess.DEVNULL
+                [readelf_bin, "-sW", "--", str(bin_file)],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=_LOCAL_TOOL_TIMEOUT_SEC,
             )
         except (OSError, subprocess.SubprocessError):
             readelf_sections_text, readelf_symbols_text = "", ""
@@ -468,6 +516,7 @@ def _run_local_readelf_and_nm(bin_file: Path) -> tuple[str, str, str]:
                         [nm_executable, *nm_flags, "--", str(bin_file)],
                         text=True,
                         stderr=subprocess.DEVNULL,
+                        timeout=_LOCAL_TOOL_TIMEOUT_SEC,
                     )
                 )
             except (OSError, subprocess.SubprocessError):

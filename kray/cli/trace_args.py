@@ -54,6 +54,8 @@ _PASSTHROUGH_VALUE_OPTIONS = frozenset(
         "-d", "--duration",
         "-c", "--max-events",
         "--ringbuf-mb",
+        "--instance",
+        "--metrics-file",
     }
 )
 _EQUALS_DAEMON_FLAGS: tuple[tuple[str, str], ...] = (

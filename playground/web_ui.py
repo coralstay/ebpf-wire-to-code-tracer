@@ -24,13 +24,15 @@
 from __future__ import annotations
 
 import hmac
+import html as html_lib
 import json
 import secrets
 import sys
+import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 from playground.catalog_1000 import (
     PLAYGROUND_TRACKS,
@@ -51,6 +53,8 @@ __all__ = [
 
 _MAX_BODY_BYTES = 65_536
 _MAX_BATCH_RUN = 10
+_MAX_CONCURRENT_REQUESTS = 32
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
@@ -178,7 +182,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 </div>
 
 <script>
-const CSRF_TOKEN = "__CSRF_TOKEN__";
+const CSRF_TOKEN = __CSRF_TOKEN_JSON__;
 const state = {
   track: "all",
   offset: 0,
@@ -193,7 +197,11 @@ const state = {
 
 function esc(s) {
   return String(s == null ? "" : s)
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 async function init() {
@@ -406,7 +414,7 @@ function renderDetail(batchRows) {
         <h3>⚡ 배치 실행 결과 (${passedN}/${batchRows.length} PASS)</h3>
         <div class="batch-log">
           ${batchRows.map(r => `
-            <div class="batch-row" onclick="selectScenario('${esc(r.scenario_id)}')">
+            <div class="batch-row" data-scenario-id="${esc(r.scenario_id)}">
               <span><b>${esc(r.scenario_id)}</b> · ${esc(r.execution_badge)} · ${r.elapsed_ms}ms</span>
               <span class="chip ${r.passed ? "pass" : "fail"}">${r.passed ? "PASS" : "FAIL"}</span>
             </div>
@@ -451,6 +459,12 @@ function renderDetail(batchRows) {
     </div>
     ${batchHtml}
   `;
+  for (const rowEl of pane.querySelectorAll(".batch-row[data-scenario-id]")) {
+    rowEl.addEventListener("click", () => {
+      const sid = rowEl.getAttribute("data-scenario-id");
+      if (sid) selectScenario(sid);
+    });
+  }
 }
 
 init();
@@ -460,15 +474,87 @@ init();
 """
 
 
-def render_playground_html(csrf_token: str, default_host: str = "ebpf-wire-to-code-tracer") -> str:
-    """Render the self-contained interactive playground HTML page."""
+def _safe_js_json_literal(value: str) -> str:
     return (
-        _HTML_TEMPLATE.replace("__CSRF_TOKEN__", csrf_token).replace("__DEFAULT_HOST__", default_host)
+        json.dumps(str(value), ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
     )
 
 
+def render_playground_html(csrf_token: str, default_host: str = "ebpf-wire-to-code-tracer") -> str:
+    """Render the self-contained interactive playground HTML page with strict HTML/JS escaping."""
+    escaped_host = html_lib.escape(str(default_host), quote=True)
+    safe_token_literal = _safe_js_json_literal(csrf_token)
+    return (
+        _HTML_TEMPLATE.replace("__CSRF_TOKEN_JSON__", safe_token_literal).replace(
+            "__DEFAULT_HOST__", escaped_host
+        )
+    )
+
+
+def _is_valid_loopback_host(raw_host: str, bound_port: int | None) -> bool:
+    if not raw_host or any(ch.isspace() or ch in "@/?#\\" for ch in raw_host):
+        return False
+    try:
+        parsed = urlsplit(f"http://{raw_host}")
+        port = parsed.port
+    except ValueError:
+        return False
+    if (parsed.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        return False
+    if bound_port is None:
+        return True
+    effective_port = 80 if port is None else port
+    return effective_port == bound_port
+
+
+def _is_valid_loopback_origin(raw_origin: str, bound_port: int | None) -> bool:
+    try:
+        parsed = urlsplit(raw_origin)
+        port = parsed.port
+    except ValueError:
+        return False
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or (parsed.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        return False
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.username is not None:
+        return False
+    if bound_port is None:
+        return True
+    default_port = 443 if scheme == "https" else 80
+    return (default_port if port is None else port) == bound_port
+
+
+def _validate_playground_headers(
+    method: str,
+    headers: dict[str, str],
+    *,
+    bound_port: int | None,
+    require_host: bool,
+) -> tuple[int, str, bytes] | None:
+    norm = {str(k).lower(): str(v).strip() for k, v in headers.items()}
+    raw_host = norm.get("host", "")
+    if (raw_host or require_host) and not _is_valid_loopback_host(raw_host, bound_port):
+        return _json_response(421, {"error": "Invalid or missing loopback Host header"})
+    raw_origin = norm.get("origin", "")
+    if raw_origin and not _is_valid_loopback_origin(raw_origin, bound_port):
+        return _json_response(403, {"error": "Cross-origin request forbidden"})
+    fetch_site = norm.get("sec-fetch-site", "").lower()
+    if fetch_site and fetch_site not in ("same-origin", "none"):
+        return _json_response(403, {"error": "Cross-site Sec-Fetch-Site request forbidden"})
+    if method == "POST":
+        media_type = norm.get("content-type", "").split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            return _json_response(415, {"error": "Content-Type must be application/json"})
+    return None
+
+
 class PlaygroundHTTPServer(ThreadingHTTPServer):
-    """Hardened loopback HTTP server carrying per-process CSRF token and default SSH host."""
+    """Hardened loopback HTTP server carrying per-process CSRF token, concurrency cap, and default SSH host."""
 
     daemon_threads = True
     allow_reuse_address = True
@@ -476,12 +562,32 @@ class PlaygroundHTTPServer(ThreadingHTTPServer):
     def __init__(self, server_address: tuple[str, int], default_host: str = "ebpf-wire-to-code-tracer") -> None:
         self.csrf_token = secrets.token_hex(24)  # ---- 1
         self.default_host = default_host
+        self._concurrency_gate = threading.BoundedSemaphore(_MAX_CONCURRENT_REQUESTS)
         self.index_html_bytes = render_playground_html(self.csrf_token, default_host).encode("utf-8")
         super().__init__(server_address, _PlaygroundHandler)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        acquired = self._concurrency_gate.acquire(timeout=2.0)
+        if not acquired:
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._concurrency_gate.release()
 
 
 def _json_response(status: int, payload: Any) -> tuple[int, str, bytes]:
     return status, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def _parse_query_int(raw_val: str, default: int) -> int:
+    token = raw_val.strip()
+    if not token:
+        return default
+    if not (token.isascii() and token.isdigit()):
+        raise ValueError(f"Expected non-negative integer, got {raw_val!r}")
+    return int(token)
 
 
 def handle_playground_request(
@@ -493,11 +599,19 @@ def handle_playground_request(
     csrf_token: str,
     index_html_bytes: bytes,
     default_host: str = "ebpf-wire-to-code-tracer",
+    bound_port: int | None = None,
+    require_host: bool = False,
 ) -> tuple[int, str, bytes]:
     """Pure in-process HTTP request processor (Functional Core) for the playground web UI."""
     parsed = urlparse(raw_path)
     path = parsed.path
     upper_method = method.upper()
+
+    header_err = _validate_playground_headers(
+        upper_method, headers, bound_port=bound_port, require_host=require_host
+    )
+    if header_err is not None:
+        return header_err
 
     if upper_method == "GET":
         if path in ("/", "/index.html"):
@@ -522,8 +636,11 @@ def handle_playground_request(
             q = qs.get("q", [""])[0]
             cat = qs.get("category", ["all"])[0]
             mode = qs.get("mode", ["all"])[0]
-            offset = max(0, int(qs.get("offset", ["0"])[0] or "0"))
-            limit = min(200, max(1, int(qs.get("limit", ["50"])[0] or "50")))
+            try:
+                offset = max(0, _parse_query_int(qs.get("offset", ["0"])[0], 0))
+                limit = min(200, max(1, _parse_query_int(qs.get("limit", ["50"])[0], 50)))
+            except ValueError as exc:
+                return _json_response(400, {"error": f"Invalid pagination parameter: {exc}"})
 
             all_in_track = search_catalog(track=track, exec_mode=mode)
             categories = sorted({item.category for item in all_in_track})
@@ -568,16 +685,27 @@ def handle_playground_request(
             return _json_response(400, {"error": "Request body size out of bounds"})
         try:
             payload = json.loads(body.decode("utf-8"))
-        except ValueError:
+        except (UnicodeDecodeError, ValueError):
             return _json_response(400, {"error": "Invalid JSON body"})
+        if not isinstance(payload, dict):
+            return _json_response(400, {"error": "JSON body must be an object"})
         live_host = payload.get("live_host")
+        if live_host is not None and not isinstance(live_host, str):
+            return _json_response(400, {"error": "live_host must be a string or null"})
         try:
             if "scenario_ids" in payload:
-                raw_ids = list(payload["scenario_ids"])[:_MAX_BATCH_RUN]
-                results = [run_scenario(str(sid), live_host=live_host).to_dict() for sid in raw_ids]
+                raw_ids = payload["scenario_ids"]
+                if not isinstance(raw_ids, list):
+                    return _json_response(400, {"error": "scenario_ids must be a list"})
+                bounded_ids = raw_ids[:_MAX_BATCH_RUN]
+                if any(isinstance(item, bool) or not isinstance(item, (str, int)) for item in bounded_ids):
+                    return _json_response(400, {"error": "scenario_ids entries must be strings or integers"})
+                results = [run_scenario(str(sid), live_host=live_host).to_dict() for sid in bounded_ids]
                 return _json_response(200, {"results": results})
-            sid = str(payload.get("scenario_id") or "")
-            result = run_scenario(sid, live_host=live_host)
+            raw_sid = payload.get("scenario_id")
+            if raw_sid is None or isinstance(raw_sid, bool) or not isinstance(raw_sid, (str, int)):
+                return _json_response(400, {"error": "scenario_id must be a string or integer"})
+            result = run_scenario(str(raw_sid), live_host=live_host)
             return _json_response(200, result.to_dict())
         except ValueError as exc:
             return _json_response(400, {"error": str(exc)})
@@ -589,6 +717,7 @@ class _PlaygroundHandler(BaseHTTPRequestHandler):
     """Imperative HTTP adapter delegating to handle_playground_request."""
 
     server: PlaygroundHTTPServer
+    timeout = 10.0
 
     def log_message(self, format: str, *args: object) -> None:
         return  # Keep terminal clean unless verbose logging is explicitly desired
@@ -611,14 +740,22 @@ class _PlaygroundHandler(BaseHTTPRequestHandler):
             csrf_token=self.server.csrf_token,
             index_html_bytes=self.server.index_html_bytes,
             default_host=self.server.default_host,
+            bound_port=int(self.server.server_address[1]),
+            require_host=True,
         )
         self._send_bytes(status, ctype, payload)
 
     def do_POST(self) -> None:
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            length = -1
+        if self.headers.get("Transfer-Encoding"):
+            status, ctype, payload = _json_response(411, {"error": "Transfer-Encoding is not supported"})
+            self._send_bytes(status, ctype, payload)
+            return
+        raw_len = (self.headers.get("Content-Length") or "").strip()
+        if not (raw_len.isascii() and raw_len.isdigit()):
+            status, ctype, payload = _json_response(400, {"error": "Invalid Content-Length header"})
+            self._send_bytes(status, ctype, payload)
+            return
+        length = int(raw_len)
         if length <= 0 or length > _MAX_BODY_BYTES:
             status, ctype, payload = _json_response(400, {"error": "Request body size out of bounds"})
             self._send_bytes(status, ctype, payload)
@@ -632,6 +769,8 @@ class _PlaygroundHandler(BaseHTTPRequestHandler):
             csrf_token=self.server.csrf_token,
             index_html_bytes=self.server.index_html_bytes,
             default_host=self.server.default_host,
+            bound_port=int(self.server.server_address[1]),
+            require_host=True,
         )
         self._send_bytes(status, ctype, payload)
 

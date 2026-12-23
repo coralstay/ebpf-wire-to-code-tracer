@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -43,14 +44,35 @@ from kray.cli.trace_args import (
     has_help_flag,
     parse_trace_cli_options,
 )
+from kray.proto.packet_display import (
+    dissect_live_packet_sample,
+    format_live_packet_display,
+)
 from kray.transport.cli_policy import ColorPolicy
-from kray.transport.process_runner import sudo_prefix
+from kray.transport.process_runner import stop_process_safely, sudo_prefix
 from kray.transport.ssh_transport import build_ssh_prefix, validate_ssh_host
 
 __all__ = ["run_kray_trace", "split_kray_trace_wrapper_args"]
 
 _VALUE_WRAPPER_FLAGS: dict[str, str] = {"--host": "host", "--daemon": "daemon"}
-_DAEMON_BOOL_SHORT_OPTS = frozenset({"j", "v", "V", "h"})
+_DAEMON_BOOL_SHORT_OPTS = frozenset({"P", "j", "v", "V", "h"})
+
+
+def _has_packets_flag(args: list[str]) -> bool:
+    for token in args:
+        if token == "--":
+            return False
+        if token in ("-P", "--packets"):
+            return True
+        if (
+            token.startswith("-")
+            and not token.startswith("--")
+            and len(token) > 1
+            and all(ch in _DAEMON_BOOL_SHORT_OPTS for ch in token[1:])
+            and "P" in token[1:]
+        ):
+            return True
+    return False
 
 
 def _is_json_flag_token(token: str) -> bool:
@@ -130,20 +152,79 @@ def split_kray_trace_wrapper_args(
     )
 
 
-def _run_subprocess_forwarding_sigint(argv: list[str]) -> int:
+def _run_subprocess_forwarding_sigint(argv: list[str], *, use_sudo: bool = False) -> int:
     proc = subprocess.Popen(argv)
     try:
         return proc.wait()
     except KeyboardInterrupt:
+        if use_sudo:
+            stop_process_safely(proc, use_sudo=True, timeout_sec=10.0)
+            return proc.returncode if proc.returncode is not None else 130
         try:
             proc.send_signal(signal.SIGINT)
             return proc.wait(timeout=10.0)
         except (OSError, subprocess.SubprocessError):
-            proc.terminate()
-            return proc.wait()
+            stop_process_safely(proc, use_sudo=False, timeout_sec=3.0)
+            return proc.returncode if proc.returncode is not None else 130
 
 
-def _run_local_linux_trace(daemon_args: list[str], explicit_daemon: str | None) -> int:
+def _render_packet_display_line(raw_line: str, *, use_color: bool) -> None:
+    stripped = raw_line.strip()
+    if not (stripped.startswith("{") and stripped.endswith("}")):
+        sys.stdout.write(raw_line)
+        return
+    try:
+        record = json.loads(stripped)
+    except ValueError:
+        sys.stdout.write(raw_line)
+        return
+    if not isinstance(record, dict):
+        sys.stdout.write(raw_line)
+        return
+    if record.get("type") == "packet_sample":
+        dissected = dissect_live_packet_sample(record)
+        if dissected is not None:
+            sys.stdout.write(format_live_packet_display(dissected, color=use_color) + "\n")
+            sys.stdout.flush()
+        return
+    if record.get("type") == "kernel_histogram":
+        stats = record.get("always_on_stats", {})
+        sys.stdout.write(
+            f"[HIST] observed={stats.get('total_observed', 0)} suppressed={stats.get('suppressed_fast', 0)}\n"
+        )
+        sys.stdout.flush()
+        return
+    dur_us = float(record.get("duration_ns", 0)) / 1000.0
+    sys.stdout.write(
+        f"[L{record.get('osi', '?')} {record.get('proto', 'TCP')}] req={record.get('req_id', '0x0')} "
+        f"dur={dur_us:7.2f}us {record.get('src_ip', '')}:{record.get('src_port', 0)} -> "
+        f"{record.get('dst_ip', '')}:{record.get('dst_port', 0)}\n"
+    )
+    sys.stdout.flush()
+
+
+def _run_subprocess_streaming_packets(argv: list[str], *, use_sudo: bool = False) -> int:
+    use_color = ColorPolicy.should_color(sys.stdout)
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True)
+    try:
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                _render_packet_display_line(line, use_color=use_color)
+        return proc.wait()
+    except KeyboardInterrupt:
+        stop_process_safely(proc, use_sudo=use_sudo, timeout_sec=10.0)
+        return proc.returncode if proc.returncode is not None else 130
+    finally:
+        if proc.stdout is not None:
+            proc.stdout.close()
+
+
+def _run_local_linux_trace(
+    daemon_args: list[str],
+    explicit_daemon: str | None,
+    *,
+    render_packets: bool = False,
+) -> int:
     daemon_bin = resolve_daemon_binary(explicit_daemon)
     if daemon_bin is None:
         pal = ColorPolicy.palette_for(sys.stderr)
@@ -152,9 +233,12 @@ def _run_local_linux_trace(daemon_args: list[str], explicit_daemon: str | None) 
             "Remediation: Run './install.sh' or 'make install' on this Linux host, or pass '--daemon <path>'.\n"
         )
         return EX_UNAVAILABLE
+    eff_args = [*daemon_args, "-j"] if render_packets else list(daemon_args)
     prefix = sudo_prefix()
-    argv = [*prefix, "--", str(daemon_bin.resolve()), *daemon_args] if prefix else [str(daemon_bin.resolve()), *daemon_args]
-    return _run_subprocess_forwarding_sigint(argv)
+    argv = [*prefix, "--", str(daemon_bin.resolve()), *eff_args] if prefix else [str(daemon_bin.resolve()), *eff_args]
+    if render_packets:
+        return _run_subprocess_streaming_packets(argv, use_sudo=bool(prefix))
+    return _run_subprocess_forwarding_sigint(argv, use_sudo=bool(prefix))
 
 
 def _run_remote_linux_trace(
@@ -162,6 +246,8 @@ def _run_remote_linux_trace(
     daemon_args: list[str],
     explicit_daemon: str | None,
     json_mode: bool,
+    *,
+    render_packets: bool = False,
 ) -> int:
     if not json_mode:
         pal = ColorPolicy.palette_for(sys.stderr)
@@ -169,10 +255,13 @@ def _run_remote_linux_trace(
             f"{pal.cyan}[*] Streaming production trace from Linux host '{host}' (pass --demo for mock_server lab)...{pal.reset}\n"
         )
         sys.stderr.flush()
+    eff_args = [*daemon_args, "-j"] if render_packets else list(daemon_args)
     remote_script = build_remote_daemon_exec_script(
-        explicit_daemon, resolve_remote_dir(), daemon_args
+        explicit_daemon, resolve_remote_dir(), eff_args
     )
     ssh_argv = [*build_ssh_prefix(host), remote_script]
+    if render_packets:
+        return _run_subprocess_streaming_packets(ssh_argv)
     return _run_subprocess_forwarding_sigint(ssh_argv)
 
 
@@ -234,8 +323,13 @@ def run_kray_trace(
     if demo_err is not None:
         sys.stderr.write(f"Error: {demo_err}\n")
         return EX_USAGE
+    render_packets = _has_packets_flag(daemon_args) and not json_mode
     if target_host:
-        return _run_remote_linux_trace(target_host, daemon_args, daemon_override, json_mode)
+        return _run_remote_linux_trace(
+            target_host, daemon_args, daemon_override, json_mode, render_packets=render_packets
+        )
     if sys.platform.startswith("linux"):
-        return _run_local_linux_trace(daemon_args, daemon_override)
-    return _run_remote_linux_trace(resolve_target_host(), daemon_args, daemon_override, json_mode)
+        return _run_local_linux_trace(daemon_args, daemon_override, render_packets=render_packets)
+    return _run_remote_linux_trace(
+        resolve_target_host(), daemon_args, daemon_override, json_mode, render_packets=render_packets
+    )

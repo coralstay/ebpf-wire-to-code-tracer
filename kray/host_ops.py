@@ -383,15 +383,16 @@ def cmd_dashboard(args: list[str]) -> int:
     exit_code = int(run_agent_cli([], prog_name="kray dashboard"))
     dash_path = Path("trace_dashboard.html").resolve()
     print(f"{palette.green}[+] Dashboard generated at: file://{dash_path}{palette.reset}")
-    if exit_code == 0 and dash_path.exists() and shutil.which("open"):
-        subprocess.run(["open", str(dash_path)], check=False)
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    if exit_code == 0 and dash_path.exists() and shutil.which(opener):
+        subprocess.run([opener, str(dash_path)], check=False)
     return exit_code
 
 
 def cmd_claims(args: list[str]) -> int:
     if has_help_flag(args):
         print("Usage: kray claims")
-        print("Verify all 6 empirical hardware, BTF, JIT & CLI claims on target VM.")
+        print("Verify Claims 1-5 on target Linux kernel and Claim 6 in local failure-conditions suite.")
         return EX_OK
     palette = ColorPolicy.palette_for(sys.stdout)
     print_banner(sys.stderr)
@@ -401,20 +402,20 @@ def cmd_claims(args: list[str]) -> int:
     exit_code = run_remote("verify-claims")
     if exit_code != 0:
         return exit_code
-    print(f"\n{palette.bold}{palette.blue}[CLAIM 6] Continuous Failure Conditions Verification Suite{palette.reset}")
+    print(f"\n{palette.bold}{palette.blue}[CLAIM 6] Local Failure Conditions Simulation Suite{palette.reset}")
     exit_code = subprocess.run(
         [sys.executable, str(LOCAL_DIR / "tests" / "test_failure_conditions.py"), "--iterations", "5"],
         check=False,
     ).returncode
     if exit_code == 0:
-        print(f"{palette.green}[+] ALL 6 EMPIRICAL CLAIMS VERIFIED AGAINST REAL LINUX KERNEL & ARM64 HARDWARE!{palette.reset}")
+        print(f"{palette.green}[+] Claims 1-5 verified on target Linux kernel; Claim 6 verified on local C simulator.{palette.reset}")
     return exit_code
 
 
 def cmd_run_all(args: list[str]) -> int:
     if has_help_flag(args):
         print("Usage: kray run-all")
-        print("Execute all 7 master automated test suites (7 master suites / 304 executed checks).")
+        print("Execute configured verification suites (selftest, live packets, failure checks, unittest).")
         return EX_OK
     palette = ColorPolicy.palette_for(sys.stdout)
     print_banner(sys.stderr)
