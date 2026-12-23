@@ -9,7 +9,7 @@
  *   - Brendan Gregg, "BPF Performance Tools", Chapter 12 (Application Probing & Symbolication)
  *   - ARM64 Hardware Uprobe Execution: README.md
  *     * ARM64 BRK #0x005 (UPROBES_BRK_IMM; KPROBES_BRK_IMM is 0x004) trapping vs x86 INT3 (0xCC)
- *     * 16-Slot Per-CPU Shadow Stack (512B BPF stack overflow immunity)
+ *     * 16-Slot Per-TID Shadow Stack inside active_ctx_map (512B BPF stack overflow immunity)
  *     * Uretprobe Trampoline ([uprobes]) Return IP Restoration
  * ==============================================================================
  */
@@ -19,6 +19,8 @@
 SEC("uprobe")
 int trace_uprobe_entry(struct pt_regs *ctx)
 {
+    if (is_capture_paused())
+        return 0;
     u64 pid_tgid = bpf_get_current_pid_tgid();
     u32 tgid = (u32)(pid_tgid >> 32);
     u32 tid  = (u32)pid_tgid;
@@ -56,6 +58,7 @@ int trace_uprobe_entry(struct pt_regs *ctx)
                 saved_futex_ts = 0;
             tctx->req_id         = claimed.req_id;
             tctx->req_start_ts   = req_t0 ? req_t0 : now;
+            tctx->last_stage_ts  = now;
             tctx->futex_enter_ts = saved_futex_ts;
             tctx->wakeup_ts      = claimed.wakeup_ts;
             tctx->pid            = tgid;
@@ -108,14 +111,15 @@ int trace_uprobe_entry(struct pt_regs *ctx)
     bool throttle_uprobe = false;
     struct uprobe_rate_limiter_t *rate_limiter = uprobe_rate_limit_map.lookup(&zero_rate_idx);
     if (rate_limiter) {
-        if (now - rate_limiter->window_start_ns >= 1000000000ULL) {
+        u64 win_start = rate_limiter->window_start_ns;
+        if (now >= win_start && now - win_start >= 1000000000ULL) {
             rate_limiter->window_start_ns = now;
-            rate_limiter->call_count = 1;
-            rate_limiter->throttle_active = 0;
+            (void)__sync_lock_test_and_set(&rate_limiter->call_count, 1U);
+            (void)__sync_lock_test_and_set(&rate_limiter->throttle_active, 0U);
         } else {
-            rate_limiter->call_count++;
-            if (rate_limiter->call_count > 10000) {
-                rate_limiter->throttle_active = 1;
+            u32 calls = __sync_fetch_and_add(&rate_limiter->call_count, 1U) + 1U;
+            if (calls > 10000U) {
+                (void)__sync_lock_test_and_set(&rate_limiter->throttle_active, 1U);
                 throttle_uprobe = true;
             }
         }
@@ -162,12 +166,35 @@ static __always_inline int handle_uprobe_return_common(struct pt_regs *ctx, u64 
     u32 zero_rate_idx = 0;
     struct uprobe_rate_limiter_t *rate_limiter = uprobe_rate_limit_map.lookup(&zero_rate_idx);
     if (rate_limiter && rate_limiter->throttle_active) {
-        if (now - rate_limiter->window_start_ns >= 1000000000ULL) {
+        u64 win_start = rate_limiter->window_start_ns;
+        if (now >= win_start && now - win_start >= 1000000000ULL) {
             rate_limiter->window_start_ns = now;
-            rate_limiter->call_count = 0;
-            rate_limiter->throttle_active = 0;
+            (void)__sync_lock_test_and_set(&rate_limiter->call_count, 0U);
+            (void)__sync_lock_test_and_set(&rate_limiter->throttle_active, 0U);
         } else {
-            tctx->call_depth--;
+            if (match_cookie != 0 && tctx->call_depth <= MAX_CALL_DEPTH) {
+                u8 cur_d = tctx->call_depth;
+                bool matched = false;
+#ifdef __clang__
+                #pragma unroll
+#endif
+                for (int i = MAX_CALL_DEPTH - 1; i >= 0; i--) {
+                    if ((u8)i < cur_d && tctx->fn_cookie[i] == match_cookie) {
+                        tctx->call_depth = (u8)i;
+                        tctx->deferred_uprobe_mask &= ~((1U << cur_d) - (1U << (u32)i));
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched)
+                    return 0;
+            } else {
+                if (tctx->call_depth <= MAX_CALL_DEPTH) {
+                    u32 popped_slot = (u32)(tctx->call_depth - 1) & (MAX_CALL_DEPTH - 1);
+                    tctx->deferred_uprobe_mask &= ~(1U << popped_slot);
+                }
+                tctx->call_depth--;
+            }
             tctx->last_stage_ts = now;
             if (tctx->call_depth == 0 && tctx->in_target_sendmsg == 2)
                 active_ctx_map.delete(&tid);

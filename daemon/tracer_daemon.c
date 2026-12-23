@@ -4,10 +4,12 @@
  * tracer_daemon.c — Production C eBPF Wire-to-Code Telemetry Daemon Entrypoint
  * ==============================================================================
  * Modular Architecture (daemon/<module>.h):
+ *   - daemon/daemon_hist.h: In-kernel log2(us) histogram quantile interpolation
  *   - daemon/daemon_types.h: Configuration state, atomic counters & signals
+ *   - daemon/daemon_elf_ehframe.h: ELF .symtab/.dynsym resolver & AArch64 .eh_frame RET scan
  *   - daemon/daemon_preflight.h: Privilege, BTF, Cgroups v2 & stripped ELF checks
- *   - daemon/daemon_sweeper.h: 30s TTL orphan flow sweeper & XDP pre-flight guardian
- *   - daemon/daemon_formatter.h: ARM64 barrier ringbuffer consumer & JSON/ANSI output
+ *   - daemon/daemon_sweeper.h: 30s TTL orphan flow sweeper, XDP guard & tracefs r2048 kretprobes
+ *   - daemon/daemon_formatter.h: Ringbuffer consumer & JSON/ANSI/Always-On histogram output
  *
  * Authoritative CLI Standards:
  *   - Michael Kerrisk, "The Linux Programming Interface" (TLPI), Appendix B
@@ -38,7 +40,7 @@ static bool parse_u64_strict(const char *s, uint64_t min_v, uint64_t max_v, uint
 static void print_usage(const char *prog)
 {
     fprintf(stdout, "Usage: %s [options]\n", prog);
-    fprintf(stdout, "eBPF-WireToCode-Tracer Production C Daemon (Rocky Linux 9.8 aarch64)\n\n");
+    fprintf(stdout, "eBPF-WireToCode-Tracer C Daemon (Linux CO-RE glibc %s)\n\n", KRAY_BUILD_ARCH);
     fprintf(stdout, "Options:\n");
     fprintf(stdout, "  -p, --port <port>             Target server TCP/UDP port (0..65535, default: 8080, 0 = all)\n");
     fprintf(stdout, "  -t, --pid <pid>               Target process PID/TGID (default: 0 = all)\n");
@@ -53,6 +55,9 @@ static void print_usage(const char *prog)
     fprintf(stdout, "      --ringbuf-mb <MB>         BPF ring buffer size in MiB (power of 2, 1..%u, default: %u)\n",
             KRAY_RINGBUF_MAX_MB, KRAY_RINGBUF_DEFAULT_MB);
     fprintf(stdout, "      --always-on               Enable in-kernel L2-L7 log2 histogram + tail-latency Exemplar mode\n");
+    fprintf(stdout, "      --instance <name>         Optional pin suffix for concurrent daemons (alnum/._-)\n");
+    fprintf(stdout, "      --metrics-file <path>     Export Prometheus textfile metrics atomically on exit\n");
+    fprintf(stdout, "  -P, --packets                 Capture and display live Ingress/Egress wire & L7 packet previews (up to 160B)\n");
     fprintf(stdout, "  -j, --json                    Output telemetry in JSON Lines format to stdout\n");
     fprintf(stdout, "  -v, --verbose                 Enable libbpf debug prints\n");
     fprintf(stdout, "  -V, --version                 Print daemon version and exit\n");
@@ -70,8 +75,10 @@ struct kray_daemon_state {
     struct bpf_link *uprobe_ret_links[512];
     size_t uprobe_entry_cnt;
     size_t uprobe_ret_cnt;
-    const char *pinned_cfg_path;
+    char pinned_cfg_path[256];
     bool cfg_map_pinned;
+    char pinned_ao_cfg_path[256];
+    bool ao_cfg_map_pinned;
     struct ring_buffer *rb;
 };
 
@@ -170,9 +177,27 @@ static bool parse_ringbuf_mb_arg(const char *arg, const char *prog_name, uint32_
 }
 
 enum kray_cli_long_opt {
-    OPT_RINGBUF_MB = 256,
-    OPT_ALWAYS_ON  = 257,
+    OPT_RINGBUF_MB   = 256,
+    OPT_ALWAYS_ON    = 257,
+    OPT_INSTANCE     = 258,
+    OPT_METRICS_FILE = 259,
 };
+
+static bool is_valid_instance_id(const char *s)
+{
+    if (!s || s[0] == '\0' || strlen(s) > 64)
+        return false;
+    if (s[0] == '.' || s[0] == '-')
+        return false;
+    for (const char *p = s; *p != '\0'; p++) {
+        char c = *p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
 
 static bool parse_cli_numeric_opt(int opt, const char *arg, const char *prog_name)
 {
@@ -186,8 +211,8 @@ static bool parse_cli_numeric_opt(int opt, const char *arg, const char *prog_nam
             config.target_port = (uint16_t)val;
             return true;
         case 't':
-            if (!parse_u64_strict(arg, 0, UINT32_MAX, &val)) {
-                fprintf(stderr, "%s: invalid PID value '%s'\n", prog_name, arg);
+            if (!parse_u64_strict(arg, 0, INT32_MAX, &val)) {
+                fprintf(stderr, "%s: invalid PID value '%s' (must be 0..%d)\n", prog_name, arg, INT32_MAX);
                 return false;
             }
             config.target_pid = (uint32_t)val;
@@ -282,6 +307,20 @@ static bool apply_single_cli_opt(int opt, int argc, char **argv, int *early_exit
         case OPT_ALWAYS_ON:
             config.always_on = true;
             return true;
+        case OPT_INSTANCE:
+            if (!is_valid_instance_id(optarg)) {
+                fprintf(stderr, "%s: invalid --instance '%s' (expected 1..64 chars of [A-Za-z0-9._-])\n", argv[0], optarg);
+                *early_exit_code = EX_USAGE;
+                return false;
+            }
+            config.instance_id = optarg;
+            return true;
+        case OPT_METRICS_FILE:
+            config.metrics_file = optarg;
+            return true;
+        case 'P':
+            config.capture_packets = true;
+            return true;
         case 'j':
             config.json_output = true;
             return true;
@@ -319,6 +358,9 @@ static bool parse_cli_args(int argc, char **argv, int *early_exit_code)
         {"max-events",     required_argument, NULL, 'c'},
         {"ringbuf-mb",     required_argument, NULL, OPT_RINGBUF_MB},
         {"always-on",      no_argument,       NULL, OPT_ALWAYS_ON},
+        {"instance",       required_argument, NULL, OPT_INSTANCE},
+        {"metrics-file",   required_argument, NULL, OPT_METRICS_FILE},
+        {"packets",        no_argument,       NULL, 'P'},
         {"json",           no_argument,       NULL, 'j'},
         {"verbose",        no_argument,       NULL, 'v'},
         {"version",        no_argument,       NULL, 'V'},
@@ -332,7 +374,7 @@ static bool parse_cli_args(int argc, char **argv, int *early_exit_code)
      * - opt == '?' : Unrecognized option
      */
     int opt;
-    while ((opt = getopt_long(argc, argv, ":p:t:L:i:b:s:o:m:d:c:jvVh", long_options, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, ":p:t:L:i:b:s:o:m:d:c:PjvVh", long_options, NULL)) != -1) {
         if (!apply_single_cli_opt(opt, argc, argv, early_exit_code))
             return false;
     }
@@ -356,6 +398,10 @@ static void print_startup_banner(void)
     } else {
         fprintf(stderr, " Target Port: %u | Target PID: %u | Layer Filter: All 7 Layers | Interface: %s\n",
                 config.target_port, config.target_pid, iface_label);
+    }
+    if (config.capture_packets) {
+        fprintf(stderr, " Live Packet Preview: ENABLED (Ingress/Egress up to %u B per sample)\n",
+                KRAY_PKT_SAMPLE_MAX_BYTES);
     }
     if (config.always_on) {
         fprintf(stderr, " Always-On Mode: ENABLED (In-Kernel log2 Histogram + Exemplar >= %llu us / DROP|RETRANS|RST)\n",
@@ -519,7 +565,16 @@ static void apply_bpf_autoload_filters(
                 bpf_program__set_autoload(prog, false);
             continue;
         }
+        if (strcmp(sec, "tp/syscalls/sys_exit_write") == 0) {
+            /* No-op syscall exit hook: keep symbol for ABI parity but skip kernel autoload overhead */
+            bpf_program__set_autoload(prog, false);
+            continue;
+        }
         if (config.filter_layer > 0 && config.filter_layer != 6) {
+            /* Keep sched_switch active under -L 7 so L7 Uprobe On-CPU vs Off-CPU delta remains accurate */
+            if (config.filter_layer == 7 && strcmp(sec, "tp/sched/sched_switch") == 0) {
+                continue;
+            }
             if (strstr(sec, "sched/") != NULL || strstr(sec, "futex") != NULL) {
                 bpf_program__set_autoload(prog, false);
                 skipped_sched++;
@@ -563,7 +618,7 @@ static int write_initial_bpf_configs(struct tracer_kernel_bpf *skel)
         .target_pid = config.target_pid,
         .target_port = config.target_port,
         .capture_enabled = 1,
-        .filter_flags = 0,
+        .filter_flags = config.capture_packets ? (uint8_t)KRAY_FILTER_CAPTURE_PACKETS : 0U,
         .config_epoch = 1,
     };
     int cfg_err = bpf_map_update_elem(cfg_fd, &zero, &cfg, BPF_ANY);
@@ -692,6 +747,18 @@ static int attach_optional_uprobes(
             uprobe_bin, off_val, ret_offs, 64, &ret_found, &is_aarch64, &has_cpp_eh);
 
         if (is_aarch64 && (has_bounds || has_cpp_eh)) {
+            if (!has_bounds || ret_found == 0) {
+                fprintf(stderr,
+                        "[!] WARNING: Skipping AArch64 uprobe at offset 0x%llx (no RET bounds found for C++ unwind-safe pair)\n",
+                        (unsigned long long)off_val);
+                continue;
+            }
+            if (st->uprobe_ret_cnt + ret_found > 512) {
+                fprintf(stderr,
+                        "[!] WARNING: Skipping uprobe at offset 0x%llx (RET link capacity 512 reached: %zu + %zu)\n",
+                        (unsigned long long)off_val, st->uprobe_ret_cnt, ret_found);
+                continue;
+            }
             LIBBPF_OPTS(bpf_uprobe_opts, eopts,
                 .retprobe = false,
                 .bpf_cookie = cookie_val,
@@ -699,38 +766,45 @@ static int attach_optional_uprobes(
             struct bpf_link *el = bpf_program__attach_uprobe_opts(
                 st->skel->progs.trace_uprobe_entry, uprobe_pid, uprobe_bin, (size_t)off_val, &eopts);
             if (libbpf_get_error(el) == 0) {
-                st->uprobe_entry_links[st->uprobe_entry_cnt++] = el;
+                size_t ret_start = st->uprobe_ret_cnt;
                 size_t attached_rets = 0;
-                if (has_bounds && ret_found > 0) {
-                    for (size_t ri = 0; ri < ret_found && st->uprobe_ret_cnt < 512; ri++) {
-                        LIBBPF_OPTS(bpf_uprobe_opts, ropts,
-                            .retprobe = false,
-                            .bpf_cookie = cookie_val,
-                        );
-                        struct bpf_link *rl = bpf_program__attach_uprobe_opts(
-                            st->skel->progs.trace_uprobe_ret_insn, uprobe_pid, uprobe_bin, (size_t)ret_offs[ri], &ropts);
-                        if (libbpf_get_error(rl) == 0) {
-                            st->uprobe_ret_links[st->uprobe_ret_cnt++] = rl;
-                            attached_rets++;
-                        }
+                for (size_t ri = 0; ri < ret_found && st->uprobe_ret_cnt < 512; ri++) {
+                    LIBBPF_OPTS(bpf_uprobe_opts, ropts,
+                        .retprobe = false,
+                        .bpf_cookie = cookie_val,
+                    );
+                    struct bpf_link *rl = bpf_program__attach_uprobe_opts(
+                        st->skel->progs.trace_uprobe_ret_insn, uprobe_pid, uprobe_bin, (size_t)ret_offs[ri], &ropts);
+                    if (libbpf_get_error(rl) == 0) {
+                        st->uprobe_ret_links[st->uprobe_ret_cnt++] = rl;
+                        attached_rets++;
                     }
                 }
-                if (!config.json_output) {
-                    fprintf(stderr, "[+] Attached Uprobes to %s at offset 0x%llx (%zu RET probe(s), unwind-safe)\n",
-                            config.binary_path, (unsigned long long)off_val, attached_rets);
+                if (attached_rets == 0) {
+                    bpf_link__destroy(el);
+                    st->uprobe_ret_cnt = ret_start;
+                } else {
+                    st->uprobe_entry_links[st->uprobe_entry_cnt++] = el;
+                    if (!config.json_output) {
+                        fprintf(stderr, "[+] Attached Uprobes to %s at offset 0x%llx (%zu RET probe(s), unwind-safe)\n",
+                                config.binary_path, (unsigned long long)off_val, attached_rets);
+                    }
                 }
             }
         } else {
+            if (st->uprobe_ret_cnt >= 512) {
+                fprintf(stderr,
+                        "[!] WARNING: Skipping uprobe at offset 0x%llx (RET link capacity 512 reached)\n",
+                        (unsigned long long)off_val);
+                continue;
+            }
             struct bpf_link *el = bpf_program__attach_uprobe(
                 st->skel->progs.trace_uprobe_entry, false, uprobe_pid, uprobe_bin, off_val);
             struct bpf_link *rl = bpf_program__attach_uprobe(
                 st->skel->progs.trace_uprobe_return, true, uprobe_pid, uprobe_bin, off_val);
             if (libbpf_get_error(el) == 0 && libbpf_get_error(rl) == 0) {
                 st->uprobe_entry_links[st->uprobe_entry_cnt++] = el;
-                if (st->uprobe_ret_cnt < 512)
-                    st->uprobe_ret_links[st->uprobe_ret_cnt++] = rl;
-                else
-                    bpf_link__destroy(rl);
+                st->uprobe_ret_links[st->uprobe_ret_cnt++] = rl;
                 if (!config.json_output) {
                     fprintf(stderr, "[+] Attached Uprobes to %s at offset 0x%llx\n",
                             config.binary_path, (unsigned long long)off_val);
@@ -809,6 +883,10 @@ static void cleanup_daemon_state(struct kray_daemon_state *st)
             (void)bpf_map__unpin(st->skel->maps.__bpf_map_runtime_config_map, st->pinned_cfg_path);
             unlink(st->pinned_cfg_path);
         }
+        if (st->ao_cfg_map_pinned) {
+            (void)bpf_map__unpin(st->skel->maps.__bpf_map_always_on_cfg_map, st->pinned_ao_cfg_path);
+            unlink(st->pinned_ao_cfg_path);
+        }
         if (st->rb)
             ring_buffer__free(st->rb);
         tracer_kernel_bpf__destroy(st->skel);
@@ -825,7 +903,7 @@ static int run_daemon_session(
     st->skel = tracer_kernel_bpf__open();
     if (!st->skel) {
         fprintf(stderr, "[-] Failed to open BPF skeleton: %s\n", strerror(errno));
-        return 1;
+        return EX_SOFTWARE;
     }
 
     int skipped_sched = 0;
@@ -835,8 +913,8 @@ static int run_daemon_session(
 
     int err = tracer_kernel_bpf__load(st->skel);
     if (err) {
-        fprintf(stderr, "[-] BPF Verifier failed to load skeleton: %d (%s)\n", err, strerror(-err));
-        return 1;
+        fprintf(stderr, "[-] BPF Verifier failed to load skeleton: %d (%s)\n", err, strerror(err < 0 ? -err : err));
+        return EX_SOFTWARE;
     }
 
     s_ipv6_addr_map_fd = bpf_map__fd(st->skel->maps.__bpf_map_ipv6_addr_map);
@@ -845,6 +923,7 @@ static int run_daemon_session(
 
     /* Configure runtime settings in BPF map before hooks attach */
     unlink(st->pinned_cfg_path);
+    unlink(st->pinned_ao_cfg_path);
     exit_code = write_initial_bpf_configs(st->skel);
     if (exit_code != EX_OK)
         return exit_code;
@@ -862,16 +941,19 @@ static int run_daemon_session(
     if (exit_code != EX_OK)
         return exit_code;
 
-    /* Pin runtime config map ONLY AFTER all kernel probes, XDP, and uprobes finish attaching
+    /* Pin runtime & always-on config maps ONLY AFTER all kernel probes, XDP, and uprobes finish attaching
      * so live orchestration never dispatches requests before L7 uprobes are active. */
     if (bpf_map__pin(st->skel->maps.__bpf_map_runtime_config_map, st->pinned_cfg_path) == 0) {
         st->cfg_map_pinned = true;
+    }
+    if (bpf_map__pin(st->skel->maps.__bpf_map_always_on_cfg_map, st->pinned_ao_cfg_path) == 0) {
+        st->ao_cfg_map_pinned = true;
     }
 
     st->rb = ring_buffer__new(bpf_map__fd(st->skel->maps.__bpf_rb_events), handle_event, NULL, NULL);
     if (!st->rb) {
         fprintf(stderr, "[-] Failed to create BPF ringbuffer reader: %s\n", strerror(errno));
-        return 1;
+        return EX_SOFTWARE;
     }
 
     if (!config.json_output) {
@@ -884,6 +966,12 @@ static int run_daemon_session(
     print_production_diagnostic_summary();
     if (config.always_on) {
         print_always_on_kernel_histogram(
+            bpf_map__fd(st->skel->maps.__bpf_map_layer_hist_map),
+            bpf_map__fd(st->skel->maps.__bpf_map_always_on_stats_map));
+    }
+    if (config.metrics_file) {
+        kray_export_prometheus_metrics(
+            config.metrics_file,
             bpf_map__fd(st->skel->maps.__bpf_map_layer_hist_map),
             bpf_map__fd(st->skel->maps.__bpf_map_always_on_stats_map));
     }
@@ -903,9 +991,14 @@ int main(int argc, char **argv)
     if (!parse_cli_args(argc, argv, &exit_code))
         return exit_code;
 
-    signal(SIGINT, sig_handler);
-    signal(SIGTERM, sig_handler);
-    signal(SIGHUP, sig_handler);
+    struct sigaction sa_stop;
+    memset(&sa_stop, 0, sizeof(sa_stop));
+    sa_stop.sa_handler = sig_handler;
+    sigemptyset(&sa_stop.sa_mask);
+    sigaction(SIGINT, &sa_stop, NULL);
+    sigaction(SIGTERM, &sa_stop, NULL);
+    sigaction(SIGHUP, &sa_stop, NULL);
+    signal(SIGPIPE, SIG_IGN);
 
     if (!config.verbose || config.json_output) {
         libbpf_set_print(NULL);
@@ -936,7 +1029,17 @@ int main(int argc, char **argv)
 
     struct kray_daemon_state st;
     memset(&st, 0, sizeof(st));
-    st.pinned_cfg_path = "/sys/fs/bpf/kray_runtime_config_map";
+    if (config.instance_id && config.instance_id[0] != '\0') {
+        snprintf(st.pinned_cfg_path, sizeof(st.pinned_cfg_path),
+                 "/sys/fs/bpf/kray_runtime_config_map_%s", config.instance_id);
+        snprintf(st.pinned_ao_cfg_path, sizeof(st.pinned_ao_cfg_path),
+                 "/sys/fs/bpf/kray_always_on_cfg_map_%s", config.instance_id);
+    } else {
+        snprintf(st.pinned_cfg_path, sizeof(st.pinned_cfg_path),
+                 "/sys/fs/bpf/kray_runtime_config_map");
+        snprintf(st.pinned_ao_cfg_path, sizeof(st.pinned_ao_cfg_path),
+                 "/sys/fs/bpf/kray_always_on_cfg_map");
+    }
 
     exit_code = run_daemon_session(&st, uprobe_offsets, uprobe_offset_cnt);
     cleanup_daemon_state(&st);

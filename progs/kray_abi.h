@@ -159,6 +159,15 @@ enum kray_flags_e {
 #define FLAG_TCP_RST 0x02
 #endif
 
+#define KRAY_FILTER_CAPTURE_PACKETS  0x01U
+#define KRAY_PKT_SAMPLE_MAGIC        0x4B525054U /* 'KRPT' */
+#define KRAY_PKT_SAMPLE_MAX_BYTES    160U
+#define KRAY_PKT_DIR_INGRESS         0U
+#define KRAY_PKT_DIR_EGRESS          1U
+#define KRAY_PKT_ENCAP_ETH           1U
+#define KRAY_PKT_ENCAP_IP            2U
+#define KRAY_PKT_ENCAP_RAW_L7        3U
+
 /* 16-Byte Hot-Reloadable Runtime Configuration Struct (Zero Recompile) */
 struct __attribute__((packed)) kray_runtime_cfg_t {
     u32 target_pid;       // [Bytes 0..3]   Dynamic target TGID (falls back to __TARGET_PID__ if 0)
@@ -187,6 +196,28 @@ struct __attribute__((packed)) kray_event_t {
     u8  flags;         // [Byte  59]     Bitmask (enum kray_flags_e)
     u32 drop_count;    // [Bytes 60..63] Cumulative ring-buffer drop counter snapshot
 };
+
+/* 200-Byte Opt-In Wire/Payload Packet Preview Record (emitted ONLY when -P/--packets is enabled) */
+struct __attribute__((packed)) kray_pkt_sample_t {
+    u32 magic;         // [Bytes  0..3]  KRAY_PKT_SAMPLE_MAGIC (0x4B525054)
+    u16 orig_len;      // [Bytes  4..5]  Original packet/payload length (saturated u16)
+    u16 cap_len;       // [Bytes  6..7]  Captured byte count in data[] (0..160)
+    u64 req_id;        // [Bytes  8..15] Correlated 64-bit request ID
+    u64 timestamp;     // [Bytes 16..23] bpf_ktime_get_ns() monotonic nanoseconds
+    u32 src_ip;        // [Bytes 24..27] IPv4 addr / folded IPv6 hash / AF_UNIX sk low32
+    u32 dst_ip;        // [Bytes 28..31] IPv4 addr / folded IPv6 hash / AF_UNIX peer low32
+    u16 src_port;      // [Bytes 32..33] Source port (host order) or ICMP (type<<8)|code
+    u16 dst_port;      // [Bytes 34..35] Dest port (host order) or ICMP echo_id
+    u8  direction;     // [Byte  36]     0: INGRESS, 1: EGRESS
+    u8  encap;         // [Byte  37]     1: ETH (L2), 2: IP (L3), 3: RAW_L7 (L7/AF_UNIX)
+    u8  family;        // [Byte  38]     AF_INET(2), AF_INET6(10), AF_UNIX(1)
+    u8  proto;         // [Byte  39]     IPPROTO_TCP(6), UDP(17), ICMP(1), ICMPV6(58), ARP(0xFE), UNIX(0xFF)
+    u8  data[KRAY_PKT_SAMPLE_MAX_BYTES]; // [Bytes 40..199] Raw wire / payload bytes
+};
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(struct kray_event_t) == 64, "kray_event_t ABI must stay 64 bytes");
+_Static_assert(sizeof(struct kray_pkt_sample_t) == 200, "kray_pkt_sample_t ABI must be 200 bytes");
+#endif
 
 struct flow_key_t {
     u32 saddr;         // IPv4 addr / folded IPv6 hash / AF_UNIX local sk low32
@@ -280,6 +311,7 @@ struct tid_ctx_t {
     u64 fn_off_cpu_snap[MAX_CALL_DEPTH];  // Per-depth snapshot of acc_off_cpu_ns
     u64 fn_cookie[MAX_CALL_DEPTH];        // Per-depth ELF function offset cookie for unwind-safe matching
     u64 fn_sp[MAX_CALL_DEPTH];            // Per-depth stack pointer on entry
+    u64 recv_iov_base;                    // Stashed user recv buffer ptr when -P/--packets is enabled
 };
 
 struct sock_req_state_t {
@@ -377,10 +409,10 @@ struct kray_req_exemplar_t {
     u32 daddr;
     u16 sport;
     u16 dport;
-    u8  triggered;                  /* 1 once this req_id exceeded threshold or hit an anomaly */
+    u32 triggered;                  /* Atomic 0->1 once this req_id exceeded threshold or hit an anomaly */
     u8  anomaly_flags;              /* Observed anomaly flag bits */
     u8  stage_mask;                 /* Bitmask (1 << layer_idx) of recorded stages */
-    u8  pad;
+    u16 pad;
 };
 
 struct kray_always_on_scratch_t {

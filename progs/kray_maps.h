@@ -61,11 +61,248 @@ static __always_inline void kprobe_exit_guard(void) {
     if (val && *val > 0) (*val)--;
 }
 
+static __always_inline u64 kray_safe_delta_ns(u64 now, u64 prev) {
+    return (prev != 0ULL && now > prev) ? (now - prev) : 0ULL;
+}
+
+static __always_inline bool is_capture_paused(void) {
+    u32 idx = 0;
+    struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&idx);
+    return (cfg != NULL && cfg->capture_enabled == 0 && cfg->config_epoch > 0);
+}
+
+static __always_inline bool is_packet_capture_enabled(void) {
+    u32 idx = 0;
+    struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&idx);
+    return (cfg != NULL && cfg->config_epoch > 0 &&
+            (cfg->filter_flags & KRAY_FILTER_CAPTURE_PACKETS) != 0);
+}
+
+static __always_inline void fill_pkt_sample_hdr(
+    struct kray_pkt_sample_t *pkt,
+    u64 req_id, u64 now, u32 saddr, u32 daddr, u16 sport, u16 dport,
+    u8 direction, u8 encap, u8 family, u8 proto, u16 orig_len, u16 cap_len)
+{
+    pkt->magic     = KRAY_PKT_SAMPLE_MAGIC;
+    pkt->orig_len  = orig_len;
+    pkt->cap_len   = cap_len;
+    pkt->req_id    = req_id;
+    pkt->timestamp = now;
+    pkt->src_ip    = saddr;
+    pkt->dst_ip    = daddr;
+    pkt->src_port  = sport;
+    pkt->dst_port  = dport;
+    pkt->direction = direction;
+    pkt->encap     = encap;
+    pkt->family    = family;
+    pkt->proto     = proto;
+}
+
+static __always_inline void emit_kray_pkt_sample_xdp(
+    u64 req_id, u64 now, u32 saddr, u32 daddr, u16 sport, u16 dport,
+    u8 family, u8 proto, void *data, void *data_end, u16 orig_len)
+{
+    if (!is_packet_capture_enabled() || orig_len == 0)
+        return;
+    struct kray_pkt_sample_t *pkt = events.ringbuf_reserve(sizeof(*pkt));
+    if (!pkt)
+        return;
+    u32 cap = 0;
+    for (u32 off = 0; off < KRAY_PKT_SAMPLE_MAX_BYTES; off += 8) {
+        if ((u8 *)data + off + 8 <= (u8 *)data_end) {
+            u64 word = 0;
+            __builtin_memcpy(&word, (u8 *)data + off, 8);
+            __builtin_memcpy(pkt->data + off, &word, 8);
+            cap = off + 8;
+        } else {
+            break;
+        }
+    }
+    if (cap < KRAY_PKT_SAMPLE_MAX_BYTES) {
+        for (u32 rem = 0; rem < 7; rem++) {
+            u32 pos = cap + rem;
+            if (pos < KRAY_PKT_SAMPLE_MAX_BYTES && (u8 *)data + pos + 1 <= (u8 *)data_end) {
+                pkt->data[pos] = *((u8 *)data + pos);
+            } else {
+                cap = pos;
+                goto xdp_sample_done;
+            }
+        }
+        cap += 7;
+    }
+xdp_sample_done:
+    if (cap > orig_len)
+        cap = orig_len;
+    if (cap > KRAY_PKT_SAMPLE_MAX_BYTES)
+        cap = KRAY_PKT_SAMPLE_MAX_BYTES;
+    fill_pkt_sample_hdr(
+        pkt, req_id, now, saddr, daddr, sport, dport,
+        KRAY_PKT_DIR_INGRESS, KRAY_PKT_ENCAP_ETH, family, proto, orig_len, (u16)cap);
+    events.ringbuf_submit(pkt, 0);
+}
+
+static __always_inline void emit_kray_pkt_sample_kernel(
+    u64 req_id, u64 now, u32 saddr, u32 daddr, u16 sport, u16 dport,
+    u8 direction, u8 encap, u8 family, u8 proto, const void *src_ptr, u32 orig_len)
+{
+    if (!is_packet_capture_enabled() || !src_ptr || orig_len == 0)
+        return;
+    u32 copy_len = orig_len;
+    if (copy_len > KRAY_PKT_SAMPLE_MAX_BYTES)
+        copy_len = KRAY_PKT_SAMPLE_MAX_BYTES;
+    asm volatile("" : "+r"(copy_len));
+    copy_len &= 0xFFU;
+    if (copy_len == 0 || copy_len > KRAY_PKT_SAMPLE_MAX_BYTES)
+        copy_len = KRAY_PKT_SAMPLE_MAX_BYTES;
+    struct kray_pkt_sample_t *pkt = events.ringbuf_reserve(sizeof(*pkt));
+    if (!pkt)
+        return;
+    u16 orig16 = (orig_len > 0xFFFFU) ? 0xFFFFU : (u16)orig_len;
+    fill_pkt_sample_hdr(
+        pkt, req_id, now, saddr, daddr, sport, dport,
+        direction, encap, family, proto, orig16, (u16)copy_len);
+    if (bpf_probe_read_kernel(pkt->data, copy_len, src_ptr) != 0)
+        pkt->cap_len = 0;
+    events.ringbuf_submit(pkt, 0);
+}
+
+static __always_inline void emit_kray_pkt_sample_user(
+    u64 req_id, u64 now, u32 saddr, u32 daddr, u16 sport, u16 dport,
+    u8 direction, u8 family, u8 proto, const void *user_ptr, u32 orig_len)
+{
+    if (!is_packet_capture_enabled() || !user_ptr || orig_len == 0)
+        return;
+    u32 copy_len = orig_len;
+    if (copy_len > KRAY_PKT_SAMPLE_MAX_BYTES)
+        copy_len = KRAY_PKT_SAMPLE_MAX_BYTES;
+    asm volatile("" : "+r"(copy_len));
+    copy_len &= 0xFFU;
+    if (copy_len == 0 || copy_len > KRAY_PKT_SAMPLE_MAX_BYTES)
+        copy_len = KRAY_PKT_SAMPLE_MAX_BYTES;
+    struct kray_pkt_sample_t *pkt = events.ringbuf_reserve(sizeof(*pkt));
+    if (!pkt)
+        return;
+    u16 orig16 = (orig_len > 0xFFFFU) ? 0xFFFFU : (u16)orig_len;
+    fill_pkt_sample_hdr(
+        pkt, req_id, now, saddr, daddr, sport, dport,
+        direction, KRAY_PKT_ENCAP_RAW_L7, family, proto, orig16, (u16)copy_len);
+    if (bpf_probe_read_user(pkt->data, copy_len, user_ptr) != 0)
+        pkt->cap_len = 0;
+    events.ringbuf_submit(pkt, 0);
+}
+
+static __always_inline u64 extract_msghdr_user_ptr(struct msghdr *msg, u32 *out_len)
+{
+    if (out_len)
+        *out_len = 0;
+    if (!msg)
+        return 0ULL;
+#if defined(KRAY_BPF_CORE) && defined(__bpf__)
+    u8 itype = 0;
+    size_t iov_off = 0;
+    bpf_probe_read_kernel(&itype, sizeof(itype), &msg->msg_iter.iter_type);
+    bpf_probe_read_kernel(&iov_off, sizeof(iov_off), &msg->msg_iter.iov_offset);
+    if (itype == 6 /* ITER_UBUF */) {
+        void *ubuf = NULL;
+        size_t cnt = 0;
+        bpf_probe_read_kernel(&ubuf, sizeof(ubuf), &msg->msg_iter.ubuf);
+        bpf_probe_read_kernel(&cnt, sizeof(cnt), &msg->msg_iter.count);
+        if (ubuf) {
+            if (out_len)
+                *out_len = (cnt > 0xFFFFU) ? 0xFFFFU : (u32)cnt;
+            return (u64)ubuf + (u64)iov_off;
+        }
+        return 0ULL;
+    }
+    if (itype == 0 /* ITER_IOVEC */) {
+        const struct iovec *iovp = NULL;
+        bpf_probe_read_kernel(&iovp, sizeof(iovp), &msg->msg_iter.__iov);
+        if (iovp) {
+            struct iovec iov = {};
+            bpf_probe_read_kernel(&iov, sizeof(iov), iovp);
+            if (iov.iov_base && iov.iov_len > iov_off) {
+                size_t rem = iov.iov_len - iov_off;
+                if (out_len)
+                    *out_len = (rem > 0xFFFFU) ? 0xFFFFU : (u32)rem;
+                return (u64)iov.iov_base + (u64)iov_off;
+            }
+        }
+    }
+    return 0ULL;
+#elif defined(KRAY_USER_SIM)
+    if (msg->sim_iov_base && msg->sim_iov_len > 0) {
+        if (out_len)
+            *out_len = (u32)msg->sim_iov_len;
+        return (u64)(uintptr_t)msg->sim_iov_base;
+    }
+    return 0ULL;
+#else
+    return 0ULL;
+#endif
+}
+
+static __always_inline void emit_kray_pkt_sample_skb(
+    u64 req_id, u64 now, u32 saddr, u32 daddr, u16 sport, u16 dport,
+    u8 direction, u8 family, u8 proto, struct sk_buff *skb, bool prefer_eth)
+{
+    if (!is_packet_capture_enabled() || !skb)
+        return;
+    unsigned char *head = NULL;
+    unsigned char *data = NULL;
+    u16 mac_off = 0xFFFFU;
+    u16 net_off = 0xFFFFU;
+    u32 skb_len = 0;
+    u32 data_len = 0;
+    bpf_probe_read_kernel(&head, sizeof(head), &skb->head);
+    bpf_probe_read_kernel(&data, sizeof(data), &skb->data);
+    bpf_probe_read_kernel(&mac_off, sizeof(mac_off), &skb->mac_header);
+    bpf_probe_read_kernel(&net_off, sizeof(net_off), &skb->network_header);
+    bpf_probe_read_kernel(&skb_len, sizeof(skb_len), &skb->len);
+    bpf_probe_read_kernel(&data_len, sizeof(data_len), &skb->data_len);
+    if (!head || skb_len == 0)
+        return;
+    u32 headlen = (skb_len > data_len) ? (skb_len - data_len) : skb_len;
+    const void *start_ptr = NULL;
+    u8 encap = KRAY_PKT_ENCAP_IP;
+    if (prefer_eth && mac_off != 0xFFFFU && net_off != 0xFFFFU && mac_off < net_off) {
+        start_ptr = head + mac_off;
+        encap = KRAY_PKT_ENCAP_ETH;
+        headlen += (u32)(net_off - mac_off);
+    } else if (net_off != 0xFFFFU) {
+        start_ptr = head + net_off;
+        encap = KRAY_PKT_ENCAP_IP;
+    } else if (data) {
+        start_ptr = data;
+        encap = prefer_eth ? KRAY_PKT_ENCAP_ETH : KRAY_PKT_ENCAP_IP;
+    }
+    if (!start_ptr || headlen == 0)
+        return;
+    emit_kray_pkt_sample_kernel(
+        req_id, now, saddr, daddr, sport, dport,
+        direction, encap, family, proto, start_ptr, headlen);
+}
+
+static __always_inline bool is_event_allowed_by_filter_flags(u8 layer_type, u8 call_depth) {
+    u32 idx = 0;
+    struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&idx);
+    if (!cfg || cfg->config_epoch == 0 || cfg->filter_flags == 0)
+        return true;
+    u8 layer_mask = (u8)((cfg->filter_flags >> 4) & 0x0FU);
+    if (layer_mask == 0)
+        return true;
+    /* Layer mask bits: bit0=L2/L3, bit1=L4/Socket, bit2=L5/L6, bit3=L7 */
+    if (layer_type == LAYER_USER_FUNC || call_depth == OSI_L7_APP)
+        return (layer_mask & 0x08U) != 0;
+    if (call_depth == OSI_L5_SYSCALL_MEM || call_depth == OSI_L6_PRE_COMPUTE)
+        return (layer_mask & 0x04U) != 0;
+    if (call_depth == OSI_L4_TCP || call_depth == OSI_L4_SOCKET)
+        return (layer_mask & 0x02U) != 0;
+    return (layer_mask & 0x01U) != 0;
+}
+
 static __always_inline u16 get_target_port(void) {
     u32 idx = 0;
     struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&idx);
-    if (cfg && cfg->capture_enabled == 0 && cfg->config_epoch > 0)
-        return 0xFFFF;
     if (cfg && cfg->config_epoch > 0)
         return cfg->target_port;
     return (u16)__TARGET_PORT__;
@@ -186,31 +423,39 @@ static __always_inline void publish_handoff_slot_ex(
         struct handoff_ring_t *zero_ring = zero_ring_map.lookup(&zero_idx);
         if (!zero_ring)
             return;
+#ifdef KRAY_BPF_CORE
+        (void)bpf_map_update_elem(&__bpf_map_pending_handoff_map, &tgid, zero_ring, BPF_NOEXIST);
+#else
         pending_handoff_map.update(&tgid, zero_ring);
+#endif
         ring = pending_handoff_map.lookup(&tgid);
         if (!ring)
             return;
     }
-    if (ring->write_idx > 0) {
-        u32 prev_idx = (ring->write_idx - 1) & HANDOFF_RING_MASK;
+    u32 cur_w = ring->write_idx;
+    if (cur_w > 0) {
+        u32 prev_idx = (cur_w - 1U) & HANDOFF_RING_MASK;
         if (ring->slots[prev_idx].req_id == req_id) {
-            if (ring->slots[prev_idx].claimed == 0) {
+            if (__sync_val_compare_and_swap(&ring->slots[prev_idx].claimed, 0U, 1U) == 0U) {
                 ring->slots[prev_idx].wakeup_ts    = now;
                 ring->slots[prev_idx].req_start_ts = req_start_ts;
                 ring->slots[prev_idx].waker_tid    = waker_tid;
                 ring->slots[prev_idx].prev_cpu_id  = cpu_id;
                 ring->slots[prev_idx].flow_proto   = flow_proto;
                 ring->slots[prev_idx].flow_family  = flow_family;
+                (void)__sync_val_compare_and_swap(&ring->slots[prev_idx].claimed, 1U, 0U);
             }
             return;
         }
     }
-    u32 w_idx = __sync_fetch_and_add(&ring->write_idx, 1);
-    if ((u32)(w_idx + 1 - ring->read_idx) > HANDOFF_RING_SIZE) {
-        ring->read_idx = w_idx - (HANDOFF_RING_SIZE - 1);
+    u32 w_idx = __sync_fetch_and_add(&ring->write_idx, 1U);
+    u32 cur_r = ring->read_idx;
+    if ((u32)(w_idx + 1U - cur_r) > HANDOFF_RING_SIZE) {
+        u32 desired_r = w_idx - (HANDOFF_RING_SIZE - 1U);
+        (void)__sync_val_compare_and_swap(&ring->read_idx, cur_r, desired_r);
     }
     u32 slot_idx = w_idx & HANDOFF_RING_MASK;
-    ring->slots[slot_idx].claimed      = 1;
+    (void)__sync_lock_test_and_set(&ring->slots[slot_idx].claimed, 1U);
     ring->slots[slot_idx].req_id       = req_id;
     ring->slots[slot_idx].wakeup_ts    = now;
     ring->slots[slot_idx].req_start_ts = req_start_ts;
@@ -223,14 +468,8 @@ static __always_inline void publish_handoff_slot_ex(
     ring->slots[slot_idx].flow_proto   = flow_proto;
     ring->slots[slot_idx].flow_family  = flow_family;
     ring->slots[slot_idx].pad_slot[0]  = 0;
-#if defined(__aarch64__) && !defined(__BPF__) && !defined(KRAY_BPF_CORE)
-    asm volatile("dmb ish" ::: "memory");
-#elif defined(__BPF__) || defined(KRAY_BPF_CORE)
-    barrier();
-#else
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-#endif
-    ring->slots[slot_idx].claimed     = 0;
+    /* Full atomic release barrier (ARM64 LSE / x86 LOCK CMPXCHG) before clearing claimed */
+    (void)__sync_val_compare_and_swap(&ring->slots[slot_idx].claimed, 1U, 0U);
 }
 
 static __always_inline bool claim_handoff_slot(
@@ -246,9 +485,6 @@ static __always_inline bool claim_handoff_slot(
     if ((u32)(w_snap - r_start) > HANDOFF_RING_SIZE)
         r_start = w_snap - HANDOFF_RING_SIZE;
 
-#ifdef __clang__
-    #pragma unroll
-#endif
     for (u32 step = 0; step < HANDOFF_RING_SIZE; step++) {
         u32 w = ring->write_idx;
         u32 cur = r_start + step;
@@ -291,9 +527,6 @@ static __always_inline void retire_handoff_slot(u32 tgid, u64 req_id)
     struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
     if (!ring)
         return;
-#ifdef __clang__
-    #pragma unroll
-#endif
     for (int i = 0; i < HANDOFF_RING_SIZE; i++) {
         if (ring->slots[i].req_id == req_id && ring->slots[i].claimed == 0) {
             (void)__sync_fetch_and_add(&ring->slots[i].claimed, 1);

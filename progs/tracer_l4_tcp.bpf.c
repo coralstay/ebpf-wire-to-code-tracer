@@ -69,7 +69,7 @@ int kprobe__tcp_v4_rcv(struct pt_regs *ctx, struct sk_buff *skb)
         struct flow_state_t *rst_state = ingress_flow_map.lookup(&key);
         if (rst_state) {
             u64 rst_req_id = rst_state->req_id;
-            u64 dur_ns = rst_state->ip_rcv_ts ? (now - rst_state->ip_rcv_ts) : 0ULL;
+            u64 dur_ns = kray_safe_delta_ns(now, rst_state->ip_rcv_ts);
             ingress_flow_map.delete(&key);
             u16 rst_pkt_len = bpf_ntohs(iph.tot_len);
             u16 ihl_bytes = (iph.ihl & 0x0f) * 4;
@@ -115,7 +115,7 @@ int kprobe__tcp_v4_rcv(struct pt_regs *ctx, struct sk_buff *skb)
         return 0;
     }
 
-    u64 dur_ns = state->ip_rcv_ts ? (now - state->ip_rcv_ts) : 0ULL;
+    u64 dur_ns = kray_safe_delta_ns(now, state->ip_rcv_ts);
     state->tcp_rcv_ts = now;
     state->tcp_flags  = tflags;
     u16 ihl_bytes = (iph.ihl & 0x0f) * 4;
@@ -205,9 +205,9 @@ int kprobe__tcp_v6_rcv(struct pt_regs *ctx, struct sk_buff *skb)
         struct flow_state_t *rst_state = ingress_flow_map.lookup(&key);
         if (rst_state) {
             u64 rst_req_id = rst_state->req_id;
-            u64 rst_dur_ns = rst_state->ip_rcv_ts ? (now - rst_state->ip_rcv_ts) : 0ULL;
+            u64 rst_dur_ns = kray_safe_delta_ns(now, rst_state->ip_rcv_ts);
             ingress_flow_map.delete(&key);
-            u16 rst_pkt_len = payload_len + 40;
+            u16 rst_pkt_len = (payload_len > (u16)(0xFFFFU - 40U)) ? 0xFFFFU : (u16)(payload_len + 40U);
             u64 rst_encoded_ip = ((u64)hop_limit << 24) | (40ULL << 16) | (u64)rst_pkt_len;
             record_meta_maps(rst_req_id, key.saddr, key.daddr, sport, dport, AF_INET6, IPPROTO_TCP);
             emit_kray_event(
@@ -228,7 +228,7 @@ int kprobe__tcp_v6_rcv(struct pt_regs *ctx, struct sk_buff *skb)
         __builtin_memset(&sc.init_state, 0, sizeof(sc.init_state));
         sc.init_state.req_id      = (tcp_payload_len > 0) ? (((now & 0xFFFFFFFFULL) << 16) ^ ((u64)sport << 4) ^ (u64)dport) : 0ULL;
         sc.init_state.ip_rcv_ts   = (state && state->consumed == 0 && !syn_epoch_rollover) ? state->ip_rcv_ts : 0ULL;
-        sc.init_state.pkt_len     = payload_len + 40;
+        sc.init_state.pkt_len     = (payload_len > (u16)(0xFFFFU - 40U)) ? 0xFFFFU : (u16)(payload_len + 40U);
         sc.init_state.tcp_flags   = tflags;
         sc.init_state.rx_cpu_id   = (u8)bpf_get_smp_processor_id();
         sc.init_state.consumed    = 0;
@@ -247,7 +247,7 @@ int kprobe__tcp_v6_rcv(struct pt_regs *ctx, struct sk_buff *skb)
         return 0;
     }
 
-    u64 dur_ns = state->ip_rcv_ts ? (now - state->ip_rcv_ts) : 0ULL;
+    u64 dur_ns = kray_safe_delta_ns(now, state->ip_rcv_ts);
     state->tcp_rcv_ts = now;
     state->tcp_flags  = tflags;
     u64 encoded_ip = (((u64)tcp_payload_len & 0xFFFFULL) << 48) | ((u64)hop_limit << 24) | (40ULL << 16) | (u64)state->pkt_len;
@@ -286,9 +286,9 @@ TRACEPOINT_PROBE(sock, inet_sock_set_state)
     }
     u16 sport = args->sport;
     u16 dport = args->dport;
-    u16 target_port = get_target_port();
-    if (target_port == 0xFFFF)
+    if (is_capture_paused())
         return 0;
+    u16 target_port = get_target_port();
     if (target_port != 0 && sport != target_port && dport != target_port)
         return 0;
 
@@ -464,14 +464,16 @@ static __always_inline bool kfree_skb_try_egress_map(u64 skb_ptr, u64 reason, u6
     struct flow_key_t *ekey = skb_egress_map.lookup(&skb_ptr);
     if (!ekey)
         return false;
-    struct flow_state_t *estate = egress_flow_map.lookup(ekey);
+    struct flow_key_t saved_key = *ekey;
+    skb_egress_map.delete(&skb_ptr);
+    struct flow_state_t *estate = egress_flow_map.lookup(&saved_key);
     if (!estate)
         return false;
-    record_meta_maps(estate->req_id, ekey->saddr, ekey->daddr, ekey->sport, ekey->dport, ekey->family, ekey->proto);
+    record_meta_maps(estate->req_id, saved_key.saddr, saved_key.daddr, saved_key.sport, saved_key.dport, saved_key.family, saved_key.proto);
     emit_kray_event(
         estate->req_id, reason, now, 0,
         estate->pid, estate->tid, 0,
-        ekey->saddr, ekey->daddr, ekey->sport, ekey->dport,
+        saved_key.saddr, saved_key.daddr, saved_key.sport, saved_key.dport,
         LAYER_KERNEL_NET, 0, OSI_L4_TCP, FLAG_SKB_DROP);
     return true;
 }
@@ -665,20 +667,39 @@ static __always_inline bool is_benign_skb_drop_reason(int reason)
 
 TRACEPOINT_PROBE(skb, kfree_skb)
 {
-    if (is_benign_skb_drop_reason((int)args->reason))
+    u64 skb_ptr = (u64)args->skbaddr;
+    u32 raw_reason = 0U;
+#if defined(KRAY_BPF_CORE) && defined(__bpf__)
+    if (bpf_core_field_exists(((struct trace_event_raw_kfree_skb___reason *)args)->reason)) {
+        raw_reason = BPF_CORE_READ((struct trace_event_raw_kfree_skb___reason *)args, reason);
+    }
+#else
+    raw_reason = (u32)args->reason;
+#endif
+    if (is_benign_skb_drop_reason((int)raw_reason)) {
+        /* Always release skb_egress_map before early exit so slab-reused sk_buffs never misattribute */
+        skb_egress_map.delete(&skb_ptr);
         return 0;
+    }
 
     u64 now = bpf_ktime_get_ns();
-    u64 reason = (u64)args->reason;
-    u64 skb_ptr = (u64)args->skbaddr;
+    u64 reason = (u64)raw_reason;
 
     /* Stage 1: Egress SKB pointer lookup */
     if (kfree_skb_try_egress_map(skb_ptr, reason, now))
         return 0;
 
-    /* Stage 2: Receiving socket pointer args->rx_sk (TCP and UDP over IPv4/IPv6) */
+    /* Stage 2: Receiving socket pointer rx_sk (CO-RE guarded for Linux 6.8 where rx_sk is absent) */
+#if defined(KRAY_BPF_CORE) && defined(__bpf__)
+    if (bpf_core_field_exists(((struct trace_event_raw_kfree_skb___kray *)args)->rx_sk)) {
+        const void *rx_sk_ptr = BPF_CORE_READ((struct trace_event_raw_kfree_skb___kray *)args, rx_sk);
+        if (kfree_skb_try_rx_sk((struct sock *)rx_sk_ptr, reason, now))
+            return 0;
+    }
+#else
     if (kfree_skb_try_rx_sk((struct sock *)args->rx_sk, reason, now))
         return 0;
+#endif
 
     /* Stage 3: Parse L3/L4 headers (IPv4 TCP/UDP & IPv6 TCP/UDP) from sk_buff */
     kfree_skb_try_skb_headers((struct sk_buff *)args->skbaddr, reason, now);
@@ -736,7 +757,7 @@ int kprobe____tcp_transmit_skb(struct pt_regs *ctx, struct sock *sk, struct sk_b
 
     if (skb_len > 0)
         estate->pkt_len = (skb_len > 0xFFFFU) ? 0xFFFFU : (u16)skb_len;
-    u64 dur_ns = estate->sendmsg_ts ? (now - estate->sendmsg_ts) : 0ULL;
+    u64 dur_ns = kray_safe_delta_ns(now, estate->sendmsg_ts);
     estate->tcp_tx_ts = now;
 
     /*
@@ -872,8 +893,19 @@ static __always_inline int handle_udp_sendmsg_common(struct sock *sk, struct msg
     u32 tgid = (u32)(pid_tgid >> 32);
     u32 tid  = (u32)pid_tgid;
 
+    u16 local_port = 0;
+    bpf_probe_read_kernel(&local_port, sizeof(local_port), &sk->__sk_common.skc_num);
+    if (is_capture_paused())
+        return 0;
+    u16 target_port = get_target_port();
+    if (target_port != 0 && local_port != target_port)
+        return 0;
+
     struct tid_ctx_t *tctx = active_ctx_map.lookup(&tid);
     if (!tctx || tctx->req_id == 0 || tctx->in_target_sendmsg == 1)
+        return 0;
+    /* Do not let outbound auxiliary UDP (e.g., DNS/metrics) hijack an active TCP/UNIX request context */
+    if (tctx->flow_proto != 0 && tctx->flow_proto != IPPROTO_UDP)
         return 0;
 
     tctx->in_target_sendmsg = 1;
@@ -955,6 +987,18 @@ static __always_inline int handle_udp_sendmsg_common(struct sock *sk, struct msg
         tgid, tid, tctx->parent_tid,
         egress_key.saddr, egress_key.daddr, egress_key.sport, egress_key.dport,
         LAYER_USER_EXIT, 0, OSI_L4_SOCKET, tctx->flags);
+    if (is_packet_capture_enabled() && len > 0) {
+        u32 ulen = 0;
+        u64 uptr = extract_msghdr_user_ptr(msg, &ulen);
+        u32 cap_src = (len < (size_t)ulen || ulen == 0) ? (u32)len : ulen;
+        if (uptr != 0ULL && cap_src > 0) {
+            emit_kray_pkt_sample_user(
+                tctx->req_id, now, egress_key.saddr, egress_key.daddr,
+                egress_key.sport, egress_key.dport,
+                KRAY_PKT_DIR_EGRESS, egress_key.family, IPPROTO_UDP,
+                (const void *)uptr, cap_src);
+        }
+    }
     return 0;
 }
 
@@ -1022,9 +1066,9 @@ int kretprobe__udpv6_sendmsg(struct pt_regs *ctx)
 SEC("kprobe/unix_stream_recvmsg")
 int kprobe__unix_stream_recvmsg(struct pt_regs *ctx, struct socket *sock)
 {
-    u16 target_port = get_target_port();
-    if (target_port == 0xFFFF)
+    if (is_capture_paused())
         return 0;
+    u16 target_port = get_target_port();
     u64 pid_tgid = bpf_get_current_pid_tgid();
     u32 tgid = (u32)(pid_tgid >> 32);
     u32 tid  = (u32)pid_tgid;
@@ -1079,8 +1123,9 @@ int kprobe__unix_stream_recvmsg(struct pt_regs *ctx, struct socket *sock)
         }
 
         record_meta_maps(state->req_id, key.saddr, key.daddr, 0, 0, AF_UNIX, PROTO_UNIX_TAG);
+        u64 unix_dur = (state->sendmsg_ts && now > state->sendmsg_ts) ? (now - state->sendmsg_ts) : 0ULL;
         emit_kray_event(
-            state->req_id, (u64)state->pkt_len, now, now - state->sendmsg_ts,
+            state->req_id, (u64)state->pkt_len, now, unix_dur,
             tgid, tid, 0,
             key.saddr, key.daddr, 0, 0,
             LAYER_USER_ENTRY, 0, OSI_L4_SOCKET, FLAG_NONE);
@@ -1091,9 +1136,9 @@ int kprobe__unix_stream_recvmsg(struct pt_regs *ctx, struct socket *sock)
 SEC("kprobe/unix_stream_sendmsg")
 int kprobe__unix_stream_sendmsg(struct pt_regs *ctx, struct socket *sock, struct msghdr *msg, size_t len)
 {
-    u16 target_port = get_target_port();
-    if (target_port == 0xFFFF)
+    if (is_capture_paused())
         return 0;
+    u16 target_port = get_target_port();
     u64 pid_tgid = bpf_get_current_pid_tgid();
     u32 tgid = (u32)(pid_tgid >> 32);
     u32 tid  = (u32)pid_tgid;
@@ -1128,14 +1173,38 @@ int kprobe__unix_stream_sendmsg(struct pt_regs *ctx, struct socket *sock, struct
 
     u64 now = bpf_ktime_get_ns();
     struct tid_ctx_t *tctx = active_ctx_map.lookup(&tid);
+    bool is_server_reply = (tctx != NULL && tctx->req_id != 0 && tctx->flow_family == AF_UNIX);
 
     struct flow_state_t state = {};
-    state.req_id      = (tctx && tctx->req_id != 0) ? tctx->req_id : (((now & 0xFFFFFFFFULL) << 16) ^ (u64)key.saddr);
+    state.req_id      = is_server_reply ? tctx->req_id : (((now & 0xFFFFFFFFULL) << 16) ^ (u64)key.saddr);
     state.sendmsg_ts  = now;
     state.pkt_len     = len ? (u16)len : 128;
     state.flow_proto  = PROTO_UNIX_TAG;
     state.flow_family = AF_UNIX;
     ingress_flow_map.update(&key, &state);
     record_meta_maps(state.req_id, key.saddr, key.daddr, 0, 0, AF_UNIX, PROTO_UNIX_TAG);
+
+    if (is_server_reply) {
+        u64 unix_out_dur = kray_safe_delta_ns(now, tctx->last_stage_ts);
+        tctx->last_stage_ts = now;
+        emit_kray_event(
+            state.req_id, (u64)len, now, unix_out_dur,
+            tgid, tid, tctx->parent_tid,
+            key.saddr, key.daddr, 0, 0,
+            LAYER_USER_EXIT, 0, OSI_L4_SOCKET, tctx->flags);
+        active_ctx_map.delete(&tid);
+    }
+
+    if (is_packet_capture_enabled() && len > 0) {
+        u32 ulen = 0;
+        u64 uptr = extract_msghdr_user_ptr(msg, &ulen);
+        u32 cap_src = (len < (size_t)ulen || ulen == 0) ? (u32)len : ulen;
+        if (uptr != 0ULL && cap_src > 0) {
+            emit_kray_pkt_sample_user(
+                state.req_id, now, key.saddr, key.daddr, 0, 0,
+                is_server_reply ? KRAY_PKT_DIR_EGRESS : KRAY_PKT_DIR_INGRESS,
+                AF_UNIX, PROTO_UNIX_TAG, (const void *)uptr, cap_src);
+        }
+    }
     return 0;
 }

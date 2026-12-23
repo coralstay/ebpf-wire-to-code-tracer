@@ -193,13 +193,14 @@ static bool check_uprobe_rate_limit(const struct kray_event_t *ev)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 
-    if (now_ns - s_uprobe_rate_window_ns >= 1000000000ULL) {
+    if (now_ns >= s_uprobe_rate_window_ns && now_ns - s_uprobe_rate_window_ns >= 1000000000ULL) {
         s_uprobe_rate_window_ns = now_ns;
-        s_uprobe_rate_calls = 1;
+        s_uprobe_rate_calls = (ev->is_return == 0) ? 1U : 0U;
         return false;
     }
 
-    s_uprobe_rate_calls++;
+    if (ev->is_return == 0)
+        s_uprobe_rate_calls++;
     if (s_uprobe_rate_calls > 10000) {
         time_t now_sec = time(NULL);
         if (now_sec - s_uprobe_rate_alert_ts >= 2) {
@@ -273,7 +274,7 @@ static uint32_t check_ringbuf_drops(const struct kray_event_t *ev)
 {
     uint32_t ev_drop_count = __atomic_load_n(&ev->drop_count, __ATOMIC_ACQUIRE);
     uint32_t last_drop_cnt = __atomic_load_n(&s_telemetry_drop_counter, __ATOMIC_ACQUIRE);
-    if (ev_drop_count > 0 && ev_drop_count != last_drop_cnt) {
+    if (ev_drop_count > last_drop_cnt) {
         uint32_t drops_delta = ev_drop_count - last_drop_cnt;
         __atomic_store_n(&s_telemetry_drop_counter, ev_drop_count, __ATOMIC_RELEASE);
         time_t now = time(NULL);
@@ -328,7 +329,8 @@ static void emit_event_json(
                (unsigned int)((ev->ip >> 32) & 0xff));
     }
     printf("}\n");
-    fflush(stdout);
+    if (fflush(stdout) == EOF || ferror(stdout))
+        exiting = 1;
 }
 
 static void emit_event_text(
@@ -403,12 +405,108 @@ static void emit_event_text(
         printf(" [depth:%u fn:0x%llx]", ev->call_depth, (unsigned long long)ev->ip);
     }
     printf("\n");
-    fflush(stdout);
+    if (fflush(stdout) == EOF || ferror(stdout))
+        exiting = 1;
+}
+
+static const char *pkt_encap_name(uint8_t encap)
+{
+    if (encap == KRAY_PKT_ENCAP_ETH)
+        return "eth";
+    if (encap == KRAY_PKT_ENCAP_IP)
+        return "ip";
+    return "raw";
+}
+
+static const char *pkt_proto_name(uint8_t family, uint8_t proto)
+{
+    if (proto == 0xFE)
+        return "ARP";
+    if (proto == IPPROTO_ICMP)
+        return "ICMP";
+    if (proto == IPPROTO_ICMPV6)
+        return "ICMPv6";
+    if (proto == IPPROTO_UDP)
+        return "UDP";
+    if (proto == PROTO_UNIX_TAG || family == KRAY_AF_UNIX)
+        return "UNIX";
+    return "TCP";
+}
+
+static void handle_pkt_sample(const struct kray_pkt_sample_t *pkt)
+{
+    if (!config.capture_packets)
+        return;
+    uint16_t cap = pkt->cap_len;
+    if (cap > KRAY_PKT_SAMPLE_MAX_BYTES)
+        cap = KRAY_PKT_SAMPLE_MAX_BYTES;
+    if (cap == 0)
+        return;
+
+    s_captured_pkt_samples++;
+    char s_ip[INET6_ADDRSTRLEN] = "0.0.0.0";
+    char d_ip[INET6_ADDRSTRLEN] = "0.0.0.0";
+    format_kray_ip(pkt->src_ip, pkt->family, s_ip, sizeof(s_ip));
+    format_kray_ip(pkt->dst_ip, pkt->family, d_ip, sizeof(d_ip));
+
+    const char *dir_str   = (pkt->direction == KRAY_PKT_DIR_EGRESS) ? "OUT" : "IN";
+    const char *encap_str = pkt_encap_name(pkt->encap);
+    const char *proto_str = pkt_proto_name(pkt->family, pkt->proto);
+
+    static const char hex_digits[] = "0123456789abcdef";
+    char hex_buf[KRAY_PKT_SAMPLE_MAX_BYTES * 2 + 1];
+    for (uint16_t i = 0; i < cap; i++) {
+        uint8_t b = pkt->data[i];
+        hex_buf[i * 2]     = hex_digits[(b >> 4) & 0x0F];
+        hex_buf[i * 2 + 1] = hex_digits[b & 0x0F];
+    }
+    hex_buf[cap * 2] = '\0';
+
+    if (config.json_output) {
+        printf("{\"type\":\"packet_sample\",\"req_id\":\"0x%llx\",\"ts\":%llu,"
+               "\"dir\":\"%s\",\"encap\":\"%s\",\"proto\":\"%s\",\"family\":%u,"
+               "\"src_ip\":\"%s\",\"dst_ip\":\"%s\",\"src_port\":%u,\"dst_port\":%u,"
+               "\"orig_len\":%u,\"cap_len\":%u,\"hex\":\"%s\"}\n",
+               (unsigned long long)pkt->req_id,
+               (unsigned long long)pkt->timestamp,
+               dir_str, encap_str, proto_str, (unsigned int)pkt->family,
+               s_ip, d_ip, (unsigned int)pkt->src_port, (unsigned int)pkt->dst_port,
+               (unsigned int)pkt->orig_len, (unsigned int)cap, hex_buf);
+    } else {
+        bool out_color = kray_stream_use_color(STDOUT_FILENO);
+        const char *c_dir = out_color
+            ? ((pkt->direction == KRAY_PKT_DIR_EGRESS) ? "\033[1;35m" : "\033[1;36m")
+            : "";
+        const char *c_rst = out_color ? "\033[0m" : "";
+        char ascii_buf[KRAY_PKT_SAMPLE_MAX_BYTES + 1];
+        for (uint16_t i = 0; i < cap; i++) {
+            uint8_t b = pkt->data[i];
+            ascii_buf[i] = (b >= 32 && b <= 126) ? (char)b : '.';
+        }
+        ascii_buf[cap] = '\0';
+        printf("%s[PKT %-3s %s/%s]%s req:0x%016llx %s:%u -> %s:%u (%u/%u B)\n",
+               c_dir, dir_str, proto_str, encap_str, c_rst,
+               (unsigned long long)pkt->req_id,
+               s_ip, (unsigned int)pkt->src_port,
+               d_ip, (unsigned int)pkt->dst_port,
+               (unsigned int)cap, (unsigned int)pkt->orig_len);
+        printf("   ascii: %.96s%s\n", ascii_buf, (cap > 96) ? "..." : "");
+        printf("   hex  : %.96s%s\n", hex_buf, (cap > 48) ? "..." : "");
+    }
+    if (fflush(stdout) == EOF || ferror(stdout))
+        exiting = 1;
 }
 
 static int handle_event(void *ctx, void *data, size_t data_sz)
 {
     (void)ctx;
+    if (data_sz == sizeof(struct kray_pkt_sample_t)) {
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        const struct kray_pkt_sample_t *pkt = data;
+        if (pkt->magic == KRAY_PKT_SAMPLE_MAGIC)
+            handle_pkt_sample(pkt);
+        return 0;
+    }
     if (data_sz < sizeof(struct kray_event_t))
         return 0;
 
@@ -437,8 +535,14 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
      * or carry critical anomaly flags (SKB Drop / TCP Retransmit / TCP RST).
      * Under --always-on, kernel-side req_exemplar_map already performs request-level gating
      * and causal backfill, so userspace preserves all hops of triggered exemplar requests. */
+    uint8_t anomaly_flags = ev->flags;
+    if (ev->layer_type != LAYER_INGRESS_NIC &&
+        ev->layer_type != LAYER_KERNEL_NET &&
+        ev->layer_type != LAYER_EGRESS_NIC) {
+        anomaly_flags &= (uint8_t)(~FLAG_TCP_RST);
+    }
     if (!config.always_on && config.min_latency_ns > 0 && ev->duration_ns < config.min_latency_ns &&
-        (ev->flags & (FLAG_SKB_DROP | FLAG_TCP_RETRANSMIT | FLAG_TCP_RST)) == 0)
+        (anomaly_flags & (FLAG_SKB_DROP | FLAG_TCP_RETRANSMIT | FLAG_TCP_RST)) == 0)
         return 0;
 
     if (config.max_events > 0 && s_emitted_event_count >= config.max_events) {
@@ -681,6 +785,81 @@ static void print_always_on_kernel_histogram(int hist_map_fd, int stats_map_fd)
     }
 
     kray_print_always_on_hist_table(stderr, config.min_latency_ns, &tot_stats, agg);
+}
+
+static void kray_export_prometheus_metrics(const char *metrics_path, int hist_map_fd, int stats_map_fd)
+{
+    if (!metrics_path || metrics_path[0] == '\0')
+        return;
+
+    char tmp_path[4096];
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", metrics_path, (long)getpid());
+    if (n <= 0 || (size_t)n >= sizeof(tmp_path))
+        return;
+
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    if (fd < 0)
+        return;
+    FILE *fp = fdopen(fd, "w");
+    if (!fp) {
+        close(fd);
+        unlink(tmp_path);
+        return;
+    }
+
+    fprintf(fp, "# HELP kray_telemetry_events_total Total telemetry events emitted by tracer_daemon\n");
+    fprintf(fp, "# TYPE kray_telemetry_events_total counter\n");
+    fprintf(fp, "kray_telemetry_events_total %llu\n", (unsigned long long)s_emitted_event_count);
+    fprintf(fp, "# HELP kray_ringbuf_drops_total Total BPF ringbuffer drops observed\n");
+    fprintf(fp, "# TYPE kray_ringbuf_drops_total counter\n");
+    fprintf(fp, "kray_ringbuf_drops_total %u\n", s_telemetry_drop_counter);
+    fprintf(fp, "# HELP kray_skb_drops_total Total kernel SKB drop events observed\n");
+    fprintf(fp, "# TYPE kray_skb_drops_total counter\n");
+    fprintf(fp, "kray_skb_drops_total %llu\n", (unsigned long long)s_skb_drop_events);
+    fprintf(fp, "# HELP kray_tcp_retransmits_total Total TCP retransmit events observed\n");
+    fprintf(fp, "# TYPE kray_tcp_retransmits_total counter\n");
+    fprintf(fp, "kray_tcp_retransmits_total %llu\n", (unsigned long long)s_tcp_retrans_events);
+
+    if (config.always_on && hist_map_fd >= 0) {
+        int ncpus = libbpf_num_possible_cpus();
+        if (ncpus > 0) {
+            struct kray_always_on_stats_t tot_stats;
+            kray_read_always_on_stats(stats_map_fd, ncpus, &tot_stats);
+            fprintf(fp, "# HELP kray_always_on_observed_total Total events observed in Always-On mode\n");
+            fprintf(fp, "# TYPE kray_always_on_observed_total counter\n");
+            fprintf(fp, "kray_always_on_observed_total %llu\n", (unsigned long long)tot_stats.total_observed);
+            fprintf(fp, "# HELP kray_always_on_suppressed_total Total fast events suppressed in-kernel\n");
+            fprintf(fp, "# TYPE kray_always_on_suppressed_total counter\n");
+            fprintf(fp, "kray_always_on_suppressed_total %llu\n", (unsigned long long)tot_stats.suppressed_events);
+
+            struct kray_layer_hist_t *percpu_h = calloc((size_t)ncpus, sizeof(*percpu_h));
+            if (percpu_h) {
+                fprintf(fp, "# HELP kray_layer_latency_microseconds_sum Total latency sum per OSI layer\n");
+                fprintf(fp, "# TYPE kray_layer_latency_microseconds_sum counter\n");
+                fprintf(fp, "# HELP kray_layer_latency_microseconds_count Total sample count per OSI layer\n");
+                fprintf(fp, "# TYPE kray_layer_latency_microseconds_count counter\n");
+                for (uint32_t l = 0; l < KRAY_HIST_LAYERS; l++) {
+                    struct kray_layer_hist_t agg_l;
+                    memset(&agg_l, 0, sizeof(agg_l));
+                    memset(percpu_h, 0, (size_t)ncpus * sizeof(*percpu_h));
+                    if (bpf_map_lookup_elem(hist_map_fd, &l, percpu_h) == 0) {
+                        kray_hist_aggregate_percpu(percpu_h, ncpus, &agg_l);
+                    }
+                    const char *lbl = kray_hist_layer_label(l);
+                    fprintf(fp, "kray_layer_latency_microseconds_sum{layer=\"%s\"} %.3f\n",
+                            lbl, (double)agg_l.sum_ns / 1000.0);
+                    fprintf(fp, "kray_layer_latency_microseconds_count{layer=\"%s\"} %llu\n",
+                            lbl, (unsigned long long)agg_l.count);
+                }
+                free(percpu_h);
+            }
+        }
+    }
+
+    int close_rc = fclose(fp);
+    if (close_rc != 0 || rename(tmp_path, metrics_path) != 0) {
+        unlink(tmp_path);
+    }
 }
 
 #endif /* KRAY_DAEMON_FORMATTER_H */

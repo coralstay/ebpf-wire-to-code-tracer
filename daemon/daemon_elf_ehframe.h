@@ -102,15 +102,16 @@ static bool resolve_elf_symbol_offset(
             GElf_Sym sym;
             if (gelf_getsym(data, (int)i, &sym) == NULL)
                 continue;
-            if (sym.st_value == 0 || sym.st_shndx == SHN_UNDEF)
+            if (sym.st_value == 0 || sym.st_shndx == SHN_UNDEF || sym.st_shndx >= SHN_LORESERVE)
                 continue;
 
             const char *sname = elf_strptr(e, shdr.sh_link, sym.st_name);
             if (!sname || sname[0] == '\0')
                 continue;
 
-            bool is_exact = (strcmp(sname, symbol_name) == 0);
-            bool is_fuzzy = (!is_exact && GELF_ST_TYPE(sym.st_info) == STT_FUNC && strstr(sname, symbol_name) != NULL);
+            bool is_func = (GELF_ST_TYPE(sym.st_info) == STT_FUNC);
+            bool is_exact = (is_func && strcmp(sname, symbol_name) == 0);
+            bool is_fuzzy = (!is_exact && is_func && strstr(sname, symbol_name) != NULL);
 
             if (is_exact || (is_fuzzy && !found_fuzzy)) {
                 Elf_Scn *target_scn = elf_getscn(e, sym.st_shndx);
@@ -281,9 +282,9 @@ static bool eh_read_encoded(
     uint64_t val = is_signed ? (uint64_t)sval : uval;
     if (apply_rel) {
         if (app == 0x10U) { /* DW_EH_PE_pcrel */
-            val = is_signed ? (uint64_t)((int64_t)field_vaddr + sval) : (field_vaddr + uval);
+            val = field_vaddr + (is_signed ? (uint64_t)sval : uval);
         } else if (app == 0x30U) { /* DW_EH_PE_datarel */
-            val = is_signed ? (uint64_t)((int64_t)sec_vaddr + sval) : (sec_vaddr + uval);
+            val = sec_vaddr + (is_signed ? (uint64_t)sval : uval);
         }
     }
     if (out) *out = val;
@@ -471,9 +472,9 @@ static bool eh_find_func_bounds_from_eh_frame(
                 uint64_t pc_begin = 0, pc_range = 0;
                 if (eh_read_encoded(eh_buf, next_pos, &fp, fde_enc,
                                     eh_shdr.sh_addr + fp, eh_shdr.sh_addr, true, &pc_begin) &&
-                    eh_read_encoded(eh_buf, next_pos, &fp, (uint8_t)(fde_enc & 0x0fU),
+                    eh_read_encoded(eh_buf, next_pos, &fp, (uint8_t)(fde_enc & 0x07U),
                                     0, 0, false, &pc_range) &&
-                    pc_range >= 4) {
+                    pc_range >= 4 && pc_range <= (256ULL * 1024ULL)) {
                     uint64_t f_off = 0, seg_end = 0;
                     if (eh_vaddr_to_file_off(e, pc_begin, &f_off, &seg_end)) {
                         if (f_off == func_file_off) {
@@ -646,10 +647,12 @@ static void scan_aarch64_ret_offsets(
     uint8_t buf[1024];
     uint32_t prev_insns[3] = {0, 0, 0};
     uint64_t func_end = func_file_off + scan_len;
+    uint64_t effective_end = func_end;
     uint64_t pos = 0;
 
-    while (pos + 4 <= scan_len && *out_cnt < max_ret_offs) {
-        size_t to_read = (size_t)((scan_len - pos > sizeof(buf)) ? sizeof(buf) : (scan_len - pos));
+    while (pos + 4 <= scan_len && (func_file_off + pos) < effective_end && *out_cnt < max_ret_offs) {
+        uint64_t rem = effective_end - (func_file_off + pos);
+        size_t to_read = (size_t)((rem > sizeof(buf)) ? sizeof(buf) : rem);
         to_read &= ~(size_t)3;
         if (to_read < 4)
             break;
@@ -658,11 +661,23 @@ static void scan_aarch64_ret_offsets(
             break;
         size_t aligned_n = ((size_t)nread) & ~(size_t)3;
         for (size_t b = 0; b + 4 <= aligned_n && *out_cnt < max_ret_offs; b += 4) {
+            uint64_t insn_off = func_file_off + pos + b;
+            if (insn_off >= effective_end)
+                break;
             uint32_t insn = (uint32_t)buf[b] |
                             ((uint32_t)buf[b + 1] << 8) |
                             ((uint32_t)buf[b + 2] << 16) |
                             ((uint32_t)buf[b + 3] << 24);
-            uint64_t insn_off = func_file_off + pos + b;
+            /* Detect PC-relative LDR (literal) targeting trailing constant pool inside this function */
+            if ((insn & 0x3b000000U) == 0x18000000U) {
+                int32_t imm19 = (int32_t)((insn >> 5) & 0x7ffffU);
+                if (imm19 & 0x40000)
+                    imm19 |= ~0x7ffff;
+                int64_t lit_off = (int64_t)insn_off + ((int64_t)imm19 * 4LL);
+                if (lit_off > (int64_t)insn_off && (uint64_t)lit_off < effective_end) {
+                    effective_end = (uint64_t)lit_off;
+                }
+            }
             if (is_aarch64_ret_or_tail_call(insn, insn_off, func_file_off, func_end, prev_insns)) {
                 ret_offs[(*out_cnt)++] = insn_off;
             }

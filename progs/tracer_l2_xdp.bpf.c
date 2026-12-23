@@ -27,15 +27,18 @@ static __always_inline void emit_l2_ingress_event(
         LAYER_INGRESS_NIC, is_ret, OSI_L2_DATALINK, flags);
 }
 
-static __always_inline void record_l2_ingress_flow(
+static __always_inline u64 record_l2_ingress_flow(
     struct flow_key_t *key,
     struct flow_state_t *scratch_state,
     u16 pkt_len,
     u16 payload_len,
     u16 vlan_id,
     u8 tflags,
-    bool allow_zero_payload_syn)
+    bool allow_zero_payload_syn,
+    u8 *out_is_ret_ptr)
 {
+    if (out_is_ret_ptr)
+        *out_is_ret_ptr = 1;
     u64 now = bpf_ktime_get_ns();
     u32 rx_cpu = bpf_get_smp_processor_id();
     u64 out_req_id = 0ULL;
@@ -72,7 +75,7 @@ static __always_inline void record_l2_ingress_flow(
     if (tflags & FLAG_TCP_RST) {
         struct flow_state_t *rst_existing = ingress_flow_map.lookup(key);
         if (!rst_existing)
-            return;
+            return 0ULL;
         out_req_id = rst_existing->req_id;
         ingress_flow_map.delete(key);
         out_encoded_ip = ((u64)rx_cpu << 32) | (((u64)(vlan_id & 0x0FFF)) << 16) | (u64)pkt_len;
@@ -98,13 +101,13 @@ static __always_inline void record_l2_ingress_flow(
                     out_flags = tflags;
                     goto emit_flow_event;
                 }
-                return;
+                return 0ULL;
             }
             if (payload_len == 0)
-                return;
+                return 0ULL;
         }
         if ((!existing || existing->consumed == 1 || syn_epoch_rollover) && payload_len == 0)
-            return;
+            return 0ULL;
     }
 
     /* Per RFC 9293 & W3C 3-Tier Lifecycle Separation: 0-byte handshake/teardown packets belong to Connection Lifecycle (req_id: 0x0) */
@@ -126,15 +129,20 @@ static __always_inline void record_l2_ingress_flow(
     out_flags = tflags;
 
 emit_flow_event:
+    if (out_is_ret_ptr)
+        *out_is_ret_ptr = out_is_ret;
     emit_l2_ingress_event(
         out_req_id, out_encoded_ip, now, out_dur,
         key->saddr, key->daddr, key->sport, key->dport,
         key->family, key->proto, out_is_ret, out_flags);
+    return out_req_id;
 }
 
 SEC("xdp")
 int xdp_ingress_filter(struct xdp_md *ctx)
 {
+    if (is_capture_paused())
+        return XDP_PASS;
     void *data     = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
 
@@ -167,8 +175,8 @@ int xdp_ingress_filter(struct xdp_md *ctx)
         if (nh_ptr + 28 > data_end)
             return XDP_PASS;
         u32 arp_saddr = 0, arp_daddr = 0;
-        bpf_probe_read_kernel(&arp_saddr, sizeof(arp_saddr), (u8 *)nh_ptr + 14);
-        bpf_probe_read_kernel(&arp_daddr, sizeof(arp_daddr), (u8 *)nh_ptr + 24);
+        __builtin_memcpy(&arp_saddr, (u8 *)nh_ptr + 14, sizeof(arp_saddr));
+        __builtin_memcpy(&arp_daddr, (u8 *)nh_ptr + 24, sizeof(arp_daddr));
         u64 arp_now = bpf_ktime_get_ns();
         u32 arp_cpu = bpf_get_smp_processor_id();
         u64 arp_req_id = ((arp_now & 0xFFFFFFFFULL) << 16) ^ (u64)(arp_saddr & 0xffff);
@@ -178,6 +186,9 @@ int xdp_ingress_filter(struct xdp_md *ctx)
             arp_req_id, arp_enc, arp_now, 0ULL,
             arp_saddr, arp_daddr, 0, 0,
             AF_INET, PROTO_ARP_TAG, 0, FLAG_NONE);
+        emit_kray_pkt_sample_xdp(
+            arp_req_id, arp_now, arp_saddr, arp_daddr, 0, 0,
+            AF_INET, PROTO_ARP_TAG, data, data_end, pkt_len);
         return XDP_PASS;
     }
 
@@ -191,8 +202,23 @@ int xdp_ingress_filter(struct xdp_md *ctx)
         if ((void *)(ip6h + 1) > data_end)
             return XDP_PASS;
         u8 nexthdr = ip6h->nexthdr;
+        void *l4_ptr = (void *)(ip6h + 1);
+        u16 ext_bytes = 0;
+        for (int ext_i = 0; ext_i < 2; ext_i++) {
+            if (nexthdr == 0 || nexthdr == 43 || nexthdr == 60) {
+                if (l4_ptr + 8 > data_end)
+                    return XDP_PASS;
+                u8 nh_next = ((u8 *)l4_ptr)[0];
+                u16 hdr_len = (u16)(((u8 *)l4_ptr)[1] + 1U) * 8U;
+                if (hdr_len > 256 || l4_ptr + hdr_len > data_end)
+                    return XDP_PASS;
+                nexthdr = nh_next;
+                l4_ptr += hdr_len;
+                ext_bytes += hdr_len;
+            }
+        }
         if (nexthdr == IPPROTO_UDP) {
-            struct udphdr *udph6 = (struct udphdr *)(ip6h + 1);
+            struct udphdr *udph6 = (struct udphdr *)l4_ptr;
             if ((void *)(udph6 + 1) > data_end)
                 return XDP_PASS;
             u16 sport = bpf_ntohs(udph6->source);
@@ -221,7 +247,7 @@ int xdp_ingress_filter(struct xdp_md *ctx)
         }
         if (nexthdr != IPPROTO_TCP)
             return XDP_PASS;
-        struct tcphdr *tcph6 = (struct tcphdr *)(ip6h + 1);
+        struct tcphdr *tcph6 = (struct tcphdr *)l4_ptr;
         if ((void *)(tcph6 + 1) > data_end)
             return XDP_PASS;
         u16 doff6 = (tcph6->doff & 0x0f) * 4;
@@ -233,7 +259,8 @@ int xdp_ingress_filter(struct xdp_md *ctx)
         if (target_port != 0 && dport != target_port)
             return XDP_PASS;
         u16 plen6 = bpf_ntohs(ip6h->payload_len);
-        payload_len = (plen6 > doff6) ? (plen6 - doff6) : 0;
+        u16 l4_tot6 = (plen6 > ext_bytes) ? (plen6 - ext_bytes) : 0;
+        payload_len = (l4_tot6 > doff6) ? (l4_tot6 - doff6) : 0;
         tflags = extract_tcp_flags(tcph6);
         {
             struct kray_ipv6_addr_t v6_tmp = {};
@@ -324,7 +351,16 @@ int xdp_ingress_filter(struct xdp_md *ctx)
 
 xdp_record_flow:
     /* XDP runs in NAPI driver/SoftIRQ context without task_struct (point-in-time T=0 origin) */
-    record_l2_ingress_flow(&key, &state, pkt_len, payload_len, vlan_id, tflags, true);
+    {
+        u8 xdp_is_ret = 1;
+        u64 xdp_req_id = record_l2_ingress_flow(&key, &state, pkt_len, payload_len, vlan_id, tflags, true, &xdp_is_ret);
+        if (xdp_is_ret == 0 && (xdp_req_id != 0ULL || (tflags & FLAG_TCP_SYN))) {
+            emit_kray_pkt_sample_xdp(
+                xdp_req_id, bpf_ktime_get_ns(),
+                key.saddr, key.daddr, key.sport, key.dport,
+                key.family, key.proto, data, data_end, pkt_len);
+        }
+    }
     return XDP_PASS;
 }
 
@@ -521,7 +557,16 @@ TRACEPOINT_PROBE(net, netif_receive_skb)
 netif_record_flow:
 #undef l3
 #undef l4
-    record_l2_ingress_flow(&key, &sc.state, pkt_len, payload_len, vlan_id, tflags, false);
+    {
+        u8 netif_is_ret = 1;
+        u64 netif_req_id = record_l2_ingress_flow(&key, &sc.state, pkt_len, payload_len, vlan_id, tflags, false, &netif_is_ret);
+        if (netif_is_ret == 0 && netif_req_id != 0ULL) {
+            emit_kray_pkt_sample_skb(
+                netif_req_id, bpf_ktime_get_ns(),
+                key.saddr, key.daddr, key.sport, key.dport,
+                KRAY_PKT_DIR_INGRESS, key.family, key.proto, skb, true);
+        }
+    }
     return 0;
 }
 
@@ -564,8 +609,9 @@ TRACEPOINT_PROBE(net, net_dev_xmit)
     }
 
     u64 now = bpf_ktime_get_ns();
-    u64 qdisc_delay = estate->qdisc_enq_ts ? (now - estate->qdisc_enq_ts)
-                      : (estate->ip_out_ts ? (now - estate->ip_out_ts) : 0ULL);
+    u64 qdisc_delay = (estate->qdisc_enq_ts && now > estate->qdisc_enq_ts)
+                      ? (now - estate->qdisc_enq_ts)
+                      : ((estate->ip_out_ts && now > estate->ip_out_ts) ? (now - estate->ip_out_ts) : 0ULL);
     u32 tx_cpu = bpf_get_smp_processor_id();
     u32 raw_len = args->len ? (u32)args->len : (u32)estate->pkt_len;
     u16 xmit_len = (raw_len > 0xFFFFU) ? 0xFFFFU : (u16)raw_len;

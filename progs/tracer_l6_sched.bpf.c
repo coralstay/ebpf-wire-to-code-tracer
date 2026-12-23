@@ -78,7 +78,7 @@ TRACEPOINT_PROBE(syscalls, sys_exit_futex)
         return 0;
     }
 
-    if (tctx && tctx->req_id != 0 && tctx->in_target_sendmsg != 2)
+    if (tctx && ((tctx->req_id != 0 && tctx->in_target_sendmsg != 2) || tctx->call_depth > 0))
         return 0;
 
     u64 saved_futex_ts = tctx ? tctx->futex_enter_ts : 0;
@@ -97,6 +97,7 @@ TRACEPOINT_PROBE(syscalls, sys_exit_futex)
                 saved_futex_ts = 0;
             tctx->req_id         = claimed.req_id;
             tctx->req_start_ts   = req_t0 ? req_t0 : now;
+            tctx->last_stage_ts  = now;
             tctx->futex_enter_ts = saved_futex_ts;
             tctx->wakeup_ts      = claimed.wakeup_ts;
             tctx->pid            = tgid;
@@ -135,9 +136,10 @@ TRACEPOINT_PROBE(sched, sched_process_fork)
     active_ctx_map.update(&child_tid, zero_template);
     struct tid_ctx_t *cctx = active_ctx_map.lookup(&child_tid);
     if (cctx) {
-        cctx->req_id       = pctx->req_id;
-        cctx->req_start_ts = pctx->req_start_ts;
-        cctx->pid          = pctx->pid;
+        cctx->req_id        = pctx->req_id;
+        cctx->req_start_ts  = pctx->req_start_ts;
+        cctx->last_stage_ts = pctx->last_stage_ts ? pctx->last_stage_ts : bpf_ktime_get_ns();
+        cctx->pid           = pctx->pid;
         cctx->tid          = child_tid;
         cctx->parent_tid   = parent_tid;
         cctx->origin_tid   = pctx->origin_tid ? pctx->origin_tid : parent_tid;
@@ -165,7 +167,7 @@ TRACEPOINT_PROBE(sched, sched_waking)
         return 0;
 
     struct tid_ctx_t *existing_tctx = active_ctx_map.lookup(&target_tid);
-    if (existing_tctx && existing_tctx->req_id != 0 && existing_tctx->in_target_sendmsg != 2)
+    if (existing_tctx && ((existing_tctx->req_id != 0 && existing_tctx->in_target_sendmsg != 2) || existing_tctx->call_depth > 0))
         return 0;
     char waker_comm[16] = {};
     char target_comm[16] = {};
@@ -249,6 +251,7 @@ TRACEPOINT_PROBE(sched, sched_waking)
 
         tctx->req_id         = handoff_req_id;
         tctx->req_start_ts   = handoff_req_t0 ? handoff_req_t0 : now;
+        tctx->last_stage_ts  = now;
         tctx->futex_enter_ts = saved_futex_ts;
         tctx->wakeup_ts      = now;
         tctx->pid            = tgid;
@@ -296,8 +299,10 @@ TRACEPOINT_PROBE(sched, sched_switch)
         u8 cur_cpu = (u8)bpf_get_smp_processor_id();
         nctx->target_cpu_id = cur_cpu;
 
-        u64 runq_ns = nctx->wakeup_ts ? (now - nctx->wakeup_ts) : 0;
-        u64 total_off_cpu_ns = nctx->off_cpu_enter_ts ? (now - nctx->off_cpu_enter_ts) : runq_ns;
+        u64 runq_ns = (nctx->wakeup_ts != 0 && now > nctx->wakeup_ts) ? (now - nctx->wakeup_ts) : 0;
+        u64 total_off_cpu_ns = (nctx->off_cpu_enter_ts != 0 && now > nctx->off_cpu_enter_ts)
+                                   ? (now - nctx->off_cpu_enter_ts)
+                                   : runq_ns;
         u64 lock_wait_ns = (nctx->futex_enter_ts && nctx->wakeup_ts > nctx->futex_enter_ts &&
                             (nctx->req_start_ts == 0 || nctx->futex_enter_ts >= nctx->req_start_ts))
                                ? (nctx->wakeup_ts - nctx->futex_enter_ts)

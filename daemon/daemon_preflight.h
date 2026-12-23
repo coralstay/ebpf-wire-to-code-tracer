@@ -30,10 +30,12 @@ static bool has_ebpf_capabilities(void)
     };
     struct __user_cap_data_struct data[2] = {{0}};
     if (syscall(SYS_capget, &hdr, data) == 0) {
-        /* CAP_SYS_ADMIN (21) in data[0], or CAP_BPF (39) in data[1] + CAP_NET_ADMIN (12) in data[0] */
+        /* CAP_SYS_ADMIN (21) in data[0], or least-privilege CAP_BPF (39) + CAP_PERFMON (38) + CAP_NET_ADMIN (12) */
         bool has_sys_admin = (data[0].effective & (1U << 21)) != 0;
+        bool has_net_admin = (data[0].effective & (1U << 12)) != 0;
+        bool has_perfmon   = (data[1].effective & (1U << (38 - 32))) != 0;
         bool has_cap_bpf   = (data[1].effective & (1U << (39 - 32))) != 0;
-        if (has_sys_admin || has_cap_bpf)
+        if (has_sys_admin || (has_cap_bpf && has_perfmon && has_net_admin))
             return true;
     }
 #endif

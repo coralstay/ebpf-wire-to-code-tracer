@@ -201,7 +201,11 @@ static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
         if (!ex) {
             struct kray_req_exemplar_t *zex = zero_exemplar_map.lookup(&zero);
             if (zex) {
+#ifdef KRAY_BPF_CORE
+                (void)bpf_map_update_elem(&__bpf_map_req_exemplar_map, &req_id, zex, BPF_NOEXIST);
+#else
                 req_exemplar_map.update(&req_id, zex);
+#endif
                 ex = req_exemplar_map.lookup(&req_id);
             }
         }
@@ -209,13 +213,13 @@ static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
             prev_stage3_ns = ex->stage_ns[3];
             prev_stage6_ns = ex->stage_ns[6];
             if (!is_egress_ev) {
-                if (layer_idx == 0)      { ex->stage_ns[0] += dur_ns; ex->stage_mask |= (1U << 0); }
-                else if (layer_idx == 1) { ex->stage_ns[1] += dur_ns; ex->stage_mask |= (1U << 1); }
-                else if (layer_idx == 2) { ex->stage_ns[2] += dur_ns; ex->stage_mask |= (1U << 2); }
-                else if (layer_idx == 3) { ex->stage_ns[3] += dur_ns; ex->stage_mask |= (1U << 3); }
-                else if (layer_idx == 4) { ex->stage_ns[4] += dur_ns; ex->stage_mask |= (1U << 4); }
-                else if (layer_idx == 5) { ex->stage_ns[5] += dur_ns; ex->stage_mask |= (1U << 5); }
-                else                     { ex->stage_ns[6] += dur_ns; ex->stage_mask |= (1U << 6); }
+                if (layer_idx == 0)      { __sync_fetch_and_add(&ex->stage_ns[0], dur_ns); ex->stage_mask |= (1U << 0); }
+                else if (layer_idx == 1) { __sync_fetch_and_add(&ex->stage_ns[1], dur_ns); ex->stage_mask |= (1U << 1); }
+                else if (layer_idx == 2) { __sync_fetch_and_add(&ex->stage_ns[2], dur_ns); ex->stage_mask |= (1U << 2); }
+                else if (layer_idx == 3) { __sync_fetch_and_add(&ex->stage_ns[3], dur_ns); ex->stage_mask |= (1U << 3); }
+                else if (layer_idx == 4) { __sync_fetch_and_add(&ex->stage_ns[4], dur_ns); ex->stage_mask |= (1U << 4); }
+                else if (layer_idx == 5) { __sync_fetch_and_add(&ex->stage_ns[5], dur_ns); ex->stage_mask |= (1U << 5); }
+                else                     { __sync_fetch_and_add(&ex->stage_ns[6], dur_ns); ex->stage_mask |= (1U << 6); }
             }
 
             if (ev->layer_type == LAYER_USER_FUNC && ev->ip != 0)
@@ -255,8 +259,7 @@ static KRAY_NOINLINE int kray_always_on_handle(u32 slot)
         return 0;
     }
 
-    if (ex && !ex->triggered) {
-        ex->triggered = 1;
+    if (ex && __sync_val_compare_and_swap(&ex->triggered, 0U, 1U) == 0U) {
         u64 ts = ev->timestamp;
         u8 smask = ex->stage_mask;
         bool is_user_exit = (ev->layer_type == LAYER_USER_EXIT);
@@ -299,6 +302,10 @@ static __always_inline void emit_kray_event(
     u32 saddr, u32 daddr, u16 sport, u16 dport,
     u8 layer_type, u8 is_return, u8 call_depth, u8 flags)
 {
+    if (is_capture_paused())
+        return;
+    if (!is_event_allowed_by_filter_flags(layer_type, call_depth))
+        return;
     u32 zero = 0;
     struct kray_always_on_cfg_t *acfg = always_on_cfg_map.lookup(&zero);
     if (acfg && acfg->enabled) {

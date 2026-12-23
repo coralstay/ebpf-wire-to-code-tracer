@@ -80,13 +80,9 @@ int kprobe__tcp_recvmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
 #endif
     if (!sk)
         return 0;
-    /* Ignore MSG_PEEK (0x2) pre-inspection reads so socket queue state remains intact */
-    if (((int)PT_REGS_PARM5(ctx) & 2) != 0) {
-        u32 peek_tid = (u32)bpf_get_current_pid_tgid();
-        active_ctx_map.delete(&peek_tid);
-        return 0;
-    }
 
+    if (is_capture_paused())
+        return 0;
     u16 local_port = 0;
     bpf_probe_read_kernel(&local_port, sizeof(local_port), &sk->__sk_common.skc_num);
     u16 target_port = get_target_port();
@@ -104,6 +100,30 @@ int kprobe__tcp_recvmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
     u8 *srole = sock_role_map.lookup(&sk_key);
     if (srole && *srole == SOCK_ROLE_CLIENT)
         return 0;
+
+    /* Ignore MSG_PEEK (0x2) pre-inspection reads on matched server sockets and never wipe
+     * an active request context (req_id != 0) or L7 shadow stack (call_depth > 0).
+     * Linux 5.19 removed 'nonblock' from tcp_recvmsg(), shifting 'flags' from PARM5 to PARM4. */
+#if defined(KRAY_BPF_CORE) && defined(__bpf__)
+    int recv_flags = 0;
+    if (LINUX_KERNEL_VERSION >= KRAY_KERNEL_VERSION(5, 19, 0)) {
+        u64 p4 = (u64)PT_REGS_PARM4(ctx);
+        asm volatile("" : "+r"(p4));
+        recv_flags = (int)p4;
+    } else {
+        u64 p5 = (u64)PT_REGS_PARM5(ctx);
+        asm volatile("" : "+r"(p5));
+        recv_flags = (int)p5;
+    }
+#else
+    int recv_flags = (int)PT_REGS_PARM5(ctx);
+#endif
+    if ((recv_flags & 2) != 0) {
+        struct tid_ctx_t *peek_ctx = active_ctx_map.lookup(&tid);
+        if (peek_ctx && peek_ctx->req_id == 0 && peek_ctx->call_depth == 0)
+            active_ctx_map.delete(&tid);
+        return 0;
+    }
 
     struct flow_key_t key = {};
     populate_sock_flow_key(sk, &key, IPPROTO_TCP, 0);
@@ -171,6 +191,7 @@ int kprobe__tcp_recvmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
     tctx->copy_enter_ts = saved_copy_enter_ts;
     tctx->epoll_wait_ns = saved_epoll_wait_ns;
     tctx->epoll_ready_rem = saved_epoll_ready_rem;
+    tctx->recv_iov_base = is_packet_capture_enabled() ? extract_msghdr_user_ptr(msg, NULL) : 0ULL;
 
     /* Only consume at entry if tcp_v4_rcv / tcp_v6_rcv has already queued the SKB (tcp_rcv_ts != 0);
      * otherwise the packet is still in L2/L3 SoftIRQ transit (e.g. before do_xdp_generic on loopback),
@@ -209,6 +230,17 @@ int kretprobe__tcp_recvmsg(struct pt_regs *ctx)
             consume_tcp_recvmsg_ingress(
                 sk, &key, state, tctx, tgid, tid, now, now, (u64)copied);
         }
+    }
+    if (is_packet_capture_enabled() && tctx->req_id != 0 && tctx->recv_iov_base != 0ULL) {
+        emit_kray_pkt_sample_user(
+            tctx->req_id, bpf_ktime_get_ns(),
+            tctx->saddr, tctx->daddr, tctx->sport, tctx->dport,
+            KRAY_PKT_DIR_INGRESS,
+            tctx->flow_family ? tctx->flow_family : AF_INET,
+            IPPROTO_TCP,
+            (const void *)tctx->recv_iov_base,
+            (u32)copied);
+        tctx->recv_iov_base = 0ULL;
     }
     return 0;
 }
@@ -249,7 +281,8 @@ TRACEPOINT_PROBE(skb, skb_copy_datagram_iovec)
 
     if (tctx->copy_enter_ts == 0 || tctx->copied_bytes == 0)
         tctx->copy_enter_ts = bpf_ktime_get_ns();
-    tctx->copied_bytes += (u16)args->len;
+    u32 copied_sum = (u32)tctx->copied_bytes + (u32)((args->len > 0) ? args->len : 0);
+    tctx->copied_bytes = (copied_sum > 0xFFFFU) ? 0xFFFFU : (u16)copied_sum;
     return 0;
 }
 
@@ -397,6 +430,8 @@ int kprobe__tcp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
     if (!sk)
         return 0;
 
+    if (is_capture_paused())
+        return 0;
     u16 local_port = 0;
     bpf_probe_read_kernel(&local_port, sizeof(local_port), &sk->__sk_common.skc_num);
     u16 target_port = get_target_port();
@@ -502,6 +537,18 @@ int kprobe__tcp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
         tgid, tid, tctx->parent_tid,
         egress_key.saddr, egress_key.daddr, egress_key.sport, egress_key.dport,
         LAYER_USER_EXIT, 0, OSI_L4_SOCKET, tctx->flags);
+    if (is_packet_capture_enabled() && size > 0) {
+        u32 ulen = 0;
+        u64 uptr = extract_msghdr_user_ptr(msg, &ulen);
+        u32 cap_src = (size < (size_t)ulen || ulen == 0) ? (u32)size : ulen;
+        if (uptr != 0ULL && cap_src > 0) {
+            emit_kray_pkt_sample_user(
+                tctx->req_id, now, egress_key.saddr, egress_key.daddr,
+                egress_key.sport, egress_key.dport,
+                KRAY_PKT_DIR_EGRESS, egress_key.family, IPPROTO_TCP,
+                (const void *)uptr, cap_src);
+        }
+    }
     return 0;
 }
 
@@ -514,27 +561,16 @@ static __always_inline void cleanup_completed_tcp_sendmsg(
     retire_handoff_slot(tgid, completed_req_id);
     if (ptid != 0 && ptid != tid) {
         struct tid_ctx_t *pctx = active_ctx_map.lookup(&ptid);
-        if (pctx && pctx->req_id == completed_req_id)
+        if (pctx && pctx->req_id == completed_req_id && pctx->call_depth == 0)
             active_ctx_map.delete(&ptid);
     }
     if (otid != 0 && otid != tid && otid != ptid) {
         struct tid_ctx_t *octx = active_ctx_map.lookup(&otid);
-        if (octx && octx->req_id == completed_req_id)
+        if (octx && octx->req_id == completed_req_id && octx->call_depth == 0)
             active_ctx_map.delete(&otid);
     }
-    struct flow_key_t eg_key = {};
-    eg_key.saddr  = tctx->saddr;
-    eg_key.daddr  = tctx->daddr;
-    eg_key.sport  = tctx->sport;
-    eg_key.dport  = tctx->dport;
-    eg_key.proto  = IPPROTO_TCP;
-    eg_key.family = tctx->flow_family ? tctx->flow_family : AF_INET;
-    egress_flow_map.delete(&eg_key);
-    if (!tctx->flow_family) {
-        eg_key.family = AF_INET6;
-        egress_flow_map.delete(&eg_key);
-    }
-
+    /* Retain egress_flow_map so qdisc-queued or split-write SKBs keep correlation through
+     * __tcp_transmit_skb -> ip_output -> net_dev_queue -> net_dev_xmit; evicted on TCP_CLOSE or LRU. */
     struct flow_key_t ing_key = {};
     ing_key.saddr  = tctx->daddr;
     ing_key.daddr  = tctx->saddr;
@@ -670,6 +706,7 @@ static __always_inline int handle_udp_recvmsg_enter(struct sock *sk, struct msgh
     tctx->recv_is_ipv6    = (loc_fam == AF_INET6) ? 1 : 0;
     tctx->active_sk_ptr   = (u64)sk;
     tctx->active_msg_name = (u64)msg_name;
+    tctx->recv_iov_base   = is_packet_capture_enabled() ? extract_msghdr_user_ptr(msg, NULL) : 0ULL;
     return 0;
 }
 
@@ -751,7 +788,7 @@ static __always_inline int handle_udp_recvmsg_exit(struct pt_regs *ctx, u8 defau
         tctx->dport         = key.dport;
         tctx->flow_proto    = IPPROTO_UDP;
         tctx->flow_family   = key.family;
-        u64 dwell_ns = state->tcp_rcv_ts ? (now - state->tcp_rcv_ts) : 0ULL;
+        u64 dwell_ns = kray_safe_delta_ns(now, state->tcp_rcv_ts);
         if (tctx->call_depth == 0) {
             publish_handoff_slot_ex(
                 tgid, state->req_id, now, now, tid,
@@ -767,6 +804,13 @@ static __always_inline int handle_udp_recvmsg_exit(struct pt_regs *ctx, u8 defau
             tgid, tid, 0,
             key.saddr, key.daddr, key.sport, key.dport,
             LAYER_USER_ENTRY, 0, OSI_L4_SOCKET, FLAG_NONE);
+        if (is_packet_capture_enabled() && tctx->recv_iov_base != 0ULL) {
+            emit_kray_pkt_sample_user(
+                state->req_id, now, key.saddr, key.daddr, key.sport, key.dport,
+                KRAY_PKT_DIR_INGRESS, key.family, IPPROTO_UDP,
+                (const void *)tctx->recv_iov_base, (u32)copied);
+            tctx->recv_iov_base = 0ULL;
+        }
     }
     return 0;
 }
@@ -860,7 +904,7 @@ TRACEPOINT_PROBE(block, block_rq_complete)
         return 0;
 
     u64 now = bpf_ktime_get_ns();
-    u64 bio_dur = now - bstate->issue_ts;
+    u64 bio_dur = (bstate->issue_ts && now > bstate->issue_ts) ? (now - bstate->issue_ts) : 0ULL;
     u64 bio_bytes = (u64)args->nr_sector * 512;
 
     u32 orig_tid = bstate->tid;

@@ -98,7 +98,7 @@ int kprobe__ip_rcv(struct pt_regs *ctx, struct sk_buff *skb)
         return 0;
     }
 
-    u64 dur_ns = state->xdp_ts ? (now - state->xdp_ts) : 0ULL;
+    u64 dur_ns = kray_safe_delta_ns(now, state->xdp_ts);
     state->ip_rcv_ts = now;
     u64 encoded_ip = (((u64)payload_len & 0xFFFFULL) << 48) | ((u64)iph.ttl << 24) | ((u64)ihl_bytes << 16) | (u64)state->pkt_len;
 
@@ -155,6 +155,38 @@ int kprobe__ipv6_rcv(struct pt_regs *ctx, struct sk_buff *skb)
             trans_off += (u16)(ah_hdr[1] + 2) * 4;
         }
     }
+    if (nexthdr == IPPROTO_ICMPV6) {
+        if (get_target_port() != 0)
+            return 0;
+        u8 icmp6_hdr[6] = {};
+        bpf_probe_read_kernel(icmp6_hdr, sizeof(icmp6_hdr), head + trans_off);
+        u16 sport6 = ((u16)icmp6_hdr[0] << 8) | (u16)icmp6_hdr[1];
+        u16 dport6 = ((u16)icmp6_hdr[4] << 8) | (u16)icmp6_hdr[5];
+        u32 s_hash = 0, d_hash = 0;
+        struct kray_ipv6_addr_t v6_icmp = {};
+        __builtin_memcpy(v6_icmp.addr, ip6h.saddr.in6_u.u6_addr8, 16);
+        s_hash = fold_ipv6_addr32(v6_icmp.addr);
+        if ((v6_icmp.addr[0] | v6_icmp.addr[1] | v6_icmp.addr[2] | v6_icmp.addr[3]) != 0)
+            ipv6_addr_map.update(&s_hash, &v6_icmp);
+        __builtin_memcpy(v6_icmp.addr, ip6h.daddr.in6_u.u6_addr8, 16);
+        d_hash = fold_ipv6_addr32(v6_icmp.addr);
+        if ((v6_icmp.addr[0] | v6_icmp.addr[1] | v6_icmp.addr[2] | v6_icmp.addr[3]) != 0)
+            ipv6_addr_map.update(&d_hash, &v6_icmp);
+        u64 now6 = bpf_ktime_get_ns();
+        u64 req6 = ((now6 & 0xFFFFFFFFULL) << 16) ^ ((u64)sport6 << 4) ^ (u64)dport6;
+        u16 plen6 = bpf_ntohs(ip6h.payload_len);
+        u16 tot6 = (plen6 > (u16)(0xFFFFU - 40U)) ? 0xFFFFU : (u16)(plen6 + 40U);
+        record_meta_maps(req6, s_hash, d_hash, sport6, dport6, AF_INET6, IPPROTO_ICMPV6);
+        emit_kray_event(
+            req6, ((u64)ip6h.hop_limit << 24) | (40ULL << 16) | (u64)tot6, now6, 0ULL,
+            0, 0, 0, s_hash, d_hash, sport6, dport6,
+            LAYER_KERNEL_NET, 0, OSI_L3_IP, FLAG_NONE);
+        emit_kray_pkt_sample_kernel(
+            req6, now6, s_hash, d_hash, sport6, dport6,
+            KRAY_PKT_DIR_INGRESS, KRAY_PKT_ENCAP_IP, AF_INET6, IPPROTO_ICMPV6,
+            head + net_off, (u32)tot6);
+        return 0;
+    }
     if (nexthdr != IPPROTO_TCP && nexthdr != IPPROTO_UDP)
         return 0;
 
@@ -203,7 +235,7 @@ int kprobe__ipv6_rcv(struct pt_regs *ctx, struct sk_buff *skb)
     bool syn_epoch_rollover = existing && (existing->tcp_flags & FLAG_TCP_SYN) && !(tflags & FLAG_TCP_SYN) && (tcp_payload_len > 0);
     u64 req_id = 0;
     u64 dur_ns = 0ULL;
-    u16 pkt_len = payload_len + 40;
+    u16 pkt_len = (payload_len > (u16)(0xFFFFU - 40U)) ? 0xFFFFU : (u16)(payload_len + 40U);
     if (!existing || existing->consumed == 1 || syn_epoch_rollover) {
         if (nexthdr == IPPROTO_TCP && tcp_payload_len == 0)
             return 0;
@@ -221,7 +253,7 @@ int kprobe__ipv6_rcv(struct pt_regs *ctx, struct sk_buff *skb)
     } else {
         if (existing->ip_rcv_ts != 0 || (nexthdr == IPPROTO_TCP && tcp_payload_len == 0))
             return 0;
-        dur_ns = existing->xdp_ts ? (now - existing->xdp_ts) : 0ULL;
+        dur_ns = kray_safe_delta_ns(now, existing->xdp_ts);
         existing->ip_rcv_ts = now;
         req_id = existing->req_id;
         pkt_len = existing->pkt_len ? existing->pkt_len : pkt_len;
@@ -315,7 +347,7 @@ int kprobe__ip_output(struct pt_regs *ctx, struct net *net, struct sock *sk, str
         return 0;
 
     u64 now = bpf_ktime_get_ns();
-    u64 dur_ns = estate->tcp_tx_ts ? (now - estate->tcp_tx_ts) : 0ULL;
+    u64 dur_ns = kray_safe_delta_ns(now, estate->tcp_tx_ts);
     estate->ip_out_ts = now;
 
     u64 encoded_ip = ((u64)ttl_val << 24) | ((u64)ihl_bytes << 16) | (u64)estate->pkt_len;
@@ -326,6 +358,9 @@ int kprobe__ip_output(struct pt_regs *ctx, struct net *net, struct sock *sk, str
         estate->pid, estate->tid, 0,
         ekey->saddr, ekey->daddr, ekey->sport, ekey->dport,
         LAYER_EGRESS_NIC, 0, OSI_L3_IP, out_flags);
+    emit_kray_pkt_sample_skb(
+        estate->req_id, now, ekey->saddr, ekey->daddr, ekey->sport, ekey->dport,
+        KRAY_PKT_DIR_EGRESS, AF_INET, ekey->proto, skb_arg, false);
     return 0;
 }
 
@@ -414,7 +449,7 @@ int kprobe__ip6_output(struct pt_regs *ctx, struct net *net, struct sock *sk, st
         return 0;
 
     u64 now = bpf_ktime_get_ns();
-    u64 dur_ns = estate->tcp_tx_ts ? (now - estate->tcp_tx_ts) : 0ULL;
+    u64 dur_ns = kray_safe_delta_ns(now, estate->tcp_tx_ts);
     estate->ip_out_ts = now;
 
     u64 encoded_ip = ((u64)ttl_val << 24) | (40ULL << 16) | (u64)estate->pkt_len;
@@ -425,15 +460,18 @@ int kprobe__ip6_output(struct pt_regs *ctx, struct net *net, struct sock *sk, st
         estate->pid, estate->tid, 0,
         ekey->saddr, ekey->daddr, ekey->sport, ekey->dport,
         LAYER_EGRESS_NIC, 0, OSI_L3_IP, out_flags);
+    emit_kray_pkt_sample_skb(
+        estate->req_id, now, ekey->saddr, ekey->daddr, ekey->sport, ekey->dport,
+        KRAY_PKT_DIR_EGRESS, AF_INET6, ekey->proto, skb_arg, false);
     return 0;
 }
 
 SEC("kprobe/icmp_rcv")
 int kprobe__icmp_rcv(struct pt_regs *ctx, struct sk_buff *skb)
 {
-    u16 target_port = get_target_port();
-    if (target_port == 0xFFFF)
+    if (is_capture_paused())
         return 0;
+    u16 target_port = get_target_port();
 #ifdef KRAY_BPF_CORE
     skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
 #endif
@@ -468,13 +506,17 @@ int kprobe__icmp_rcv(struct pt_regs *ctx, struct sk_buff *skb)
         0, 0, 0,
         iph.saddr, iph.daddr, sport, dport,
         LAYER_KERNEL_NET, 0, OSI_L3_IP, FLAG_NONE);
+    emit_kray_pkt_sample_kernel(
+        req_id, now, iph.saddr, iph.daddr, sport, dport,
+        KRAY_PKT_DIR_INGRESS, KRAY_PKT_ENCAP_IP, AF_INET, IPPROTO_ICMP,
+        head + net_off, (u32)tot_len);
     return 0;
 }
 
 SEC("kprobe/arp_rcv")
 int kprobe__arp_rcv(struct pt_regs *ctx, struct sk_buff *skb)
 {
-    if (get_target_port() != 0)
+    if (is_capture_paused() || get_target_port() != 0)
         return 0;
 #ifdef KRAY_BPF_CORE
     skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
@@ -501,5 +543,8 @@ int kprobe__arp_rcv(struct pt_regs *ctx, struct sk_buff *skb)
         0, 0, 0,
         ar_sip, ar_tip, 0, 0,
         LAYER_INGRESS_NIC, 0, OSI_L2_DATALINK, FLAG_NONE);
+    emit_kray_pkt_sample_skb(
+        req_id, now, ar_sip, ar_tip, 0, 0,
+        KRAY_PKT_DIR_INGRESS, AF_INET, 0xFE, skb, true);
     return 0;
 }

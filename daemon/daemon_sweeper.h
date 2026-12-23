@@ -13,13 +13,41 @@
 
 #include "daemon_types.h"
 
+static bool kray_is_owned_xdp_prog(int ifindex, uint32_t flags)
+{
+    uint32_t prog_id = 0;
+    if (bpf_xdp_query_id(ifindex, (int)flags, &prog_id) != 0 || prog_id == 0)
+        return false;
+    int prog_fd = bpf_prog_get_fd_by_id(prog_id);
+    if (prog_fd < 0)
+        return false;
+    struct bpf_prog_info info;
+    memset(&info, 0, sizeof(info));
+    uint32_t info_len = sizeof(info);
+    bool owned = false;
+    if (bpf_obj_get_info_by_fd(prog_fd, &info, &info_len) == 0) {
+        /* BPF prog name is truncated to BPF_OBJ_NAME_LEN-1 (15 chars): "xdp_ingress_fil" */
+        if (strncmp(info.name, "xdp_ingress_fil", 15) == 0) {
+            owned = true;
+        } else if (!config.json_output) {
+            fprintf(stderr,
+                    "[!] WARNING: Refusing to detach third-party XDP program '%.*s' (id=%u) on ifindex %d\n",
+                    (int)sizeof(info.name), info.name, prog_id, ifindex);
+        }
+    }
+    close(prog_fd);
+    return owned;
+}
+
 static void flush_orphan_xdp(int ifindex)
 {
     if (ifindex <= 0)
         return;
-    /* Idempotently detach any residual Generic or Native XDP links left by SIGKILL/OOM */
-    bpf_xdp_detach(ifindex, XDP_FLAGS_SKB_MODE, NULL);
-    bpf_xdp_detach(ifindex, 0, NULL);
+    /* Only detach residual XDP programs owned by kray (xdp_ingress_filter); never detach third-party XDP */
+    if (kray_is_owned_xdp_prog(ifindex, XDP_FLAGS_SKB_MODE))
+        bpf_xdp_detach(ifindex, XDP_FLAGS_SKB_MODE, NULL);
+    if (kray_is_owned_xdp_prog(ifindex, 0))
+        bpf_xdp_detach(ifindex, 0, NULL);
 }
 
 static void sweep_stale_flows(int flow_map_fd, uint64_t max_age_ns)
@@ -29,6 +57,8 @@ static void sweep_stale_flows(int flow_map_fd, uint64_t max_age_ns)
 
     struct flow_key_t cur_key, next_key;
     uint32_t evicted = 0;
+    uint32_t visited = 0;
+    const uint32_t max_sweep_iters = 16384U;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
@@ -37,7 +67,8 @@ static void sweep_stale_flows(int flow_map_fd, uint64_t max_age_ns)
     if (bpf_map_get_next_key(flow_map_fd, NULL, &cur_key) != 0)
         return;
 
-    while (1) {
+    while (!exiting && visited < max_sweep_iters) {
+        visited++;
         bool has_next = (bpf_map_get_next_key(flow_map_fd, &cur_key, &next_key) == 0);
 
         struct flow_state_t state;
@@ -85,7 +116,9 @@ static bool kray_write_kprobe_event_cmd(const char *tracefs_root, const char *cm
         return false;
     size_t len = strlen(cmd);
     ssize_t written = write(fd, cmd, len);
+    int saved_errno = errno;
     close(fd);
+    errno = saved_errno;
     return (written == (ssize_t)len);
 }
 
@@ -228,15 +261,29 @@ static void kray_cleanup_kretprobe_registry(struct kray_kretprobe_registry *reg)
     for (int i = 0; i < reg->count; i++) {
         char del_cmd[128];
         snprintf(del_cmd, sizeof(del_cmd), "-:kprobes/%.79s\n", reg->ev_names[i]);
+        bool removed = false;
+        int last_err = 0;
         for (int attempt = 0; attempt < 20; attempt++) {
             errno = 0;
-            if (kray_write_kprobe_event_cmd(reg->tracefs_root, del_cmd))
+            if (kray_write_kprobe_event_cmd(reg->tracefs_root, del_cmd)) {
+                removed = true;
                 break;
-            if (errno == ENOENT)
+            }
+            last_err = errno;
+            if (last_err == ENOENT) {
+                removed = true;
                 break;
-            if (errno != EBUSY)
+            }
+            if (last_err != EBUSY)
                 break;
-            usleep(10000); /* wait 10ms for deferred RCU perf_event release */
+            if (attempt < 19) {
+                struct timespec req_ts = { .tv_sec = 0, .tv_nsec = 10000000L };
+                (void)nanosleep(&req_ts, NULL); /* wait 10ms for deferred RCU perf_event release */
+            }
+        }
+        if (!removed && !config.json_output) {
+            fprintf(stderr, "Warning: failed to remove tracefs kretprobe 'kprobes/%.79s' (errno=%d)\n",
+                    reg->ev_names[i], last_err);
         }
     }
     reg->count = 0;
