@@ -3,7 +3,7 @@
 > **Measured Timestamp (UTC)**: `2026-12-23T08:12:38Z`  
 > **Target Real Kernel**: `5.14.0-687.10.1.el9_8.0.1.aarch64` (`aarch64`, `4 vCPU`, `4.54 GiB RAM`, `bpf_jit_enable=1`)  
 > **Toolchain**: `bpftool v7.5.0` (`using libbpf v1.5`), `clang version 21.1.8 {RESF 21.1.8-2.el9}`, `Python 3.9.25`  
-> **Reproducible Harness**: [runner.py](kray/sla/runner.py) (`kray bench`) | **Raw JSON**: [bpf_sla_benchmark_report.json](docs/audit_and_verification/bpf_sla_benchmark_report.json) | **ADR**: [04_adr_track_c_always_on_roadmap_and_boundaries.md](docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md)
+> **Reproducible Harness**: [runner.py](../../kray/sla/runner.py) (`kray bench`) | **Raw JSON**: [bpf_sla_benchmark_report.json](../../docs/audit_and_verification/bpf_sla_benchmark_report.json) | **ADR**: [04_adr_track_c_always_on_roadmap_and_boundaries.md](../../docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md)
 
 ---
 
@@ -15,7 +15,7 @@
 | **BPF Runtime CPU (Full 7L `mock_server`)** | `kernel.bpf_stats_enabled=1` (`53` progs @ `150.1 RPS`) | `< 3.0%` | **`0.511%`** (4-core total) / `2.044%` (1-core equiv.) | PASS |
 | **Kernel Locked Memory (`bytes_memlock`)** | `bpftool -j map show` + `prog show` (`4 MiB` RingBuf) | `<< 256 MiB` | **`23.08 MiB`** (`25` maps `22.15 MiB` + `53` progs `0.93 MiB`; RingBuf `4.03 MiB`) | PASS |
 | **Daemon Userspace Memory** | `/proc/<pid>/status` (`VmRSS` / `VmSize`) | Low footprint | **`12.83 MiB` RSS** (`13136 kB` RSS / `14792 kB` VmSize) | PASS |
-| **`kretprobe` Pool Exhaustion (`nmissed`)** | `128` concurrent blocking `tcp_recvmsg` sockets | `nmissed == 0` | Before fix: **`54` missed** (`maxactive=10`); After [`kray_attach_kernel_program`](daemon/daemon_sweeper.h) (`r2048`): **`0` missed** (`entry==ret==256`) | PASS |
+| **`kretprobe` Pool Exhaustion (`nmissed`)** | `128` concurrent blocking `tcp_recvmsg` sockets | `nmissed == 0` | Before fix: **`54` missed** (`maxactive=10`); After [`kray_attach_kernel_program`](../../daemon/daemon_sweeper.h) (`r2048`): **`0` missed** (`entry==ret==256`) | PASS |
 | **Open-Loop Zero-Drop RPS Ceiling** | `drop_cnt_map[0] == 0` (`4 MiB` RingBuf) | Empirical max | **`8000 RPS`** max zero-drop (Rated SLA tier: **`1000 RPS`**, ABABAB drops: **`0`**) | PASS |
 | **ABABAB Tail Latency (`Δp99.9`)** | Open-Loop Coordinated Omission Corrected (`6` rounds) | Measured | Intended OFF `10.490 ms` ➔ ON `8.846 ms` (**`-1.644 ms`**, `-15.67%`); Service `p99.9` `+10.61%` | PASS |
 | **IETF RFC 5481 PDV (`p99` / `p99.9`)** | `latency_i - min(latency)` (ABABAB median) | Measured | `p99`: `2.608` ➔ `3.122 ms` (`+0.514 ms`); `p99.9`: `10.389` ➔ `8.699 ms` | PASS |
@@ -25,7 +25,7 @@
 
 ## 2. Pillar 1 — Linux Standard BPF Runtime, Memory & Verifier Profiling
 
-- **Collector**: [`run_pillar1_bpf_profiling`](kray/sla/pillars.py) driving `mock_server --fast-storage {/compute?input=normal, Connection: close}` (`53` loaded, `34` active, `5.02s`, `750` requests, `ringbuf_drops = 0`).
+- **Collector**: [`run_pillar1_bpf_profiling`](../../kray/sla/pillars.py) driving `mock_server --fast-storage {/compute?input=normal, Connection: close}` (`53` loaded, `34` active, `5.02s`, `750` requests, `ringbuf_drops = 0`).
 - **Verifier & JIT Footprint**: `veristat_available=False`, **`99,514` total xlated BPF insns** (`796,112 B`), **`467,208 B` ARM64 JIT**, **`970,752 B` prog memlock**.
 
 ### 2.1 Per-Hook Runtime Cost — Full 7-Layer `mock_server` Workload (Sorted by `Δrun_time_ns`)
@@ -75,7 +75,7 @@
 
 ### 2.3 Kernel BPF Map Locked Memory Breakdown (`bpftool -j map show`, `DRAFT-1` `4 MiB` RingBuf)
 
-[`BPF_RINGBUF_OUTPUT`](progs/kray_common.h) configured at `4 MiB` (scaled down under [`s_cgroup_low_headroom`](daemon/tracer_daemon.c); total `25` maps = **`22.15 MiB`**).
+[`BPF_RINGBUF_OUTPUT`](../../progs/kray_common.h) configured at `4 MiB` (scaled down under [`s_cgroup_low_headroom`](../../daemon/tracer_daemon.c); total `25` maps = **`22.15 MiB`**).
 
 | Kernel Map Name (`15`-char truncated) | Type | `max_entries` | `bytes_memlock` (B) | `bytes_memlock` (MiB) |
 | :--- | :--- | ---: | ---: | ---: |
@@ -109,8 +109,8 @@
 
 ## 3. Pillar 2 — High-Concurrency Blocking Socket `kretprobe` Instance Pool (`nmissed`) Audit
 
-- **Collector**: [`run_pillar2_kretprobe_nmissed_audit`](kray/sla/pillars.py) — pre-fix `64` sockets missed **`54` returns** (`maxactive=10`).
-- **Remediation**: [`kray_attach_kernel_program`](daemon/daemon_sweeper.h) invoked from [`tracer_daemon.c`](daemon/tracer_daemon.c) registers tracefs `kprobe_events` with explicit `r2048:`.
+- **Collector**: [`run_pillar2_kretprobe_nmissed_audit`](../../kray/sla/pillars.py) — pre-fix `64` sockets missed **`54` returns** (`maxactive=10`).
+- **Remediation**: [`kray_attach_kernel_program`](../../daemon/daemon_sweeper.h) invoked from [`tracer_daemon.c`](../../daemon/tracer_daemon.c) registers tracefs `kprobe_events` with explicit `r2048:`.
 
 ### 3.1 Post-Fix Empirical Verification (`kprobe_profile` + `bpftool` Entry/Return Parity)
 
@@ -123,7 +123,7 @@
 
 ## 4. Pillar 3 — Open-Loop (Coordinated Omission Corrected) Zero-Drop RPS & ABABAB `Δp99.9`
 
-- **Methodology ([`run_pillar3_openloop_sla`](kray/sla/pillars.py))**: Open-loop C pacer against [`drop_cnt_map`](progs/kray_common.h).
+- **Methodology ([`run_pillar3_openloop_sla`](../../kray/sla/pillars.py))**: Open-loop C pacer against [`drop_cnt_map`](../../progs/kray_common.h).
 
 ### 4.1 Stepped Open-Loop Zero-Drop RPS Sweep (`4 MiB` RingBuf, All 53 BPF Hooks Attached)
 

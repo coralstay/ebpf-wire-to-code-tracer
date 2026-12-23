@@ -21,3 +21,22 @@ eBPF 검증기는 프로그램을 실행하지 않고 모든 분기 경로에서
    - `struct tid_ctx_t`, `struct handoff_ring_t`, `struct kray_req_exemplar_t` 같은 대형 구조체는 스택에 선언하지 않고 [`zero_ctx_map`](../../progs/kray_maps.h#L23), `zero_ring_map`, `zero_exemplar_map` (`BPF_PERCPU_ARRAY`)에서 0-초기화 템플릿을 조회해 사용합니다.
 4. **BTF & CO-RE 재배치**:
    - 빌드 시 `clang -target bpf -g`가 리로케이션을 기록하고, 실행 시 `libbpf`가 대상 커널의 `/sys/kernel/btf/vmlinux`를 읽어 구조체 필드 오프셋 및 `SKB_DROP_REASON_QUEUE_PURGE` 같은 enum 값을 자동 재배치합니다([`progs/kray_bpf_core_compat.h`](../../progs/kray_bpf_core_compat.h)).
+
+---
+
+## 3. eBPF 검증기 · 바이트코드 · BTF 직접 확인 명령어 (Linux 타깃)
+
+> 아래 명령어는 **Rocky Linux 9.8 (`aarch64`) 타깃 커널** 기준이며 로컬 macOS 호스트에서는 미검증입니다.
+
+```bash
+# 1. 컴파일된 BPF 목적 파일(.bpf.o)의 BPF 명령어 · 소스 줄 · 스택 프레임 크기 확인
+llvm-objdump -S --no-show-raw-insn progs/tracer_l2_xdp.bpf.o | head -n 60
+
+# 2. 커널에 적재된 BPF 프로그램 목록 및 검증기 통과 후 변환된 명령어(xlated) 덤프
+sudo bpftool prog list
+sudo bpftool prog dump xlated id <PROG_ID> linum
+
+# 3. 실행 커널의 vmlinux BTF에서 CO-RE 재배치 대상 구조체·enum 레이아웃 확인
+bpftool btf dump file /sys/kernel/btf/vmlinux format c | grep -A 25 "struct sk_buff {"
+bpftool btf dump file /sys/kernel/btf/vmlinux format c | grep -A 20 "enum skb_drop_reason"
+```

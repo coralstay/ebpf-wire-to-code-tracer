@@ -12,11 +12,11 @@
 
 1. **컨테이너 메모리 한도 충돌 (`256 MB` 고정 RingBuf)**:
    - [kray_maps.h](../../progs/kray_maps.h#L34)의 `events` 링버퍼 선언은 [`BPF_RINGBUF_OUTPUT`](../../progs/kray_bpf_core_compat.h#L97-L115) 매크로를 통해 기존 `(1 << 16) * 4096 = 256 MB`의 스왑 불가 커널 메모리를 고정 점유했다.
-   - 반면 [tracer_daemon.c](../../daemon/tracer_daemon.c#L448-L490)의 [`s_cgroup_low_headroom`](../../daemon/tracer_daemon.c#L448-L490) 가드(`< 64 MB`)는 기존에 7개 `BPF_LRU_HASH`만 `2048` 엔트리로 줄이고 `__bpf_rb_events` 크기는 조정하지 않아 `128~256 MB` 컨테이너에서 `ENOMEM`/OOM 위험이 남아 있었다.
+   - 반면 [tracer_daemon.c](../../daemon/tracer_daemon.c#L448-L490)의 [`s_cgroup_low_headroom`](../../daemon/tracer_daemon.c#L532-L574) 가드(`< 64 MB`)는 기존에 7개 `BPF_LRU_HASH`만 `2048` 엔트리로 줄이고 `__bpf_rb_events` 크기는 조정하지 않아 `128~256 MB` 컨테이너에서 `ENOMEM`/OOM 위험이 남아 있었다.
 2. **표준 커널·네트워크 SLA 기준선 부재**:
    - Linux 업스트림 BPF 런타임 통계(`kernel.bpf_stats_enabled=1`, `veristat`, `bpftool prog profile`), `kretprobe` 인스턴스 풀 고갈 카운터(`nmissed`), 그리고 개방 루프(Open-Loop, Coordinated Omission 교정) 부하 기준 최대 무손실(Zero-Drop) RPS 및 꼬리 지연 증폭률(`Δp99.9`) 성적표가 필요하다.
 3. **유저 공간 사후 필터링의 대역폭 한계**:
-   - 기존 [daemon_formatter.h](../../daemon/daemon_formatter.h#L440-L442)의 [`min_latency_ns`](../../daemon/daemon_formatter.h#L440-L442)(`-m`) 필터는 커널이 모든 64B 이벤트를 RingBuf로 전송한 뒤 유저 공간에서 개별 홉 출력을 생략하므로, 초당 수만 요청 환경에서 RingBuf 대역폭·CPU 깨움을 줄이지 못하며 느린 요청의 빠른 하위 홉이 잘려 인과 체인이 파편화된다.
+   - 기존 [daemon_formatter.h](../../daemon/daemon_formatter.h#L440-L442)의 [`min_latency_ns`](../../daemon/daemon_formatter.h#L548-L550)(`-m`) 필터는 커널이 모든 64B 이벤트를 RingBuf로 전송한 뒤 유저 공간에서 개별 홉 출력을 생략하므로, 초당 수만 요청 환경에서 RingBuf 대역폭·CPU 깨움을 줄이지 못하며 느린 요청의 빠른 하위 홉이 잘려 인과 체인이 파편화된다.
 
 ---
 
@@ -26,9 +26,9 @@
 
 | 단계 | Backlog ID | 핵심 구현 명세 (In ➔ Process ➔ Out) |
 | :--- | :---: | :--- |
-| **Agenda C-1** | `DRAFT-1` | **컨테이너 메모리 가드 하드닝**: 기본 RingBuf `4 MiB`(`1 << 10`), `--ringbuf-mb` 옵션 도입 및 [`s_cgroup_low_headroom`](../../daemon/tracer_daemon.c#L448-L490) 활성화 시 `skel->maps.__bpf_rb_events` 동적 축소(`<= 2 MB`, 기본 `1 MB`) 및 8개 LRU 맵(`req_exemplar_map` 포함) `2048` 축소 연동 |
-| **Agenda C-2** | `DRAFT-2` | **공인 커널·부하 SLA 벤치마크**: [runner.py](../../kray/sla/runner.py)로 `bpf_stats_enabled` 훅별 `avg_run_ns`·CPU%(`< 3%`), `bpftool map show` `bytes_memlock`, `kretprobe` `nmissed == 0`([`kray_attach_kernel_program`](../../daemon/daemon_sweeper.h#L159-L222)), 개방 루프 일정 도착률 부하 하 Zero-Drop 최대 RPS 및 `Δp99.9`(IETF RFC 3393 / RFC 5481 지터 병행) 자동 계측 ➔ [03_bpf_profiling_and_zero_drop_sla_benchmark.md](../../docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) |
-| **Agenda C-3** | `DRAFT-3` | **상시 관측(Always-On) 2단 엔진**: [kray_maps.h](../../progs/kray_maps.h#L41-L46) 6개 상시 맵(`always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`, 총 **24 BPF 맵**)과 [`kray_always_on_handle`](../../progs/kray_always_on.h#L152-L294) 및 [`print_always_on_kernel_histogram`](../../daemon/daemon_formatter.h#L645-L684)으로 평상시 커널 내 `O(1)` L2~L7 `log2` 히스토그램(`p50/p95/p99/p99.9`)만 집계하고 임계치(`--always-on`/`-m`) 초과·이상 플래그(`0x08` 드롭 / `0x04` 재전송 / `0x02` RST) 시 인과 백필 Tail Exemplar만 방출 |
+| **Agenda C-1** | `DRAFT-1` | **컨테이너 메모리 가드 하드닝**: 기본 RingBuf `4 MiB`(`1 << 10`), `--ringbuf-mb` 옵션 도입 및 [`s_cgroup_low_headroom`](../../daemon/tracer_daemon.c#L532-L574) 활성화 시 `skel->maps.__bpf_rb_events` 동적 축소(`<= 2 MB`, 기본 `1 MB`) 및 8개 LRU 맵(`req_exemplar_map` 포함) `2048` 축소 연동 |
+| **Agenda C-2** | `DRAFT-2` | **공인 커널·부하 SLA 벤치마크**: [runner.py](../../kray/sla/runner.py)로 `bpf_stats_enabled` 훅별 `avg_run_ns`·CPU%(`< 3%`), `bpftool map show` `bytes_memlock`, `kretprobe` `nmissed == 0`([`kray_attach_kernel_program`](../../daemon/daemon_sweeper.h#L266-L323)), 개방 루프 일정 도착률 부하 하 Zero-Drop 최대 RPS 및 `Δp99.9`(IETF RFC 3393 / RFC 5481 지터 병행) 자동 계측 ➔ [03_bpf_profiling_and_zero_drop_sla_benchmark.md](../../docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) |
+| **Agenda C-3** | `DRAFT-3` | **상시 관측(Always-On) 2단 엔진**: [kray_maps.h](../../progs/kray_maps.h#L41-L46) 6개 상시 맵(`always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`, 총 **24 BPF 맵**)과 [`kray_always_on_handle`](../../progs/kray_always_on.h#L344-L392) 및 [`print_always_on_kernel_histogram`](../../daemon/daemon_formatter.h#L810-L849)으로 평상시 커널 내 `O(1)` L2~L7 `log2` 히스토그램(`p50/p95/p99/p99.9`)만 집계하고 임계치(`--always-on`/`-m`) 초과·이상 플래그(`0x08` 드롭 / `0x04` 재전송 / `0x02` RST) 시 인과 백필 Tail Exemplar만 방출 |
 
 ---
 

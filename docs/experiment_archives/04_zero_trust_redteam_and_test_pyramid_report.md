@@ -13,7 +13,7 @@
 | 식별 코드 | 검증 시나리오 및 적발 결함 | 초기 상태 (Round 1~2) | 최종 실커널 재검증 결과 (Round 3~4 마감 검증 완료) |
 | :--- | :--- | :--- | :--- |
 | **`P1` / `S1`** | ARM64 C++ `try/catch` 예외 언와인드 `uretprobe` 트램펄린 `SIGABRT` 크래시 & `strip --strip-all` 바이너리 `-o` 추적·역어셈블리 | `-O0`/`-O2` C++ 타깃 `SIGABRT` 즉사 → 이후 stripped C++에서 `0 RET probe(s)` 및 `libcrypto_mock.so` 역어셈블리 오매핑 적발 | **PASS (커널 + 유저스페이스 완료)**: [daemon_elf_ehframe.h](../../daemon/daemon_elf_ehframe.h#L32-L338) `.eh_frame` CIE/FDE 경계 복구 + `RET`/`RETAA`/`RETAB`/`B`/`B.cond`/`CBZ`/`TBZ`/에필로그 `BR` 스캔 구현 (`entry=12, exit=9`, Shadow Stack 밀림 0건). Gate 1 (Bug 1) 마감 수정으로 로컬 VM 및 `macOS → ebpf-vm` 원격 실행 모두 [`BinarySymbolicator.extract_stripped_disassembly`](../../kray/symbolicator/symbolicator.py#L187-L235)가 실제 타깃 모듈 키(`<binary>+0x...`)와 실제 `objdump -d` ARM64 명령어를 추출함 (`libcrypto_mock.so` 혼입 `0`건) |
-| **`P2`** | 분할 `send()` (`62B` Header + `524,400B` Body) 대용량 스트리밍 송신 합산 | 첫 `62B`만 집계되고 `524,400B` 유실 | **PASS**: [`sock_req_map`](../../progs/tracer_l5_syscall.bpf.c#L408-L443) 누적으로 `copy_from_user_bytes = 524,462B`, `tx_pkt_bytes = 525,650B`, `app_hops = ['work_fn']` 정확 일치 |
+| **`P2`** | 분할 `send()` (`62B` Header + `524,400B` Body) 대용량 스트리밍 송신 합산 | 첫 `62B`만 집계되고 `524,400B` 유실 | **PASS**: [`sock_req_map`](../../progs/tracer_l5_syscall.bpf.c#L58-L93) 누적으로 `copy_from_user_bytes = 524,462B`, `tx_pkt_bytes = 525,650B`, `app_hops = ['work_fn']` 정확 일치 |
 | **`P3` / `S3`** | 20-스레드 동시 버스트 (`mock_server` 및 외부 `std::mutex + condition_variable` 워커 풀) | `5/20` 유실 → 이후 외부 뮤텍스 풀에서 `l7_entry=32, distinct_exit=19/20` 경합 적발 | **PASS**: 64-슬롯 링(`HANDOFF_RING_SIZE=64`) + `handoff_unconfirmed` 지연 확정으로 `mock_server` 및 외부 `std::mutex + condition_variable` 20-스레드 풀 모두 **`http_200=20, l7_entry=20, l7_exit=20, distinct_entry=20, distinct_exit=20`** 달성 |
 | **`P4`** | Netfilter 방화벽 `iptables`/`ip6tables` `INPUT DROP` (`kfree_skb`) 4종 (`v4/v6` × `TCP/UDP`) | IPv4 UDP 및 IPv6 TCP/UDP 드랍 미포착 | **PASS**: `args->reason <= 2` 필터 상태에서도 RHEL 9.8 드랍 사유 `0xb` (`SKB_DROP_REASON_NETFILTER_DROP=11`) 정상 포착, 데몬 및 `tracer_agent.py --mode live` 4종 모두 `rc=0, skb_drops=1` 확인 |
 | **`P5`** | 단독 UDP `--mode live` + `--net-layer l4` + `--simulate-drops 33` 드랍 분리 | 외부 트래픽 없을 때 실패 및 `ringbuf_drops`가 `skb_drops`에 혼입 | **PASS**: `rc=0`, `L4_TRANSPORT_UDP`, `ringbuf_drops=33 / skb_drops=0` 완전 분리 |
@@ -27,7 +27,7 @@
 ## 2. 4계층 테스트 피라미드 신규 실전 검증 (`D · A · B · C`) 실측 데이터 (2026-12-08 ~ 2026-12-10)
 
 ### 2.1 `D안` — 커널 JIT 단위 & 인메모리 패킷 퍼징 (`BPF_PROG_TEST_RUN`)
-* **방법**: `bpf_prog_test_run_opts()`로 소켓 없이 [`xdp_ingress_filter`](../../progs/tracer_l2_xdp.bpf.c#L136-L229)에 직접 패킷 바이트 주입.
+* **방법**: `bpf_prog_test_run_opts()`로 소켓 없이 [`xdp_ingress_filter`](../../progs/tracer_l2_xdp.bpf.c#L318-L411)에 직접 패킷 바이트 주입.
 * **결정론적 경계 테스트**: **`7 / 7 PASS`** (14B 최소 이더넷 프레임, 잘린 16B VLAN, 불량 IPv4 `IHL=2`, 비대상 포트 `9999` → 맵 미오염 `0`건 & `XDP_PASS`; 정상 IPv4 TCP·이중 태그 `802.1ad QinQ`·IPv6 UDP → `ingress_flow_map` 정확 기록).
 * **무작위 퍼징**: 14~256B 변이 패킷 **`10,000 / 10,000` 패킷 무오류 `XDP_PASS` 반환**.
 * **커널 ARM64 JIT 실행 속도**: `repeat=10000` 기준 **패킷당 평균 `217 ns`**.
