@@ -1,89 +1,77 @@
-# [이론 02] L2~L7 커널 물리 경로, 문맥 인계 및 64바이트 바이너리 인터페이스 정본
+# [이론 02] 패킷 입구(L2)부터 출구(Egress)까지의 문맥 인계와 바이너리 정본 규격
 
-> 학습 단계: Stage 1 · 이론 (2/3장 · 전체 2/9장) — 패킷 1개가 네트워크 인터페이스 카드 수신(L2)부터 커널 스택(L3~L6), 사용자 공간(L7), 송신(Egress)까지 이동할 때 6개 커널 모듈(54개 훅)과 24개 맵, 그리고 64바이트 kray_event_t가 어떻게 맞물리는지 코드 기준으로 해부합니다.
+> 학습 단계: Stage 1 · 이론 (2/3장 · 전체 2/9장) — 패킷 한 장이 네트워크 카드 수신(L2)부터 커널 스택(L3~L6), 사용자 공간(L7), 송신(Egress)까지 통과할 때 6개 모듈(54개 훅)과 24개 맵이 어떻게 문맥을 인계하고 64바이트 이벤트와 200바이트 패킷 샘플을 기록하는지 정리합니다.
 
-**이전 장**: [[이론 01] 왜 이 프로그램을 만들고, 어떤 순서로 모든 코드를 따라칠 것인가](01_theory_ebpf_and_phantom_latency.md) · **다음 장**: [[이론 03] 상시 관측 히스토그램, glibc 전환, ARM64 하드닝 및 실전 결함 교훈](03_theory_always_on_arm64_and_postmortems.md)
+**이전 장**: [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 164개 파일 전체 지도](01_theory_ebpf_and_phantom_latency.md) · **다음 장**: [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](03_theory_always_on_arm64_and_postmortems.md)
 
 ---
 
-## 1. 이 장을 읽는 이유 (Why): 문맥이 바뀔 때마다 번호표 키가 바뀐다
+## 1. 1단계 — 네트워크 카드(L2) 수신과 요청 번호 최초 발급
 
-리눅스 커널 네트워크 경로를 처음 추적할 때 가장 많이 막히는 지점은 **실행 문맥 단절**입니다.
-
-- 패킷이 네트워크 카드에서 커널로 들어오는 `L2~L4` 구간은 **소프트웨어 인터럽트 (`SoftIRQ`) 문맥**에서 실행됩니다. 이때 `bpf_get_current_pid_tgid()`를 호출하면 대상 서버 프로세스가 아니라 그 순간 CPU에 우연히 올라와 있던 아무 프로세스나 `pid=0`이 나옵니다.
-- 반대로 서버가 `read()`를 호출하는 `L4.5~L7` 구간은 **프로세스 문맥**이지만, 여기서는 원래 이더넷 프레임 포인터가 사라지고 `struct sock *`와 스레드 식별자(`tid`)만 남습니다.
-
-따라서 단일 `req_id`를 끝까지 유지하려면 **문맥이 바뀔 때마다 키를 갈아타는 5개 커널 맵 사슬**이 필요합니다.
+패킷이 네트워크 인터페이스 카드에 도착하면 가장 먼저 [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c)의 Express Data Path (고속 패킷 처리 경로, `xdp_ingress_filter`) 또는 `netif_receive_skb` 훅이 실행됩니다. 이 단계는 소프트웨어 인터럽트(`SoftIRQ`) 문맥이므로 어느 서버 프로세스가 이 패킷을 읽을지 알 수 없고, 오직 패킷 헤더의 출발지·목적지 주소와 포트, 프로토콜, 주소 체계를 묶은 16바이트 `flow_key_t`만이 유일한 식별자입니다. 훅은 이더넷과 최대 2단 가상 근거리 통신망(`VLAN`) 태그를 경계 검증하며 벗겨낸 뒤 페이로드가 있는 요청 패킷에 64비트 `req_id`를 최초 발급하고, 수신 시각(`xdp_ts`)을 `ingress_flow_map`에 저장합니다.
 
 ```text
-[SoftIRQ 수신 L2~L4]   4-튜플 (saddr, daddr, sport, dport, proto, family)
-                           └──▶ ingress_flow_map  (req_id 채번, xdp_ts, ip_rcv_ts, tcp_rcv_ts)
-                                     │
-[프로세스 경계 L4.5]    tcp_recvmsg()에서 소켓 4-튜플로 조회 -> dwell_ns = now - tcp_rcv_ts
-                           ├──▶ active_ctx_map[tid]      (현재 스레드 문맥, 16슬롯 Uprobe 그림자 스택)
-                           └──▶ sock_req_map[(u64)sk]    (소켓 포인터 -> req_id, 5초 TTL)
-                                     │
-[워커 풀 인계 L6]       futex / sched_waking -> pending_handoff_map[tgid] (64슬롯 FIFO 링)
-                           └──▶ 워커 스레드 active_ctx_map[worker_tid]로 req_id 인계
-                                     │
-[송신 완결 Egress]      tcp_sendmsg()에서 sock_req_map[sk] 조회 -> egress_flow_map[4-튜플] 기록
-                           └──▶ ip_output()에서 skb_egress_map[(u64)skb] 연결 -> net_dev_xmit() 완결
+[SoftIRQ 수신 L2~L4]  flow_key_t(4-튜플) -> ingress_flow_map (req_id 발급, xdp_ts/ip_rcv_ts/tcp_rcv_ts)
+         │
+[프로세스 경계 L4.5]  tcp_recvmsg() -> dwell_ns = now - tcp_rcv_ts
+         ├──> active_ctx_map[tid]    (현재 스레드 문맥 + 16단계 Uprobe 그림자 스택)
+         └──> sock_req_map[(u64)sk]  (소켓 포인터 -> req_id, 5초 TTL)
+         │
+[워커 풀 인계 L6]     futex / sched_waking -> pending_handoff_map[tgid] (64슬롯 FIFO 링)
+         └──> 워커 스레드 active_ctx_map[worker_tid]로 req_id 인계
+         │
+[송신 완결 Egress]    tcp_sendmsg() -> egress_flow_map[4-튜플] -> ip_output() -> skb_egress_map[skb] -> net_dev_xmit()
 ```
 
 ---
 
-## 2. 6개 커널 모듈(54개 프로그램)과 24개 맵 한눈에 보기
+## 2. 2단계 — 네트워크(L3)와 전송(L4) 구간의 소프트웨어 인터럽트 추적
 
-| 모듈 파일 | 훅 개수 | 핵심 부착 지점 | 담당 구간과 산출 지표 |
+`L2`를 통과한 패킷이 커널 네트워크 스택으로 올라오면 [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c)의 `ip_rcv`·`ipv6_rcv`와 [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c)의 `tcp_v4_rcv`·`tcp_v6_rcv`·`udp_rcv`가 같은 `flow_key_t`로 `ingress_flow_map`을 조회해 `L2->L3` 라우팅·넷필터 지연과 `L3->L4` 전송 계층 진입 시각(`tcp_rcv_ts`)을 순서대로 누적합니다. 동시에 `L4` 모듈은 TCP 연결 상태 전이(`inet_sock_set_state`), 재전송(`tcp_retransmit_skb`), 커널 패킷 폐기(`kfree_skb`)까지 추적해 네트워크 손실과 이상 징후를 동일 `req_id`에 귀속시킵니다.
+
+| 모듈 파일 | 훅 수 | 핵심 부착 지점 | 패킷 흐름상 담당 구간 |
 | :--- | :-: | :--- | :--- |
-| [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c) | 4 | `xdp`, `tp/net/netif_receive_skb`, `net_dev_queue`, `net_dev_xmit` | VLAN 언래핑, `req_id` 최초 채번, Qdisc 큐잉·물리 송신 완료 |
-| [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c) | 6 | `ip_rcv`, `ipv6_rcv`, `ip_output`, `ip6_output`, `icmp_rcv`, `arp_rcv` | L2→L3 라우팅·넷필터 지연, 송신 `skb_egress_map` 연결 |
-| [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c) | 14 | `tcp_v4_rcv`, `tcp_v6_rcv`, `inet_sock_set_state`, `tcp_retransmit_skb`, `kfree_skb`, `__tcp_transmit_skb`, UDP/UNIX | TCP 상태 전이, 드롭 사유(`QUEUE_PURGE` 제외), 재전송 귀속 |
-| [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c) | 21 | `tcp_recvmsg/ret`, `tcp_sendmsg/ret`, `skb_copy_datagram_*`, `handle_mm_fault`, `epoll_*`, `block_rq_*`, `udp_recvmsg` | `sk_rcvbuf` 체류 시간(`dwell_ns`), 복사 바이트, 페이지 폴트, 블록 입출력, `L7 App Gap` |
-| [`progs/tracer_l6_sched.bpf.c`](../../progs/tracer_l6_sched.bpf.c) | 6 | `sys_enter/exit_futex`, `sched_process_fork`, `sched_waking`, `sched_wakeup`, `sched_switch` | `futex` 대기, 64슬롯 워커 핸드오프, `runqlat`, 누적 `Off-CPU` |
-| [`progs/tracer_l7_uprobe.bpf.c`](../../progs/tracer_l7_uprobe.bpf.c) | 3 | `uprobe` (`entry`, ARM64 `ret_insn`), `uretprobe` | 16단계 그림자 스택(`active_ctx_map` 내부), `On-CPU`/`Off-CPU` 분리 |
-
-[`progs/kray_maps.h`](../../progs/kray_maps.h#L20-L46)에 선언된 `24`개 맵은 다음 4종류로 구성됩니다.
-
-- **`BPF_LRU_HASH` 12개**: `ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `sock_req_map`, `sock_role_map`, `req_exemplar_map`.
-- **`BPF_PERCPU_ARRAY` 7개**: `zero_ctx_map`, `zero_ring_map`, `zero_exemplar_map`(스택 `320`B 한도 회피용 0-초기화 템플릿), `kprobe_recursion_guard`, `always_on_stats_map`, `layer_hist_map`, `always_on_scratch_map`.
-- **`BPF_ARRAY` 4개**: `runtime_config_map`, `drop_cnt_map`, `uprobe_rate_limit_map`, `always_on_cfg_map`.
-- **`BPF_MAP_TYPE_RINGBUF` 1개**: `events` (기본 `4 MiB`, `--ringbuf-mb` 또는 `cgroup v2` 저메모리 시 `1 MiB`로 축소).
+| [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c) | 4 | `xdp`, `netif_receive_skb`, `net_dev_queue`, `net_dev_xmit` | L2 수신 입구, VLAN 언래핑, Egress 물리 송신 완료 |
+| [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c) | 6 | `ip_rcv`, `ipv6_rcv`, `ip_output`, `ip6_output`, `icmp_rcv`, `arp_rcv` | L3 라우팅·넷필터 지연, 송신 `skb` 바인딩 |
+| [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c) | 14 | `tcp_v4_rcv`, `tcp_v6_rcv`, `tcp_retransmit_skb`, `kfree_skb`, UDP/UNIX | L4 전송 상태·재전송·드롭 사유 필터링 |
+| [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c) | 21 | `tcp_recvmsg/ret`, `tcp_sendmsg/ret`, `handle_mm_fault`, `epoll_*`, `block_rq_*` | L4.5 소켓 체류(`dwell_ns`), L5 시스콜·메모리·디스크, L7 App Gap |
+| [`progs/tracer_l6_sched.bpf.c`](../../progs/tracer_l6_sched.bpf.c) | 6 | `sys_enter/exit_futex`, `sched_process_fork`, `sched_waking`, `sched_switch` | L6 락 대기, 64슬롯 워커 인계, `runqlat` 및 `Off-CPU` |
+| [`progs/tracer_l7_uprobe.bpf.c`](../../progs/tracer_l7_uprobe.bpf.c) | 3 | `uprobe` (`entry`, ARM64 `ret_insn`), `uretprobe` | L7 함수 16단계 그림자 스택 및 `On-CPU`/`Off-CPU` 분리 |
 
 ---
 
-## 3. 커널 ↔ 사용자 공간 64바이트 정본 계약 (`struct kray_event_t`)
+## 3. 3단계 — 소켓 수신 경계(L4.5)와 시스템 콜·메모리·디스크(L5) 전환
 
-커널 C 코드([`progs/kray_abi.h`](../../progs/kray_abi.h#L172-L189)), C 데몬([`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h)), 파이썬 `ctypes`([`kray/abi/events.py`](../../kray/abi/events.py#L63-L83))는 **정확히 64바이트 리틀 엔디언 레이아웃**을 공유합니다.
-
-| 바이트 오프셋 | C 타입 | 필드명 | 의미 |
-| :---: | :---: | :--- | :--- |
-| `0..7` | `u64` | `req_id` | 단일 64비트 요청 식별자 (`SYN/FIN/ACK` 연결 제어는 `0x0`) |
-| `8..15` | `u64` | `ip` | 함수 명령 포인터(Uprobe) 또는 패킷 길이·CPU·VLAN·드롭 사유 비트 인코딩 |
-| `16..23` | `u64` | `timestamp` | `bpf_ktime_get_ns()` 단조 시계 나노초 |
-| `24..31` | `u64` | `duration_ns` | 구간 지연(`dwell_ns`, `runqlat`, `App Gap`, `On-CPU` 연산 시간 등) |
-| `32..43` | `u32 x 3` | `pid`, `tid`, `parent_tid` | 프로세스(TGID), 스레드(TID), 핸드오프 시 깨운 스레드(Waker TID) |
-| `44..55` | `u32 x 2`, `u16 x 2` | `src_ip`, `dst_ip`, `src_port`, `dst_port` | IPv4 주소(또는 IPv6 32비트 XOR 폴딩 해시) 및 포트 |
-| `56..59` | `u8 x 4` | `layer_type`, `is_return`, `call_depth`, `flags` | 이벤트 종류(1..6), 진입/복귀, 호출 깊이 또는 OSI 계층, 이상 플래그 비트마스크 |
-| `60..63` | `u32` | `drop_count` | 누적 링버퍼 드롭 카운터 스냅샷 |
-
-모든 필드가 `8B → 4B → 2B → 1B` 자연 정렬을 만족해 암묵적 패딩이 0바이트입니다. 따라서 파이썬 `kray/abi/events.py`에서도 `ctypes.LittleEndianStructure`만으로 Python 3.9~3.15+에서 경고 없이 1:1 매핑됩니다.
+패킷이 소프트웨어 인터럽트 문맥을 떠나 실제 서버 스레드로 넘어가는 핵심 경계가 [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c)의 `tcp_recvmsg`입니다. 서버 스레드가 소켓 읽기를 호출하면 훅은 소켓 구조체(`struct sock *`)에서 4-튜플을 복원해 `ingress_flow_map`의 `req_id`를 인수받고, `now - tcp_rcv_ts`로 소켓 수신 버퍼 방치 시간(`dwell_ns`)을 계산합니다. 인수가 끝나면 같은 `req_id`를 현재 스레드 키(`active_ctx_map[tid]`)와 소켓 포인터 키(`sock_req_map[(u64)sk]`) 양쪽에 기록해, 이후 발생하는 버퍼 복사(`skb_copy_datagram_iter`), 페이지 폴트(`handle_mm_fault`), 디스크 입출력(`block_rq_complete`)까지 끊김 없이 연결합니다.
 
 ---
 
-## 4. `L5 소켓 체류` vs `L7 앱 처리 구간`을 가르는 기준 (Verify)
+## 4. 4단계 — 락·스케줄러·워커 인계(L6)와 함수 그림자 스택(L7)
 
-`Uprobe`(`-b -s`)를 붙이지 않은 Node.js·Java·Python 서버에서 병목이 커널인지 앱 코드인지 가르는 핵심은 두 시점의 차이입니다.
-
-- **`L5:SOCKET_RECV` (`dwell_ns`)**: `tcp_recvmsg` 진입 시각 − `tcp_v4_rcv` 패킷 도착 시각. 이 값이 크면 서버 스레드가 제때 `read()`를 못 불렀거나 이벤트 루프가 멈춘 것입니다.
-- **`L7:App Processing Gap` (`recv->send`)**: `tcp_sendmsg` 진입 시각 − `tcp_recvmsg` 완료 시각. [`progs/kray_always_on.h`](../../progs/kray_always_on.h#L43-L46)와 [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h)가 이 구간을 소켓(`L5`)이 아니라 **`L7_APP` 슬롯**으로 분리 집계해, 느린 비즈니스 로직이 소켓 병목으로 오판되지 않게 막습니다.
+서버 스레드가 요청을 처리하는 동안 다른 워커 스레드에 작업을 넘기거나 락 대기에 들어가면 [`progs/tracer_l6_sched.bpf.c`](../../progs/tracer_l6_sched.bpf.c)가 흐름을 이어받습니다. `sys_enter_futex`와 `sched_waking`은 프로세스 단위 64슬롯 선입선출 링(`pending_handoff_map[tgid]`)에 `req_id`를 게시해 깨어난 워커 스레드의 `active_ctx_map[worker_tid]`로 문맥을 인계하고, `sched_switch`는 중앙 처리 장치 실행 대기 시간(`runqlat`)과 누적 비실행 시간(`acc_off_cpu_ns`)을 기록합니다. 네이티브 실행 파일에 `-b -s`를 지정하면 [`progs/tracer_l7_uprobe.bpf.c`](../../progs/tracer_l7_uprobe.bpf.c)가 최대 16단계 그림자 스택에 진입 시각과 누적 `Off-CPU`를 저장해 복귀 시 순수 `On-CPU` 연산 시간을 분리합니다.
 
 ---
 
-## 5. 이 설계의 3가지 정직한 예외와 한계 (Limit)
+## 5. 5단계 — 응답 송신(Egress) 완결과 `L7 앱 처리 구간` 분리 판정
 
-1. **연결 제어 패킷(`0x0`)**: 페이로드가 `0`바이트인 `SYN`, `FIN`, 순수 `ACK`는 응용 요청이 아니라 연결 생명주기이므로 `req_id = 0x0`으로 분리합니다.
-2. **소켓 매핑 수명(`5초` TTL)**: [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c#L421-L423)의 `sock_req_map` 보존 시간은 `5초`입니다. 요청 수신 후 응답 시작까지 `5초`를 넘는 초장기 작업은 송신 시 `req_id`가 만료됩니다.
-3. **1:1 매핑 전제와 알려진 제약**: `active_ctx_map[tid]`는 스레드당 1개, `sock_req_map[sk]`는 소켓당 1개만 보관합니다. 또한 128비트 IPv6 주소는 32비트 XOR 폴딩([`progs/kray_abi.h`](../../progs/kray_abi.h#L125))을 사용하므로 대칭 주소(`a:b::a:b`)가 `0`으로 접힐 수 있는 해시 한계가 있습니다.
+애플리케이션 처리가 끝나 서버가 응답을 보내기 위해 `tcp_sendmsg`를 호출하면, `L5` 모듈은 `sock_req_map[(u64)sk]`에서 원래 요청의 `req_id`를 찾아내고 `tcp_recvmsg` 완료 시점부터 `tcp_sendmsg` 진입 시점까지의 간격을 `L7 앱 처리 구간`(`App Processing Gap`)으로 계산합니다. [`progs/kray_always_on.h`](../../progs/kray_always_on.h#L41-L46)와 [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h)는 이 간격을 소켓(`L5`)이 아니라 `L7_APP` 슬롯으로 분리 집계하므로 Uprobe가 없는 Node.js·Java·Python 서버에서도 비즈니스 로직 지연을 소켓 체류와 구분할 수 있습니다. 이후 응답 패킷은 `egress_flow_map`과 `ip_output`의 `skb_egress_map[(u64)skb]`를 거쳐 `L2` `net_dev_xmit`에서 물리 송신 완료로 닫힙니다.
 
-다음 [[이론 03] 상시 관측 히스토그램, glibc 전환, ARM64 하드닝 및 실전 결함 교훈](03_theory_always_on_arm64_and_postmortems.md)에서는 전수 스트리밍의 오버헤드를 줄이는 2단 상시 관측 엔진과 `glibc` 채택 이유, 그리고 무맥락 감사로 발견한 실전 커널 결함 교훈을 다룹니다.
+---
+
+## 6. 64바이트 이벤트와 200바이트 패킷 샘플 바이너리 정본 규격
+
+커널 24개 맵([`progs/kray_maps.h`](../../progs/kray_maps.h#L20-L46)) 중 단일 링버퍼(`events`)로 사용자 공간에 전달되는 레코드는 두 가지 고정 크기 구조체로 정의됩니다([`progs/kray_abi.h`](../../progs/kray_abi.h#L181-L219), [`kray/abi/events.py`](../../kray/abi/events.py#L63-L83)). 기본 텔레메트리 레코드 `kray_event_t`는 `8B -> 4B -> 2B -> 1B` 자연 정렬된 `64`바이트(암묵적 패딩 0바이트)로 `req_id`, `ip`, `timestamp`, `duration_ns`, 프로세스·스레드·4-튜플·계층·드롭 카운터를 전달합니다. 선택 기능 `-P`/`--packets`를 켠 경우에만 함께 방출되는 `kray_pkt_sample_t`는 매직 값(`0x4B525054`), 원문·캡처 길이, `req_id`, 방향(수신·송신), 캡슐화 형식과 최대 `160`바이트 실제 패킷 데이터를 담은 `200`바이트 레코드입니다.
+
+| 구조체 | 크기 | 방출 조건 | 핵심 필드 구성 |
+| :--- | :-: | :--- | :--- |
+| `struct kray_runtime_cfg_t` | `16 B` | 설정 맵(`runtime_config_map`) | `target_pid`, `target_port`, `capture_enabled`, `filter_flags`, `config_epoch` |
+| `struct kray_event_t` | `64 B` | 상시 또는 꼬리 지연·이상 시 | `req_id`, `ip`, `timestamp`, `duration_ns`, `pid/tid/parent_tid`, 4-튜플, `layer/depth/flags`, `drop_count` |
+| `struct kray_pkt_sample_t` | `200 B` | `-P` / `--packets` 선택 활성화 시 | `magic(0x4B525054)`, `orig_len/cap_len`, `req_id`, `timestamp`, 4-튜플, `direction/encap/family/proto`, `data[160]` |
+
+---
+
+## 7. 단일 요청 번호 추적의 3가지 예외와 정직한 한계
+
+패킷 추적기를 정확히 이해하려면 `req_id` 연결이 의도적으로 끊기거나 제한되는 세 가지 경계를 알아야 합니다. 첫째, 페이로드가 `0`바이트인 `SYN`, `FIN`, 순수 `ACK` 제어 패킷은 응용 요청이 아니라 연결 생명주기이므로 `req_id = 0x0`으로 분리합니다. 둘째, [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c#L507-L509)의 `sock_req_map` 수명은 `5`초이므로 요청 수신 후 응답 시작까지 `5`초가 넘는 초장기 작업은 송신 시 연결이 만료됩니다. 셋째, `active_ctx_map[tid]`와 `sock_req_map[sk]`는 스레드당·소켓당 단일 요청을 전제하며, `128`비트 IPv6 주소는 `32`비트 XOR 폴딩([`progs/kray_abi.h`](../../progs/kray_abi.h#L125))을 써 대칭 주소 충돌 가능성을 안고 있습니다.
+
+다음 [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](03_theory_always_on_arm64_and_postmortems.md)에서는 패킷 이벤트가 링버퍼와 사용자 공간 데몬으로 넘어갈 때의 비용 절감 엔진, `glibc` 채택 근거, ARM64 안전 장치와 실전 결함 교훈을 정리합니다.

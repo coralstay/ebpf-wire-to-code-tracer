@@ -6,33 +6,33 @@
 
 ---
 
-## 1. 리뉴얼 eBPF 학습 커리큘럼 (`docs/learning/` — 3단계 `이론 → 사용하기 → 제작하기` 9장)
+## 1. 리뉴얼 eBPF 학습 커리큘럼 (`docs/learning/` — 패킷 흐름 기반 3단계 9장 · 1문단 1주제)
 
-이론 설명, 실전 사용, 내부 제작이 뒤섞이지 않도록 **Stage 1 · 이론 (`01`~`03`) → Stage 2 · 사용하기 (`04`~`06`) → Stage 3 · 제작하기 (`07`~`09`)** 의 일관된 3단계 선형 구조로 편성했습니다.
+패킷 한 장의 물리 흐름(`L2 수신 -> L3 IP -> L4 TCP/UDP -> L4.5 소켓 체류 -> L5 시스콜 -> L6 스케줄러 -> L7 Uprobe -> Egress 송신 -> 링버퍼 -> 데몬 -> 제어 평면 -> 검증`)에 맞춰 **Stage 1 · 이론 (`01`~`03`) -> Stage 2 · 사용하기 (`04`~`06`) -> Stage 3 · 제작하기 (`07`~`09`)** 9장을 1문단 1주제(300~500자) 형식으로 편성했습니다.
 
 ### Stage 1 · 이론 (`01` ➔ `03`)
 
 | 장 | 문서 | 핵심 내용 |
 | :-: | :--- | :--- |
-| **01** | [[이론 01] 왜 이 프로그램을 만들고, 어떤 순서로 모든 코드를 따라칠 것인가](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 4대 사각지대, 10만 줄 저장소의 실제 뼈대(`progs/` 12 · `daemon/` 7 · `kray/` 83 + `bin/kray`), `v2.0.4` 구현 범위 vs **`M:N` 사용자 공간 다중화 미지원 (`ADR-02 Proposed`)** 경계 |
-| **02** | [[이론 02] L2~L7 커널 물리 경로, 문맥 인계 및 64바이트 바이너리 인터페이스 정본](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `24`맵, 패킷 입구→출구 단일 `req_id` 인계 및 3가지 정직한 예외, `progs/kray_abi.h` 64바이트 정본 규격, `L5` vs `L7 App Processing Gap` 분리 |
-| **03** | [[이론 03] 상시 관측 히스토그램, glibc 전환, ARM64 하드닝 및 실전 결함 교훈](learning/03_theory_always_on_arm64_and_postmortems.md) | `7×32` 무잠금 `log2` 히스토그램, 7슬롯 스냅샷 역추적, `musl` 대신 `GNU C Library (glibc 2.34+)` 채택 근거, `cgroup v2`, ARM64 `.eh_frame`, 실전 결함 5대 교훈 |
+| **01** | [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 164개 파일 전체 지도](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 출발점, 패킷 8구간 계측 여정, `164`개 실행·테스트 파일(`progs/` 12 · `daemon/` 7 · `kray/` 84 + `bin/kray`), `M:N` 미지원 등 4대 적용 한계 |
+| **02** | [[이론 02] 패킷 입구(L2)부터 출구(Egress)까지의 문맥 인계와 바이너리 정본 규격](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `24`맵, `L2 -> L3 -> L4 -> L4.5 -> L5 -> L6 -> L7 -> Egress` 문맥 인계, `64 B` `kray_event_t`와 `200 B` `kray_pkt_sample_t` 정본 규격 |
+| **03** | [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](learning/03_theory_always_on_arm64_and_postmortems.md) | `7×32` `log2` 히스토그램, 전역 약결합(`weak`) 서브프로그램과 정렬 쓰기, `GNU C Library (glibc 2.34+)`, `r2048`·ARM64 `.eh_frame`·`cgroup v2`, 5대 결함 교훈 |
 
 ### Stage 2 · 사용하기 (`04` ➔ `06`)
 
 | 장 | 문서 | 핵심 실습 |
 | :-: | :--- | :--- |
-| **04** | [[사용하기 04] 실행 환경 구성, glibc 빌드·설치, 커널 진단 및 오프라인 프로토콜 해부](learning/04_use_setup_doctor_and_offline.md) | Track A(리눅스 직접) vs Track B(macOS 제어 + UTM 가상 머신 `ebpf-wire-to-code-tracer`), `glibc` 빌드·설치, `kray doctor`, 오프라인 `kray proto`, `EX_USAGE(64)` |
-| **05** | [[사용하기 05] 4대 비모의 실제 런타임 미니 서버 직접 작성·추적하기 (Node.js · OpenJDK · C · Python)](learning/05_use_live_runtimes_node_jvm_py_c.md) | **모의 서버 없이** 실제 Node.js `v24`, **자바 가상 머신 (`OpenJDK 25.0.5 LTS`)**, 즉석 컴파일 네이티브 C Uprobe, Python `agent --mode live` 완결 추적 + 해석표 + `M:N` 미지원 경계 |
-| **06** | [[사용하기 06] 100개 시나리오·셀프테스트·로컬 실패 조건·SLA 벤치마크 정직하게 이해하고 실행하기](learning/06_use_verify_100_selftest_and_e2e.md) | `kray verify all-100 --live` 100개 시나리오 실체(모의서버 59[10분기]·오프라인 23·셀프테스트 7·호스트 6·에이전트 5), `FAIL-01~08` 로컬 단위·시뮬레이터 경계, `SLA` `p99.9 +104.78%` 해석 |
+| **04** | [[사용하기 04] 실행 환경 준비, glibc 빌드, 커널 진단과 오프라인 패킷 바이트 해부](learning/04_use_setup_doctor_and_offline.md) | Track A(리눅스 직접) vs Track B(macOS 원격 제어), `glibc` 로컬 빌드·하드닝 검증, `kray doctor`, 오프라인 `kray proto`, `EX_USAGE(64)` |
+| **05** | [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](learning/05_use_live_runtimes_node_jvm_py_c.md) | 비모의 Node.js `v24`, OpenJDK `25.0.5 LTS`, 즉석 네이티브 C `Uprobe`, `-P`/`--packets` 실시간 패킷 마스킹 디스플레이, Python `agent --mode live` |
+| **06** | [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](learning/06_use_verify_100_selftest_and_e2e.md) | 5대 검증 체계 정직한 경계, 실커널 9종 입출력 패킷 검증(`verify_live_kernel_packets.py`), `mock_server` 10종 분기, `SLA` `p99.9 +104.78%`, `FAIL-01~08` |
 
 ### Stage 3 · 제작하기 (`07` ➔ `09`)
 
 | 장 | 문서 | 핵심 제작 실습 |
 | :-: | :--- | :--- |
-| **07** | [[제작하기 07] 커널 eBPF 프로브와 맵 12개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + `progs/` 12개 C/H 파일(`5,033`줄) 위상 순서 따라치기, `progs/Makefile` 아키텍처 가드, `clang -target bpf` 및 `bpftool gen skeleton` |
-| **08** | [[제작하기 08] GNU C Library (glibc) 사용자 공간 C 데몬과 ARM64 안전 Uprobe 따라치기](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 7개 파일(`3,243`줄) 전체 따라치기, `autoload` 프루닝, `cgroup v2` 축소, AArch64 `.eh_frame` `RET` Uprobe, `glibc 2.34+` 하드닝 빌드, Phase 3 `tests/native/` 5파일 및 `test_progs` |
-| **09** | [[제작하기 09] 무의존 Python 제어 평면 84개 파일과 자동 검증 게이트 전체 따라치기](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 83 `.py` + `bin/kray` (`84`파일 · `24,820`줄) 9단계 위상 따라치기, `scripts/` 8개 + `tests/` 14개 전체 순서, 4중 검증 게이트(`E2E` · `vhs` · `build_site` · `test_scen_105`) |
+| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ 12개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + 공통 헤더 5개 + 패킷 경로(`L2 -> L7`) `progs/` 12개 C·헤더(`5,540`줄, 확장 순환 복잡도 `<= 18`), `progs/Makefile` |
+| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc C 데몬과 네이티브 하네스 따라치기](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 7개 파일(`3,882`줄, 확장 순환 복잡도 `<= 15`), 200B 패킷 포매팅, `glibc 2.34+` 하드닝 빌드, Phase 3 `tests/native/` 5파일(`3,032`줄) 및 `test_progs` |
+| **09** | [[제작하기 09] 무의존 Python 제어 평면 85개 파일과 전체 게이트(총 164개 파일) 따라치기](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 84 `.py` + `bin/kray`(`85`파일 · `25,929`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 9개 + `playground/` 5개 + `tests/` 15개(`FF-10` 포함) |
 
 ---
 
