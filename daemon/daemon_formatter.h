@@ -66,6 +66,58 @@ static const char *layer_name(uint8_t layer, uint8_t osi_sublayer, uint8_t is_re
     }
 }
 
+static void lookup_flow_meta_by_tuple(
+    const struct kray_event_t *ev, uint8_t *fam, uint8_t *proto)
+{
+    bool has_tuple = (ev->src_ip != 0 || ev->dst_ip != 0 ||
+                      ev->src_port != 0 || ev->dst_port != 0);
+    if (s_flow_meta_map_fd < 0 || !has_tuple)
+        return;
+
+    struct kray_flow_tuple_t fkey = {
+        .src_ip = ev->src_ip,
+        .dst_ip = ev->dst_ip,
+        .src_port = ev->src_port,
+        .dst_port = ev->dst_port,
+        .pad = 0,
+    };
+    struct kray_flow_meta_t meta = {};
+    if (bpf_map_lookup_elem(s_flow_meta_map_fd, &fkey, &meta) != 0) {
+        fkey.src_ip = ev->dst_ip;
+        fkey.dst_ip = ev->src_ip;
+        fkey.src_port = ev->dst_port;
+        fkey.dst_port = ev->src_port;
+        if (bpf_map_lookup_elem(s_flow_meta_map_fd, &fkey, &meta) != 0)
+            return;
+    }
+    if (*fam == 0) *fam = meta.family;
+    if (*proto == 0) *proto = meta.proto;
+}
+
+static uint8_t infer_default_flow_family(const struct kray_event_t *ev)
+{
+    if ((ev->layer_type == 2 || ev->layer_type == 6) && ((ev->ip >> 16) & 0xff) == 40)
+        return KRAY_AF_INET6;
+    bool zero_tuple = (ev->src_ip == 0 && ev->dst_ip == 0 &&
+                       ev->src_port == 0 && ev->dst_port == 0);
+    if (zero_tuple && (ev->layer_type == 3 || ev->layer_type == 4 || ev->layer_type == 5))
+        return 0;
+    return KRAY_AF_INET;
+}
+
+static uint8_t infer_default_flow_proto(const struct kray_event_t *ev)
+{
+    if (ev->layer_type == 1 && ev->call_depth == 2 &&
+        ev->src_port == 0 && ev->dst_port == 0 &&
+        ev->src_ip != 0 && ev->dst_ip != 0)
+        return 0xFE; /* ARP */
+    if (ev->layer_type == 3 && ev->call_depth == 8 &&
+        ev->src_ip == 0 && ev->dst_ip == 0 &&
+        ev->src_port == 0 && ev->dst_port == 0)
+        return 0; /* Unbound SCHED */
+    return IPPROTO_TCP;
+}
+
 static void resolve_flow_meta(const struct kray_event_t *ev, uint8_t *out_family, uint8_t *out_proto)
 {
     uint8_t fam = 0;
@@ -79,51 +131,12 @@ static void resolve_flow_meta(const struct kray_event_t *ev, uint8_t *out_family
             proto = meta.proto;
         }
     }
-    if ((fam == 0 || proto == 0) && s_flow_meta_map_fd >= 0 &&
-        (ev->src_ip != 0 || ev->dst_ip != 0 || ev->src_port != 0 || ev->dst_port != 0)) {
-        struct kray_flow_tuple_t fkey = {
-            .src_ip = ev->src_ip,
-            .dst_ip = ev->dst_ip,
-            .src_port = ev->src_port,
-            .dst_port = ev->dst_port,
-            .pad = 0,
-        };
-        struct kray_flow_meta_t meta = {};
-        if (bpf_map_lookup_elem(s_flow_meta_map_fd, &fkey, &meta) == 0) {
-            if (fam == 0) fam = meta.family;
-            if (proto == 0) proto = meta.proto;
-        } else {
-            fkey.src_ip = ev->dst_ip;
-            fkey.dst_ip = ev->src_ip;
-            fkey.src_port = ev->dst_port;
-            fkey.dst_port = ev->src_port;
-            if (bpf_map_lookup_elem(s_flow_meta_map_fd, &fkey, &meta) == 0) {
-                if (fam == 0) fam = meta.family;
-                if (proto == 0) proto = meta.proto;
-            }
-        }
-    }
-
-    if (fam == 0) {
-        if ((ev->layer_type == 2 || ev->layer_type == 6) && ((ev->ip >> 16) & 0xff) == 40)
-            fam = KRAY_AF_INET6;
-        else if (ev->src_ip == 0 && ev->dst_ip == 0 && ev->src_port == 0 && ev->dst_port == 0 &&
-                 (ev->layer_type == 3 || ev->layer_type == 4 || ev->layer_type == 5))
-            fam = 0;
-        else
-            fam = KRAY_AF_INET;
-    }
-
-    if (proto == 0) {
-        if (ev->layer_type == 1 && ev->call_depth == 2 && ev->src_port == 0 && ev->dst_port == 0 &&
-            ev->src_ip != 0 && ev->dst_ip != 0)
-            proto = 0xFE; /* ARP */
-        else if (ev->layer_type == 3 && ev->call_depth == 8 && ev->src_ip == 0 && ev->dst_ip == 0 &&
-                 ev->src_port == 0 && ev->dst_port == 0)
-            proto = 0; /* Unbound SCHED */
-        else
-            proto = IPPROTO_TCP;
-    }
+    if (fam == 0 || proto == 0)
+        lookup_flow_meta_by_tuple(ev, &fam, &proto);
+    if (fam == 0)
+        fam = infer_default_flow_family(ev);
+    if (proto == 0)
+        proto = infer_default_flow_proto(ev);
 
     *out_family = fam;
     *out_proto  = proto;
@@ -333,6 +346,61 @@ static void emit_event_json(
         exiting = 1;
 }
 
+static void emit_event_tcp_flag_tags(const struct kray_event_t *ev)
+{
+    if (ev->duration_ns == 0 && ev->layer_type != LAYER_USER_FUNC) printf(" [point-in-time]");
+    if (ev->flags & FLAG_TCP_SYN) printf(" [SYN]");
+    if (ev->flags & FLAG_TCP_ACK) printf(" [ACK]");
+    if (ev->flags & FLAG_TCP_PSH) printf(" [PSH]");
+    if (ev->flags & FLAG_TCP_FIN) printf(" [FIN]");
+    if (ev->flags & FLAG_THREAD_HANDOFF) printf(" [HANDOFF waker:%u]", ev->parent_tid);
+    if (ev->flags & FLAG_SKB_DROP) printf(" [DROP reason:%llu]", (unsigned long long)ev->ip);
+}
+
+static void emit_event_anomaly_tags(const struct kray_event_t *ev)
+{
+    bool is_net_layer = (ev->layer_type == LAYER_INGRESS_NIC ||
+                         ev->layer_type == LAYER_KERNEL_NET ||
+                         ev->layer_type == LAYER_EGRESS_NIC);
+    if ((ev->flags & FLAG_TCP_RST) && is_net_layer)
+        printf(" [RST]");
+    if ((ev->flags & FLAG_STRIPPED_SYMBOL) && ev->layer_type == LAYER_USER_FUNC)
+        printf(" [STRIPPED]");
+    if (ev->layer_type == LAYER_KERNEL_NET && ev->call_depth == OSI_L4_TCP &&
+        ((ev->ip >> 32) & 0xffff) != 0)
+        printf(" [TCP_STATE %u->%u]",
+               (unsigned int)((ev->ip >> 40) & 0xff),
+               (unsigned int)((ev->ip >> 32) & 0xff));
+    if (ev->flags & FLAG_TCP_RETRANSMIT)
+        printf(" [RETRANS count:%llu]", (unsigned long long)ev->ip);
+}
+
+static void emit_event_payload_and_stage_tags(
+    const struct kray_event_t *ev, uint32_t traffic_bytes, const char *proto_str)
+{
+    if (traffic_bytes > 0) {
+        if (strcmp(proto_str, "HTTP") == 0 && (ev->dst_port == 8080 || ev->dst_port == 80))
+            printf(" [HTTP Req: %u B]", traffic_bytes);
+        else if (strcmp(proto_str, "HTTP") == 0 && (ev->src_port == 8080 || ev->src_port == 80))
+            printf(" [HTTP Resp: %u B]", traffic_bytes);
+        else
+            printf(" [%s %u B]", proto_str, traffic_bytes);
+    }
+
+    if (ev->layer_type == LAYER_USER_ENTRY && ev->call_depth == OSI_L5_SYSCALL_MEM) {
+        printf(" [copied:%uB pf:%u]", (uint32_t)(ev->ip & 0xffffffff), (uint32_t)(ev->ip >> 32));
+    } else if (ev->layer_type == LAYER_USER_ENTRY && ev->call_depth == OSI_L6_PRE_COMPUTE) {
+        uint64_t lock_wait_ns = ev->ip >> 16;
+        uint8_t prev_cpu = (uint8_t)((ev->ip >> 8) & 0xff);
+        uint8_t target_cpu = (uint8_t)(ev->ip & 0xff);
+        printf(" [futex:%.1fus cpu:%u->%u%s]",
+               (double)lock_wait_ns / 1000.0, prev_cpu, target_cpu,
+               (prev_cpu != target_cpu) ? " MIGRATED" : "");
+    } else if (ev->layer_type == LAYER_USER_FUNC) {
+        printf(" [depth:%u fn:0x%llx]", ev->call_depth, (unsigned long long)ev->ip);
+    }
+}
+
 static void emit_event_text(
     const struct kray_event_t *ev,
     const char *s_ip,
@@ -344,9 +412,8 @@ static void emit_event_text(
     struct tm tm_buf;
     memset(&tm_buf, 0, sizeof(tm_buf));
     char time_str[32] = "00:00:00";
-    if (localtime_r(&raw_time, &tm_buf) != NULL) {
+    if (localtime_r(&raw_time, &tm_buf) != NULL)
         strftime(time_str, sizeof(time_str), "%H:%M:%S", &tm_buf);
-    }
 
     bool out_color = kray_stream_use_color(STDOUT_FILENO);
     const char *color_code = kray_layer_color_code(ev->layer_type, out_color);
@@ -362,48 +429,9 @@ static void emit_event_text(
            s_ip, ev->src_port,
            d_ip, ev->dst_port);
 
-    if (ev->duration_ns == 0 && ev->layer_type != LAYER_USER_FUNC) printf(" [point-in-time]");
-    if (ev->flags & FLAG_TCP_SYN) printf(" [SYN]");
-    if (ev->flags & FLAG_TCP_ACK) printf(" [ACK]");
-    if (ev->flags & FLAG_TCP_PSH) printf(" [PSH]");
-    if (ev->flags & FLAG_TCP_FIN) printf(" [FIN]");
-    if (ev->flags & FLAG_THREAD_HANDOFF) printf(" [HANDOFF waker:%u]", ev->parent_tid);
-    if (ev->flags & FLAG_SKB_DROP) printf(" [DROP reason:%llu]", (unsigned long long)ev->ip);
-    if ((ev->flags & FLAG_TCP_RST) &&
-        (ev->layer_type == LAYER_INGRESS_NIC || ev->layer_type == LAYER_KERNEL_NET || ev->layer_type == LAYER_EGRESS_NIC))
-        printf(" [RST]");
-    if ((ev->flags & FLAG_STRIPPED_SYMBOL) && ev->layer_type == LAYER_USER_FUNC)
-        printf(" [STRIPPED]");
-    if (ev->layer_type == LAYER_KERNEL_NET && ev->call_depth == OSI_L4_TCP && ((ev->ip >> 32) & 0xffff) != 0)
-        printf(" [TCP_STATE %u->%u]", (unsigned int)((ev->ip >> 40) & 0xff), (unsigned int)((ev->ip >> 32) & 0xff));
-    if (ev->flags & FLAG_TCP_RETRANSMIT)
-        printf(" [RETRANS count:%llu]", (unsigned long long)ev->ip);
-
-    if (traffic_bytes > 0) {
-        if (strcmp(proto_str, "HTTP") == 0 && (ev->dst_port == 8080 || ev->dst_port == 80)) {
-            printf(" [HTTP Req: %u B]", traffic_bytes);
-        } else if (strcmp(proto_str, "HTTP") == 0 && (ev->src_port == 8080 || ev->src_port == 80)) {
-            printf(" [HTTP Resp: %u B]", traffic_bytes);
-        } else {
-            printf(" [%s %u B]", proto_str, traffic_bytes);
-        }
-    }
-
-    if (ev->layer_type == LAYER_USER_ENTRY && ev->call_depth == OSI_L5_SYSCALL_MEM) {
-        uint32_t pf = (uint32_t)(ev->ip >> 32);
-        uint32_t cp = (uint32_t)(ev->ip & 0xffffffff);
-        printf(" [copied:%uB pf:%u]", cp, pf);
-    } else if (ev->layer_type == LAYER_USER_ENTRY && ev->call_depth == OSI_L6_PRE_COMPUTE) {
-        uint64_t lock_wait_ns = ev->ip >> 16;
-        uint8_t prev_cpu = (uint8_t)((ev->ip >> 8) & 0xff);
-        uint8_t target_cpu = (uint8_t)(ev->ip & 0xff);
-        printf(" [futex:%.1fus cpu:%u->%u%s]",
-               (double)lock_wait_ns / 1000.0,
-               prev_cpu, target_cpu,
-               (prev_cpu != target_cpu) ? " MIGRATED" : "");
-    } else if (ev->layer_type == LAYER_USER_FUNC) {
-        printf(" [depth:%u fn:0x%llx]", ev->call_depth, (unsigned long long)ev->ip);
-    }
+    emit_event_tcp_flag_tags(ev);
+    emit_event_anomaly_tags(ev);
+    emit_event_payload_and_stage_tags(ev, traffic_bytes, proto_str);
     printf("\n");
     if (fflush(stdout) == EOF || ferror(stdout))
         exiting = 1;
@@ -433,6 +461,48 @@ static const char *pkt_proto_name(uint8_t family, uint8_t proto)
     return "TCP";
 }
 
+static void encode_hex_bytes(const uint8_t *src, uint16_t len, char *out_hex)
+{
+    static const char hex_digits[] = "0123456789abcdef";
+    for (uint16_t i = 0; i < len; i++) {
+        uint8_t b = src[i];
+        out_hex[i * 2]     = hex_digits[(b >> 4) & 0x0F];
+        out_hex[i * 2 + 1] = hex_digits[b & 0x0F];
+    }
+    out_hex[len * 2] = '\0';
+}
+
+static void emit_pkt_sample_text(
+    const struct kray_pkt_sample_t *pkt,
+    uint16_t cap,
+    const char *dir_str,
+    const char *encap_str,
+    const char *proto_str,
+    const char *s_ip,
+    const char *d_ip,
+    const char *hex_buf)
+{
+    bool out_color = kray_stream_use_color(STDOUT_FILENO);
+    const char *c_dir = out_color
+        ? ((pkt->direction == KRAY_PKT_DIR_EGRESS) ? "\033[1;35m" : "\033[1;36m")
+        : "";
+    const char *c_rst = out_color ? "\033[0m" : "";
+    char ascii_buf[KRAY_PKT_SAMPLE_MAX_BYTES + 1];
+    for (uint16_t i = 0; i < cap; i++) {
+        uint8_t b = pkt->data[i];
+        ascii_buf[i] = (b >= 32 && b <= 126) ? (char)b : '.';
+    }
+    ascii_buf[cap] = '\0';
+    printf("%s[PKT %-3s %s/%s]%s req:0x%016llx %s:%u -> %s:%u (%u/%u B)\n",
+           c_dir, dir_str, proto_str, encap_str, c_rst,
+           (unsigned long long)pkt->req_id,
+           s_ip, (unsigned int)pkt->src_port,
+           d_ip, (unsigned int)pkt->dst_port,
+           (unsigned int)cap, (unsigned int)pkt->orig_len);
+    printf("   ascii: %.96s%s\n", ascii_buf, (cap > 96) ? "..." : "");
+    printf("   hex  : %.96s%s\n", hex_buf, (cap > 48) ? "..." : "");
+}
+
 static void handle_pkt_sample(const struct kray_pkt_sample_t *pkt)
 {
     if (!config.capture_packets)
@@ -453,14 +523,8 @@ static void handle_pkt_sample(const struct kray_pkt_sample_t *pkt)
     const char *encap_str = pkt_encap_name(pkt->encap);
     const char *proto_str = pkt_proto_name(pkt->family, pkt->proto);
 
-    static const char hex_digits[] = "0123456789abcdef";
     char hex_buf[KRAY_PKT_SAMPLE_MAX_BYTES * 2 + 1];
-    for (uint16_t i = 0; i < cap; i++) {
-        uint8_t b = pkt->data[i];
-        hex_buf[i * 2]     = hex_digits[(b >> 4) & 0x0F];
-        hex_buf[i * 2 + 1] = hex_digits[b & 0x0F];
-    }
-    hex_buf[cap * 2] = '\0';
+    encode_hex_bytes(pkt->data, cap, hex_buf);
 
     if (config.json_output) {
         printf("{\"type\":\"packet_sample\",\"req_id\":\"0x%llx\",\"ts\":%llu,"
@@ -473,28 +537,54 @@ static void handle_pkt_sample(const struct kray_pkt_sample_t *pkt)
                s_ip, d_ip, (unsigned int)pkt->src_port, (unsigned int)pkt->dst_port,
                (unsigned int)pkt->orig_len, (unsigned int)cap, hex_buf);
     } else {
-        bool out_color = kray_stream_use_color(STDOUT_FILENO);
-        const char *c_dir = out_color
-            ? ((pkt->direction == KRAY_PKT_DIR_EGRESS) ? "\033[1;35m" : "\033[1;36m")
-            : "";
-        const char *c_rst = out_color ? "\033[0m" : "";
-        char ascii_buf[KRAY_PKT_SAMPLE_MAX_BYTES + 1];
-        for (uint16_t i = 0; i < cap; i++) {
-            uint8_t b = pkt->data[i];
-            ascii_buf[i] = (b >= 32 && b <= 126) ? (char)b : '.';
-        }
-        ascii_buf[cap] = '\0';
-        printf("%s[PKT %-3s %s/%s]%s req:0x%016llx %s:%u -> %s:%u (%u/%u B)\n",
-               c_dir, dir_str, proto_str, encap_str, c_rst,
-               (unsigned long long)pkt->req_id,
-               s_ip, (unsigned int)pkt->src_port,
-               d_ip, (unsigned int)pkt->dst_port,
-               (unsigned int)cap, (unsigned int)pkt->orig_len);
-        printf("   ascii: %.96s%s\n", ascii_buf, (cap > 96) ? "..." : "");
-        printf("   hex  : %.96s%s\n", hex_buf, (cap > 48) ? "..." : "");
+        emit_pkt_sample_text(pkt, cap, dir_str, encap_str, proto_str, s_ip, d_ip, hex_buf);
     }
     if (fflush(stdout) == EOF || ferror(stdout))
         exiting = 1;
+}
+
+static bool should_suppress_event_by_latency(const struct kray_event_t *ev)
+{
+    if (config.always_on || config.min_latency_ns == 0 || ev->duration_ns >= config.min_latency_ns)
+        return false;
+    uint8_t anomaly_flags = ev->flags;
+    if (ev->layer_type != LAYER_INGRESS_NIC &&
+        ev->layer_type != LAYER_KERNEL_NET &&
+        ev->layer_type != LAYER_EGRESS_NIC) {
+        anomaly_flags &= (uint8_t)(~FLAG_TCP_RST);
+    }
+    return (anomaly_flags & (FLAG_SKB_DROP | FLAG_TCP_RETRANSMIT | FLAG_TCP_RST)) == 0;
+}
+
+static bool classify_event_lifecycle(
+    const struct kray_event_t *ev, bool *out_is_tcp_state)
+{
+    bool is_tcp_state = (ev->layer_type == LAYER_KERNEL_NET &&
+                         ev->call_depth == OSI_L4_TCP &&
+                         ((ev->ip >> 32) & 0xffff) != 0);
+    *out_is_tcp_state = is_tcp_state;
+    if (is_tcp_state)
+        return true;
+    return (ev->req_id == 0 &&
+            (ev->flags & (FLAG_TCP_SYN | FLAG_TCP_FIN)) != 0 &&
+            (ev->flags & FLAG_TCP_PSH) == 0);
+}
+
+static bool should_filter_out_event(const struct kray_event_t *ev, uint8_t osi)
+{
+    if (check_uprobe_rate_limit(ev))
+        return true;
+    if (config.filter_layer != 0 && osi != config.filter_layer)
+        return true;
+    if (config.target_pid != 0 && ev->pid != 0 && ev->pid != config.target_pid)
+        return true;
+    if (should_suppress_event_by_latency(ev))
+        return true;
+    if (config.max_events > 0 && s_emitted_event_count >= config.max_events) {
+        exiting = true;
+        return true;
+    }
+    return false;
 }
 
 static int handle_event(void *ctx, void *data, size_t data_sz)
@@ -520,41 +610,12 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
     uint64_t seq = __atomic_load_n(&s_telemetry_seq_counter, __ATOMIC_ACQUIRE);
     __atomic_store_n(&s_telemetry_seq_counter, seq + 1, __ATOMIC_RELEASE);
 
-    if (check_uprobe_rate_limit(ev))
-        return 0;
-
     uint8_t osi = event_osi_layer(ev->layer_type, ev->call_depth);
-    if (config.filter_layer != 0 && osi != config.filter_layer)
+    if (should_filter_out_event(ev, osi))
         return 0;
 
-    if (config.target_pid != 0 && ev->pid != 0 && ev->pid != config.target_pid)
-        return 0;
-
-    /* Surgical Tail-Latency Spike Filter (-m / --min-latency-us):
-     * Suppress fast normal telemetry events unless they exceed the latency threshold
-     * or carry critical anomaly flags (SKB Drop / TCP Retransmit / TCP RST).
-     * Under --always-on, kernel-side req_exemplar_map already performs request-level gating
-     * and causal backfill, so userspace preserves all hops of triggered exemplar requests. */
-    uint8_t anomaly_flags = ev->flags;
-    if (ev->layer_type != LAYER_INGRESS_NIC &&
-        ev->layer_type != LAYER_KERNEL_NET &&
-        ev->layer_type != LAYER_EGRESS_NIC) {
-        anomaly_flags &= (uint8_t)(~FLAG_TCP_RST);
-    }
-    if (!config.always_on && config.min_latency_ns > 0 && ev->duration_ns < config.min_latency_ns &&
-        (anomaly_flags & (FLAG_SKB_DROP | FLAG_TCP_RETRANSMIT | FLAG_TCP_RST)) == 0)
-        return 0;
-
-    if (config.max_events > 0 && s_emitted_event_count >= config.max_events) {
-        exiting = true;
-        return 0;
-    }
-
-    bool is_tcp_state_transition = (ev->layer_type == LAYER_KERNEL_NET && ev->call_depth == OSI_L4_TCP &&
-                                    ((ev->ip >> 32) & 0xffff) != 0);
-    bool is_conn_lifecycle = is_tcp_state_transition ||
-                             (ev->req_id == 0 && (ev->flags & (FLAG_TCP_SYN | FLAG_TCP_FIN)) != 0 &&
-                              (ev->flags & FLAG_TCP_PSH) == 0);
+    bool is_tcp_state_transition = false;
+    bool is_conn_lifecycle = classify_event_lifecycle(ev, &is_tcp_state_transition);
 
     update_layer_telemetry_stats(ev, osi, is_tcp_state_transition);
 

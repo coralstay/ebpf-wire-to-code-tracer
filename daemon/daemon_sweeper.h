@@ -122,6 +122,32 @@ static bool kray_write_kprobe_event_cmd(const char *tracefs_root, const char *cm
     return (written == (ssize_t)len);
 }
 
+static bool kray_extract_stale_kretprobe_name(
+    const char *line, char *out_name, size_t out_cap)
+{
+    const char *tag = strstr(line, ":kprobes/kray_rp_");
+    if (!tag)
+        return false;
+    const char *ev_start = tag + strlen(":kprobes/");
+    const char *ev_end = ev_start;
+    while (*ev_end != '\0' && *ev_end != ' ' && *ev_end != '\t' && *ev_end != '\n')
+        ev_end++;
+    size_t ev_len = (size_t)(ev_end - ev_start);
+    if (ev_len == 0 || ev_len >= out_cap)
+        return false;
+    const char *pid_str = ev_start + strlen("kray_rp_");
+    char *endptr = NULL;
+    long old_pid = strtol(pid_str, &endptr, 10);
+    if (old_pid <= 0 || endptr == pid_str || *endptr != '_')
+        return false;
+    if (kill((pid_t)old_pid, 0) != 0 && errno == ESRCH) {
+        memcpy(out_name, ev_start, ev_len);
+        out_name[ev_len] = '\0';
+        return true;
+    }
+    return false;
+}
+
 static void kray_prune_stale_kretprobes(const char *tracefs_root)
 {
     if (!tracefs_root || tracefs_root[0] == '\0')
@@ -136,26 +162,8 @@ static void kray_prune_stale_kretprobes(const char *tracefs_root)
     int stale_cnt = 0;
     char line[256];
     while (fgets(line, sizeof(line), fp) && stale_cnt < 64) {
-        const char *tag = strstr(line, ":kprobes/kray_rp_");
-        if (!tag)
-            continue;
-        const char *ev_start = tag + strlen(":kprobes/");
-        const char *ev_end = ev_start;
-        while (*ev_end != '\0' && *ev_end != ' ' && *ev_end != '\t' && *ev_end != '\n')
-            ev_end++;
-        size_t ev_len = (size_t)(ev_end - ev_start);
-        if (ev_len == 0 || ev_len >= sizeof(stale_names[0]))
-            continue;
-        const char *pid_str = ev_start + strlen("kray_rp_");
-        char *endptr = NULL;
-        long old_pid = strtol(pid_str, &endptr, 10);
-        if (old_pid <= 0 || endptr == pid_str || *endptr != '_')
-            continue;
-        if (kill((pid_t)old_pid, 0) != 0 && errno == ESRCH) {
-            memcpy(stale_names[stale_cnt], ev_start, ev_len);
-            stale_names[stale_cnt][ev_len] = '\0';
+        if (kray_extract_stale_kretprobe_name(line, stale_names[stale_cnt], sizeof(stale_names[0])))
             stale_cnt++;
-        }
     }
     fclose(fp);
 
@@ -189,6 +197,72 @@ static void kray_init_kretprobe_registry(struct kray_kretprobe_registry *reg)
  * max(10, 2 * NR_CPUS) kretprobe instance pool (nmissed == 0). Falls back
  * transparently to standard perf-event kprobe attachment if tracefs is unavailable.
  */
+#ifdef __linux__
+static void kray_sanitize_event_name(char *ev_name)
+{
+    for (size_t i = 0; ev_name[i] != '\0'; i++) {
+        char c = ev_name[i];
+        bool is_alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_';
+        if (!is_alnum)
+            ev_name[i] = '_';
+    }
+}
+
+static int kray_read_tracepoint_event_id(const char *tracefs_root, const char *ev_name)
+{
+    char id_path[256];
+    snprintf(id_path, sizeof(id_path), "%.63s/events/kprobes/%.63s/id", tracefs_root, ev_name);
+    int id_fd = open(id_path, O_RDONLY);
+    if (id_fd < 0)
+        return -1;
+    char id_buf[32] = {0};
+    ssize_t n = read(id_fd, id_buf, sizeof(id_buf) - 1);
+    close(id_fd);
+    return (n > 0) ? (int)strtol(id_buf, NULL, 10) : -1;
+}
+
+static struct bpf_link *kray_attach_tracefs_kretprobe(
+    struct bpf_program *prog,
+    const char *func_name,
+    struct kray_kretprobe_registry *reg,
+    uint32_t maxactive)
+{
+    char ev_name[64];
+    snprintf(ev_name, sizeof(ev_name), "kray_rp_%ld_%s", (long)getpid(), func_name);
+    kray_sanitize_event_name(ev_name);
+
+    char add_cmd[256];
+    snprintf(add_cmd, sizeof(add_cmd), "r%u:kprobes/%.63s %.96s\n", maxactive, ev_name, func_name);
+    if (!kray_write_kprobe_event_cmd(reg->tracefs_root, add_cmd))
+        return NULL;
+
+    int event_id = kray_read_tracepoint_event_id(reg->tracefs_root, ev_name);
+    if (event_id > 0) {
+        struct perf_event_attr attr;
+        memset(&attr, 0, sizeof(attr));
+        attr.size = sizeof(attr);
+        attr.type = PERF_TYPE_TRACEPOINT;
+        attr.config = (uint64_t)event_id;
+        int pfd = (int)syscall(SYS_perf_event_open, &attr, -1, 0, -1, PERF_FLAG_FD_CLOEXEC);
+        if (pfd >= 0) {
+            struct bpf_link *link = bpf_program__attach_perf_event(prog, pfd);
+            if (libbpf_get_error(link) == 0) {
+                snprintf(reg->ev_names[reg->count], sizeof(reg->ev_names[0]), "%.63s", ev_name);
+                reg->count++;
+                return link;
+            }
+            close(pfd);
+        }
+    }
+
+    char del_cmd[128];
+    snprintf(del_cmd, sizeof(del_cmd), "-:kprobes/%.63s\n", ev_name);
+    (void)kray_write_kprobe_event_cmd(reg->tracefs_root, del_cmd);
+    return NULL;
+}
+#endif
+
 static struct bpf_link *kray_attach_kernel_program(
     struct bpf_program *prog,
     const char *sec,
@@ -199,52 +273,9 @@ static struct bpf_link *kray_attach_kernel_program(
     if (sec && strncmp(sec, "kretprobe/", 10) == 0 &&
         reg && reg->tracefs_root[0] != '\0' && reg->count < KRAY_MAX_KRETPROBE_EVENTS &&
         maxactive > 0) {
-        const char *func = sec + 10;
-        char ev_name[64];
-        snprintf(ev_name, sizeof(ev_name), "kray_rp_%ld_%s", (long)getpid(), func);
-        for (size_t i = 0; ev_name[i] != '\0'; i++) {
-            char c = ev_name[i];
-            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                  (c >= '0' && c <= '9') || c == '_')) {
-                ev_name[i] = '_';
-            }
-        }
-
-        char add_cmd[256];
-        snprintf(add_cmd, sizeof(add_cmd), "r%u:kprobes/%.63s %.96s\n", maxactive, ev_name, func);
-        if (kray_write_kprobe_event_cmd(reg->tracefs_root, add_cmd)) {
-            char id_path[256];
-            snprintf(id_path, sizeof(id_path), "%.63s/events/kprobes/%.63s/id", reg->tracefs_root, ev_name);
-            int id_fd = open(id_path, O_RDONLY);
-            int event_id = -1;
-            if (id_fd >= 0) {
-                char id_buf[32] = {0};
-                ssize_t n = read(id_fd, id_buf, sizeof(id_buf) - 1);
-                close(id_fd);
-                if (n > 0)
-                    event_id = (int)strtol(id_buf, NULL, 10);
-            }
-            if (event_id > 0) {
-                struct perf_event_attr attr;
-                memset(&attr, 0, sizeof(attr));
-                attr.size = sizeof(attr);
-                attr.type = PERF_TYPE_TRACEPOINT;
-                attr.config = (uint64_t)event_id;
-                int pfd = (int)syscall(SYS_perf_event_open, &attr, -1, 0, -1, PERF_FLAG_FD_CLOEXEC);
-                if (pfd >= 0) {
-                    struct bpf_link *link = bpf_program__attach_perf_event(prog, pfd);
-                    if (libbpf_get_error(link) == 0) {
-                        snprintf(reg->ev_names[reg->count], sizeof(reg->ev_names[0]), "%.63s", ev_name);
-                        reg->count++;
-                        return link;
-                    }
-                    close(pfd);
-                }
-            }
-            char del_cmd[128];
-            snprintf(del_cmd, sizeof(del_cmd), "-:kprobes/%.63s\n", ev_name);
-            (void)kray_write_kprobe_event_cmd(reg->tracefs_root, del_cmd);
-        }
+        struct bpf_link *link = kray_attach_tracefs_kretprobe(prog, sec + 10, reg, maxactive);
+        if (link)
+            return link;
     }
 #else
     (void)sec;

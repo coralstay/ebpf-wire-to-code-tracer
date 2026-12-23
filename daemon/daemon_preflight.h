@@ -101,6 +101,56 @@ static void read_self_cgroup_v2_relpath(char *rel_path, size_t rel_cap)
     fclose(fp);
 }
 
+static bool build_cgroup_v2_memory_paths(
+    const char *rel_path,
+    char *max_path,
+    size_t max_cap,
+    char *cur_path,
+    size_t cur_cap)
+{
+    if (rel_path[0] == '\0' || strcmp(rel_path, "/") == 0) {
+        snprintf(max_path, max_cap, "/sys/fs/cgroup/memory.max");
+        snprintf(cur_path, cur_cap, "/sys/fs/cgroup/memory.current");
+        return true;
+    }
+    int nm = snprintf(max_path, max_cap, "/sys/fs/cgroup%s/memory.max", rel_path);
+    int nc = snprintf(cur_path, cur_cap, "/sys/fs/cgroup%s/memory.current", rel_path);
+    return (nm > 0 && (size_t)nm < max_cap && nc > 0 && (size_t)nc < cur_cap);
+}
+
+static bool read_cgroup_v2_dir_headroom(
+    const char *max_path,
+    const char *cur_path,
+    uint64_t *out_max_bytes,
+    uint64_t *out_cur_bytes,
+    uint64_t *out_headroom)
+{
+    uint64_t max_bytes = 0;
+    uint64_t cur_bytes = 0;
+    bool is_max = false;
+    bool cur_is_max = false;
+    if (!read_u64_sysfs_file(max_path, &max_bytes, &is_max) || is_max || max_bytes == 0)
+        return false;
+    if (!read_u64_sysfs_file(cur_path, &cur_bytes, &cur_is_max) || cur_is_max)
+        return false;
+    *out_max_bytes = max_bytes;
+    *out_cur_bytes = cur_bytes;
+    *out_headroom = (max_bytes > cur_bytes) ? (max_bytes - cur_bytes) : 0;
+    return true;
+}
+
+static bool step_parent_cgroup_relpath(char *rel_path)
+{
+    if (rel_path[0] == '\0' || strcmp(rel_path, "/") == 0)
+        return false;
+    char *slash = strrchr(rel_path, '/');
+    if (!slash || slash == rel_path)
+        rel_path[0] = '\0';
+    else
+        *slash = '\0';
+    return true;
+}
+
 static bool inspect_cgroup_v2_memory_limit(
     uint64_t *out_max_bytes,
     uint64_t *out_cur_bytes,
@@ -118,23 +168,13 @@ static bool inspect_cgroup_v2_memory_limit(
     for (;;) {
         char max_path[768];
         char cur_path[768];
-        if (rel_path[0] != '\0' && strcmp(rel_path, "/") != 0) {
-            int nm = snprintf(max_path, sizeof(max_path), "/sys/fs/cgroup%s/memory.max", rel_path);
-            int nc = snprintf(cur_path, sizeof(cur_path), "/sys/fs/cgroup%s/memory.current", rel_path);
-            if (nm <= 0 || (size_t)nm >= sizeof(max_path) || nc <= 0 || (size_t)nc >= sizeof(cur_path))
-                break;
-        } else {
-            snprintf(max_path, sizeof(max_path), "/sys/fs/cgroup/memory.max");
-            snprintf(cur_path, sizeof(cur_path), "/sys/fs/cgroup/memory.current");
-        }
+        if (!build_cgroup_v2_memory_paths(rel_path, max_path, sizeof(max_path), cur_path, sizeof(cur_path)))
+            break;
 
         uint64_t max_bytes = 0;
         uint64_t cur_bytes = 0;
-        bool is_max = false;
-        bool cur_is_max = false;
-        if (read_u64_sysfs_file(max_path, &max_bytes, &is_max) && !is_max && max_bytes > 0 &&
-            read_u64_sysfs_file(cur_path, &cur_bytes, &cur_is_max) && !cur_is_max) {
-            uint64_t headroom = (max_bytes > cur_bytes) ? (max_bytes - cur_bytes) : 0;
+        uint64_t headroom = 0;
+        if (read_cgroup_v2_dir_headroom(max_path, cur_path, &max_bytes, &cur_bytes, &headroom)) {
             if (!found || headroom < best_headroom || (headroom == best_headroom && max_bytes < best_max)) {
                 found = true;
                 best_max = max_bytes;
@@ -143,14 +183,8 @@ static bool inspect_cgroup_v2_memory_limit(
             }
         }
 
-        if (rel_path[0] == '\0' || strcmp(rel_path, "/") == 0)
+        if (!step_parent_cgroup_relpath(rel_path))
             break;
-        char *slash = strrchr(rel_path, '/');
-        if (!slash || slash == rel_path) {
-            rel_path[0] = '\0';
-        } else {
-            *slash = '\0';
-        }
     }
 
     if (found) {

@@ -37,6 +37,28 @@ static inline const char *kray_hist_layer_label(uint32_t layer_idx)
     }
 }
 
+static inline double kray_hist_interpolate_bucket_us(
+    uint32_t bucket_index,
+    uint64_t prev_cum,
+    uint64_t bucket_cnt,
+    double target,
+    double max_us)
+{
+    double low_us = (bucket_index == 0) ? 0.0 : (double)(1ULL << (bucket_index - 1));
+    double high_us = (bucket_index == 0) ? 1.0 : (double)(1ULL << bucket_index);
+    if (bucket_index == KRAY_HIST_BUCKETS - 1 && max_us > high_us)
+        high_us = max_us;
+    double frac = (target - (double)prev_cum) / (double)bucket_cnt;
+    if (frac < 0.0)
+        frac = 0.0;
+    if (frac > 1.0)
+        frac = 1.0;
+    double est = low_us + frac * (high_us - low_us);
+    if (max_us > 0.0 && est > max_us)
+        est = max_us;
+    return est;
+}
+
 static inline double kray_hist_quantile_us(const struct kray_layer_hist_t *h, double q)
 {
     if (!h || h->count == 0)
@@ -56,21 +78,8 @@ static inline double kray_hist_quantile_us(const struct kray_layer_hist_t *h, do
             continue;
         uint64_t prev = cum;
         cum += cnt;
-        if ((double)cum >= target) {
-            double low_us = (b == 0) ? 0.0 : (double)(1ULL << (b - 1));
-            double high_us = (b == 0) ? 1.0 : (double)(1ULL << b);
-            if (b == KRAY_HIST_BUCKETS - 1 && max_us > high_us)
-                high_us = max_us;
-            double frac = (target - (double)prev) / (double)cnt;
-            if (frac < 0.0)
-                frac = 0.0;
-            if (frac > 1.0)
-                frac = 1.0;
-            double est = low_us + frac * (high_us - low_us);
-            if (max_us > 0.0 && est > max_us)
-                est = max_us;
-            return est;
-        }
+        if ((double)cum >= target)
+            return kray_hist_interpolate_bucket_us(b, prev, cnt, target, max_us);
     }
     return max_us;
 }
