@@ -1,0 +1,66 @@
+name: Continuous Integration
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - 'release/**'
+
+permissions:
+  contents: read
+
+jobs:
+  offline-quality-and-sanitizers:
+    name: Lint, Offline Suites, BPF Compile & C Sanitizers
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain and linters
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm make shellcheck bpftool \
+            libbpf-dev libelf-dev zlib1g-dev python3 python3-pip
+          python3 -m pip install --break-system-packages ruff
+
+      - name: Static linters (ruff, shellcheck, strict showcase site)
+        run: |
+          ruff check kray playground scripts tests
+          shellcheck install.sh
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/build_site.py --check --strict --json
+
+      - name: Compile BPF modules against host BTF
+        run: |
+          make bpf
+
+      - name: Run full offline unittest and failure-condition suites
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 make test-offline
+          PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest tests/test_failure_conditions.py -v
+
+      - name: Compile and run C/C++ harnesses under ASan + UBSan
+        run: |
+          python3 - <<'PY'
+          import subprocess, tempfile
+          from pathlib import Path
+          from kray.sla.c_templates import FAST_HTTP_SERVER_C, OPENLOOP_GEN_C
+
+          with tempfile.TemporaryDirectory() as td:
+              td_p = Path(td)
+              (td_p / "srv.c").write_text(FAST_HTTP_SERVER_C, encoding="utf-8")
+              (td_p / "gen.c").write_text(OPENLOOP_GEN_C, encoding="utf-8")
+              san = ["-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread"]
+              subprocess.run(["clang", *san, str(td_p / "srv.c"), "-o", str(td_p / "srv")], check=True)
+              subprocess.run(["clang", *san, str(td_p / "gen.c"), "-lm", "-o", str(td_p / "gen")], check=True)
+              for bad_args in (["--rps", "nan"], ["--rps", "inf"], ["--rps", "1e25"], ["--duration", "1e20"], ["--port", "0"]):
+                  res = subprocess.run([str(td_p / "gen"), *bad_args], capture_output=True, text=True, check=False)
+                  assert res.returncode == 2, f"Expected rc=2 for {bad_args}, got {res.returncode}: {res.stderr}"
+          PY
+          clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -pthread tests/native/mock_server.cpp -ldl -o /tmp/mock_server_san
+          clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -fPIC -shared tests/native/libcrypto_mock.cpp -o /tmp/libcrypto_mock_san.so
+          rm -f /tmp/mock_server_san /tmp/libcrypto_mock_san.so

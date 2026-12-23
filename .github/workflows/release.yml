@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   build-linux:
-    name: Build Linux CO-RE Static musl (${{ matrix.arch }})
+    name: Build Linux CO-RE glibc (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -49,7 +49,7 @@ jobs:
           esac
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Build & harden fully static musl CO-RE eBPF daemon in Alpine 3.21 container
+      - name: Build & harden glibc CO-RE eBPF daemon in Rocky Linux 9 container
         run: |
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/work" \
@@ -57,45 +57,52 @@ jobs:
             -w /work \
             -e RELEASE_TAG="${{ steps.meta.outputs.tag }}" \
             -e PKG_ARCH="${{ matrix.arch }}" \
-            alpine:3.21 sh -eu -c '
-              apk add --no-cache \
-                build-base clang llvm make bpftool linux-headers \
-                elfutils-dev zlib-dev zlib-static zstd-dev zstd-static \
-                argp-standalone fts-dev musl-obstack-dev \
+            rockylinux:9 sh -eu -c '
+              dnf install -y dnf-plugins-core
+              dnf config-manager --set-enabled crb
+              dnf install -y \
+                clang llvm gcc make bpftool kernel-headers \
+                elfutils-libelf-devel zlib-devel libzstd-devel \
                 pkgconfig python3 tar gzip binutils git file
-              apk add --no-cache libbpf-dev libbpf-static || apk add --no-cache libbpf-dev || true
-              apk add --no-cache libelf-static || true
+              dnf install -y elfutils-libelf-devel-static zlib-static libzstd-static
 
               mkdir -p /tmp/libbpf-stage/usr/include /tmp/libbpf-stage/usr/lib
-              if [ -f /usr/lib/libbpf.a ]; then
-                echo "Using distro /usr/lib/libbpf.a"
-                cp /usr/lib/libbpf.a /tmp/libbpf-stage/usr/lib/libbpf.a
-                cp -R /usr/include/bpf /tmp/libbpf-stage/usr/include/bpf
-              else
-                echo "Building static libbpf v1.5.0 from source"
-                git clone --depth=1 --branch v1.5.0 https://github.com/libbpf/libbpf.git /tmp/libbpf
-                BUILD_STATIC_ONLY=y make -C /tmp/libbpf/src -j"$(nproc)" install \
-                  DESTDIR=/tmp/libbpf-stage PREFIX=/usr LIBSUBDIR=lib
-              fi
+              git clone --depth=1 --branch v1.5.0 https://github.com/libbpf/libbpf.git /tmp/libbpf
+              BUILD_STATIC_ONLY=y make -C /tmp/libbpf/src -j"$(nproc)" install \
+                DESTDIR=/tmp/libbpf-stage PREFIX=/usr LIBSUBDIR=lib
 
-              EXTRA_LIBS=""
-              for lib in /usr/lib/libargp.a /usr/lib/libfts.a /usr/lib/libobstack.a; do
-                if [ -f "$lib" ]; then
-                  EXTRA_LIBS="$EXTRA_LIBS $lib"
+              ARCH_LIBDIR="/usr/lib64"
+              if [ ! -d "$ARCH_LIBDIR" ]; then
+                ARCH_LIBDIR="/usr/lib"
+              fi
+              for static_archive in "$ARCH_LIBDIR/libelf.a" "$ARCH_LIBDIR/libz.a" "$ARCH_LIBDIR/libzstd.a"; do
+                if [ ! -f "$static_archive" ]; then
+                  echo "ERROR: Missing required static archive $static_archive (fail-closed to keep DT_NEEDED restricted to core glibc)" >&2
+                  exit 1
                 fi
               done
+              ELF_LINK="$ARCH_LIBDIR/libelf.a"
+              ZLIB_LINK="$ARCH_LIBDIR/libz.a"
+              ZSTD_LINK="$ARCH_LIBDIR/libzstd.a"
 
               make clean
+              export C_INCLUDE_PATH="/tmp/libbpf-stage/usr/include${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}"
+              DAEMON_VER="${RELEASE_TAG#v}"
               make tracer_daemon \
-                KRAY_DAEMON_CFLAGS="-static -Wl,-z,noexecstack -I/tmp/libbpf-stage/usr/include" \
-                LIBBPF_LDFLAGS="/tmp/libbpf-stage/usr/lib/libbpf.a /usr/lib/libelf.a /usr/lib/libz.a /usr/lib/libzstd.a $EXTRA_LIBS"
+                KRAY_DAEMON_VERSION="$DAEMON_VER" \
+                BPF_EXTRA_CFLAGS="-I/tmp/libbpf-stage/usr/include" \
+                KRAY_DAEMON_CFLAGS="-fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE -pie -Wl,-z,noexecstack -Wl,-z,relro,-z,now -I/tmp/libbpf-stage/usr/include" \
+                LIBBPF_LDFLAGS="/tmp/libbpf-stage/usr/lib/libbpf.a $ELF_LINK $ZLIB_LINK $ZSTD_LINK"
 
               strip --strip-debug ./tracer_daemon
               file ./tracer_daemon
+              readelf -d ./tracer_daemon
               python3 scripts/verify_release_gate.py elf ./tracer_daemon \
                 --expected-version "$RELEASE_TAG" \
                 --expected-arch "$PKG_ARCH" \
-                --require-stripped
+                --max-glibc 2.34 \
+                --require-stripped \
+                --require-pie
 
               python3 scripts/package_release.py \
                 --version "$RELEASE_TAG" \
@@ -114,7 +121,7 @@ jobs:
           retention-days: 7
 
   build-macos:
-    name: Build macOS Universal CLI
+    name: Build macOS Universal CLI & Offline Quality Gates
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -134,8 +141,11 @@ jobs:
           esac
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Verify installable CLI test suite
-        run: python3 -u tests/test_cli_installable.py -v
+      - name: Verify offline unit, property, quality, security, site, and installable CLI suites
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 make test-offline
+          PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest tests/test_failure_conditions.py -v
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/build_site.py --check --strict --json
 
       - name: Package macOS release archive
         run: |
@@ -199,7 +209,7 @@ jobs:
           test -r /sys/kernel/btf/vmlinux
           mountpoint -q /sys/fs/bpf || sudo mount -t bpf bpf /sys/fs/bpf
 
-      - name: Verify install/upgrade/tamper/uninstall E2E + ELF hardening
+      - name: Verify install/upgrade/tamper/uninstall E2E + glibc ELF hardening
         run: |
           python3 scripts/verify_release_gate.py install-e2e \
             --dist-dir release-assets \
@@ -224,24 +234,24 @@ jobs:
           test ! -e /tmp/kray-kernel-gate/bin/kray-daemon
 
   verify-linux-distros:
-    name: Gate — Cross-Distro Container Install (${{ matrix.label }})
+    name: Gate — Cross-Distro glibc Container Install (${{ matrix.label }})
     runs-on: ubuntu-24.04
     needs: [build-linux]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: Alpine 3.21 (musl/busybox/wget)
-            image: alpine:3.21
-            setup: "apk add --no-cache python3 binutils"
-            extra_flags: "--expect-downloader wget"
+          - label: Rocky Linux 9 (glibc 2.34/bash/Py3.9)
+            image: rockylinux:9
+            setup: "dnf install -y python3 binutils"
+            extra_flags: "--expect-downloader curl"
           - label: Debian 12 slim (glibc 2.36/dash/Py3.11)
             image: debian:12-slim
             setup: "apt-get update && apt-get install -y --no-install-recommends python3 curl binutils ca-certificates"
             extra_flags: "--expect-downloader curl"
-          - label: Rocky Linux 9 (glibc 2.34/bash/Py3.9)
-            image: rockylinux:9
-            setup: "dnf install -y python3 binutils"
+          - label: Ubuntu 24.04 (glibc 2.39/dash/Py3.12)
+            image: ubuntu:24.04
+            setup: "apt-get update && apt-get install -y --no-install-recommends python3 curl binutils ca-certificates"
             extra_flags: "--expect-downloader curl"
     steps:
       - name: Checkout repository
@@ -271,7 +281,7 @@ jobs:
         run: |
           python3 -c "from pathlib import Path; from scripts.package_release import write_checksums_file; print(write_checksums_file(Path('release-assets')).read_text())"
 
-      - name: Run install-e2e and ELF hardening gate inside ${{ matrix.image }}
+      - name: Run install-e2e and glibc ELF hardening gate inside ${{ matrix.image }}
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           DISTRO_SETUP: ${{ matrix.setup }}
@@ -394,7 +404,8 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh -s -- --uninstall --user
           \`\`\`
 
-          Linux \`kray-daemon\` binaries (\`amd64\` / \`arm64\`) are built on Alpine Linux 3.21 with \`musl -static -Wl,-z,noexecstack\` (\`strip --strip-debug\`, 0 shared libraries) and verified pre-publish on real \`amd64\`/\`arm64\` Linux kernels + Alpine/Debian/Rocky Linux containers + macOS.
+          Linux \`kray-daemon\` binaries (\`amd64\` / \`arm64\`) are built on Rocky Linux 9 against **GNU C Library (\`glibc 2.34+\`)** with embedded static \`libbpf.a\` and \`-Wl,-z,noexecstack -Wl,-z,relro,-z,now\` (\`strip --strip-debug\`), and verified against Rocky Linux 9, Debian 12, and Ubuntu 24.04 \`glibc\` containers plus macOS CLI.
+          Note: Host kernel must provide \`/sys/kernel/btf/vmlinux\` and compatible \`skb:kfree_skb\`/\`tcp_recvmsg\` hooks (full local 100-lab & SLA benchmarks were measured on Rocky Linux 9.8 \`5.14.0-687.10.1.el9_8.0.1.aarch64\`).
 
           Verify build provenance with GitHub CLI:
           \`\`\`bash

@@ -17,21 +17,21 @@ VM_DIR ?= ebpf-wire-to-code-tracer
 CLANG_BPF := $(shell if [ -x "/opt/homebrew/opt/llvm/bin/clang" ]; then echo "/opt/homebrew/opt/llvm/bin/clang"; else command -v clang 2>/dev/null || echo clang; fi)
 
 UNAME_S := $(shell uname -s)
-ifeq ($(UNAME_S),Linux)
-DETECTED_ARCH := $(shell uname -m | sed 's/x86_64/x86/;s/amd64/x86/;s/aarch64/arm64/;s/riscv64/riscv/;s/ppc64le/powerpc/')
-else
-DETECTED_ARCH := arm64
-endif
+DETECTED_ARCH := $(shell uname -m | sed 's/x86_64/x86/;s/amd64/x86/;s/aarch64/arm64/;s/arm64/arm64/;s/riscv64/riscv/;s/ppc64le/powerpc/')
 ARCH ?= $(DETECTED_ARCH)
 TARGET_ARCH ?= -D__TARGET_ARCH_$(ARCH)
 
 ROOT_DIR := $(shell pwd)
 REF_BTF_DIR := $(ROOT_DIR)/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers
+ifeq ($(ARCH),arm64)
 VMLINUX_DIR := $(if $(wildcard $(REF_BTF_DIR)/vmlinux.h),$(REF_BTF_DIR),$(ROOT_DIR))
+else
+VMLINUX_DIR := $(ROOT_DIR)
+endif
 VMLINUX_H := $(VMLINUX_DIR)/vmlinux.h
 
 BPF_CFLAGS := -target bpf -mcpu=v3 $(TARGET_ARCH) -DKRAY_BPF_CORE -O2 -g \
-              -I$(ROOT_DIR) -I$(VMLINUX_DIR) -Wframe-larger-than=320 -Wall -Werror
+              -I$(ROOT_DIR) -I$(VMLINUX_DIR) $(BPF_EXTRA_CFLAGS) -Wframe-larger-than=320 -Wall -Werror
 
 ifeq ($(UNAME_S),Darwin)
     DYLIB_EXT := dylib
@@ -43,9 +43,10 @@ else
     LINUX_BINS := tracer_daemon test_progs
 endif
 
-.PHONY: all clean bpf skeleton test vmtest vmtest-load help install install-cli install-daemon uninstall release-dist
+.PHONY: all clean bpf skeleton test test-offline test-standalone vmtest vmtest-load help install install-cli install-daemon uninstall release-dist
 
-KRAY_DAEMON_CFLAGS ?=
+KRAY_DAEMON_VERSION ?= 2.0.4
+KRAY_DAEMON_CFLAGS ?= -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE -pie -Wl,-z,noexecstack -Wl,-z,relro,-z,now
 LIBBPF_LDFLAGS ?= -lbpf -lelf -lz
 
 PREFIX ?= /usr/local
@@ -53,6 +54,7 @@ BINDIR := $(DESTDIR)$(PREFIX)/bin
 LIBDIR := $(DESTDIR)$(PREFIX)/lib/kray
 COMPDIR_ZSH := $(DESTDIR)$(PREFIX)/share/zsh/site-functions
 COMPDIR_BASH := $(DESTDIR)$(PREFIX)/share/bash-completion/completions
+COMPDIR_FISH := $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d
 
 PROGS_SRCS := $(wildcard progs/*.h) $(wildcard progs/*.bpf.c)
 
@@ -63,7 +65,7 @@ bpf: tracer_kernel_bpf.o
 $(ROOT_DIR)/vmlinux.h:
 	@if [ ! -r /sys/kernel/btf/vmlinux ]; then \
 		echo "Error: Neither $(REF_BTF_DIR)/vmlinux.h nor /sys/kernel/btf/vmlinux is readable." >&2; \
-		echo "Hint: Run on a BTF-enabled Linux 5.8+ kernel (CONFIG_DEBUG_INFO_BTF=y) or provide REF_BTF_DIR." >&2; \
+		echo "Hint: Run on a BTF-enabled Linux 5.15+ (or RHEL/Rocky 9 5.14+ backport) kernel (CONFIG_DEBUG_INFO_BTF=y) or provide REF_BTF_DIR." >&2; \
 		exit 1; \
 	fi
 	@if [ -z "$(BPFTOOL)" ] || { [ ! -x "$(BPFTOOL)" ] && ! command -v "$(BPFTOOL)" >/dev/null 2>&1; }; then \
@@ -104,7 +106,7 @@ progs-skeletons:
 	$(MAKE) -C progs all
 
 tracer_daemon: daemon/tracer_daemon.c tracer_kernel.skel.h $(wildcard daemon/*.h) $(PROGS_SRCS)
-	$(CC) -O2 -g -Wall -Werror -I$(ROOT_DIR) $(KRAY_DAEMON_CFLAGS) $< $(LIBBPF_LDFLAGS) -o $@
+	$(CC) -O2 -g -Wall -Werror -DKRAY_DAEMON_VERSION=\"$(KRAY_DAEMON_VERSION)\" -I$(ROOT_DIR) $(KRAY_DAEMON_CFLAGS) $< $(LIBBPF_LDFLAGS) -o $@
 
 test_progs: tests/native/test_progs.c tracer_kernel.skel.h progs-skeletons
 	$(CC) -O2 -g -Wall -Werror -I$(ROOT_DIR) $< $(LIBBPF_LDFLAGS) -lpthread -o $@
@@ -123,8 +125,26 @@ sim-lib: libtracer_kernel_sim.$(DYLIB_EXT)
 libtracer_kernel_sim.$(DYLIB_EXT): tests/native/kernel_sim_harness.c progs/tracer_kernel.c tests/native/mock_bpf_runtime.h daemon/daemon_hist.h $(PROGS_SRCS)
 	$(CC) -std=gnu11 -O2 -Wall -Werror -I$(ROOT_DIR) -fPIC $(SHLIB_FLAGS) $< -o $@
 
-test: all
-	python3 -m unittest discover -s tests -p "test_*.py" -v
+test-offline: sim-lib mock-binaries
+	PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest \
+		tests/test_unit_abi_proto_symbolicator.py \
+		tests/test_unit_runtime_gateway_correlator.py \
+		tests/test_unit_transport_and_sla.py \
+		tests/test_round5_security_regressions.py \
+		tests/test_property_and_regression.py \
+		tests/test_cli_installable.py \
+		tests/test_showcase_site.py \
+		tests/test_advanced_quality.py \
+		tests/test_failure_conditions.py \
+		tests/test_audit_remediations.py -v
+
+test-standalone: sim-lib mock-binaries
+	PYTHONDONTWRITEBYTECODE=1 python3 -B tests/test_failure_conditions.py
+	PYTHONDONTWRITEBYTECODE=1 python3 -B tests/test_live_packets.py
+	PYTHONDONTWRITEBYTECODE=1 python3 -B tests/test_verification_suite.py
+
+test: all test-standalone
+	PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p "test_*.py" -v
 
 vmtest:
 	./bin/kray run-all
@@ -145,7 +165,7 @@ vmtest-daemon:
 	./bin/kray trace --demo -d 3
 
 install-cli:
-	install -d "$(BINDIR)" "$(LIBDIR)/kray" "$(COMPDIR_ZSH)" "$(COMPDIR_BASH)"
+	install -d "$(BINDIR)" "$(LIBDIR)/kray" "$(COMPDIR_ZSH)" "$(COMPDIR_BASH)" "$(COMPDIR_FISH)"
 	rm -rf "$(LIBDIR)/kray"
 	mkdir -p "$(LIBDIR)/kray"
 	cp -R kray/. "$(LIBDIR)/kray/"
@@ -154,6 +174,7 @@ install-cli:
 	install -m 0755 bin/kray "$(BINDIR)/kray"
 	"$(BINDIR)/kray" completion zsh > "$(COMPDIR_ZSH)/_kray"
 	"$(BINDIR)/kray" completion bash > "$(COMPDIR_BASH)/kray"
+	"$(BINDIR)/kray" completion fish > "$(COMPDIR_FISH)/kray.fish"
 	@echo "[+] Installed kray CLI to $(BINDIR) (lib: $(LIBDIR))"
 
 install-daemon:
