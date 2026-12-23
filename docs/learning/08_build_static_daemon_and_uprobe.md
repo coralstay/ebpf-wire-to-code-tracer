@@ -1,75 +1,85 @@
-# [제작하기 08] 정적 사용자 공간 C 데몬 (musl -static)과 ARM64 안전 Uprobe 제작하기
+# [제작하기 08] GNU C Library (glibc) 사용자 공간 C 데몬과 ARM64 안전 Uprobe 따라치기
 
-> **학습 단계**: **Stage 3 · 제작하기 (2/3장 · 전체 8/9장)** — 커널 스켈레톤(`tracer_kernel.skel.h`)을 적재해 이벤트를 소비하는 사용자 공간 C 데몬(`daemon/`)의 핵심 5대 메커니즘(적재 전 autoload 프루닝 · `cgroup v2` 저메모리 축소 · AArch64 `dmb ishld` 링버퍼 소비 · `.eh_frame` 예외 안전 Uprobe · `musl -static` 무의존 정적 빌드)과 네이티브 C 검증기 테스트(`test_progs.c`) 제작 방법을 다룹니다.
->
-> **이전 장**: [[제작하기 07] 커널 Extended Berkeley Packet Filter (eBPF) 프로브와 맵 직접 설계·빌드하기](07_build_kernel_bpf_probe_and_maps.md) · **다음 장**: [[제작하기 09] 무의존 Python 제어 평면과 4중 검증 게이트 직접 구축하기](09_build_python_cli_and_verification_gates.md)
+> 학습 단계: Stage 3 · 제작하기 (2/3장 · 전체 8/9장) — 커널 스켈레톤(tracer_kernel.skel.h)을 적재해 링버퍼 이벤트를 소비하는 daemon/ 아래 7개 C 파일(3,243줄)을 의존성 순서대로 따라치고, GNU C Library (glibc 2.34+) 빌드·ELF 하드닝 게이트·tests/native/ 5개 파일까지 직접 검증합니다.
 
----
-
-## 1. 데몬 모듈 분해 구조 (`daemon/` — 7개 파일)
-
-| 파일 | 단일 책임 (Single Responsibility) | 핵심 심볼 |
-| :--- | :--- | :--- |
-| [`daemon/tracer_daemon.c`](../../daemon/tracer_daemon.c) | 옵션 파싱(`getopt_long`), 맵 크기 조정, `autoload` 프루닝, 스켈레톤 적재·폴링·탈착 루프 | `apply_bpf_map_sizing`, `apply_bpf_autoload_filters`, `attach_optional_uprobes`, `main` |
-| [`daemon/daemon_types.h`](../../daemon/daemon_types.h) | 설정 상태, 저메모리 플래그, 원자적 종료·통계 카운터, 9슬롯 계층 요약(`L5` vs `L7 App Gap`) | `s_cgroup_low_headroom`, `KRAY_STAT_SLOT_APP_GAP`, `KRAY_RINGBUF_DEFAULT_MB` |
-| [`daemon/daemon_preflight.h`](../../daemon/daemon_preflight.h) | 권한(`CAP_BPF`/`CAP_PERFMON`/`CAP_NET_ADMIN`), BTF, `/sys/fs/bpf`, `cgroup v2` 메모리 여유분 사전 점검 | `check_system_prerequisites`, `check_cgroup_v2_memory_headroom` |
-| [`daemon/daemon_elf_ehframe.h`](../../daemon/daemon_elf_ehframe.h) | ELF `.symtab`/`.dynsym` 심볼 오프셋 해석, AArch64 `.eh_frame` FDE 경계 분석 및 하드웨어 `RET`/`RETAA`/`RETAB` 오프셋 스캔 | `resolve_elf_symbol_offset`, `collect_elf_func_ret_offsets`, `scan_aarch64_ret_offsets` |
-| [`daemon/daemon_sweeper.h`](../../daemon/daemon_sweeper.h) | tracefs `r2048` `kretprobe` 풀 등록(`nmissed == 0`), 30초 TTL 고아 플로우 청소, XDP 해제 | `kray_attach_kernel_program`, `sweep_stale_flows`, `flush_orphan_xdp` |
-| [`daemon/daemon_hist.h`](../../daemon/daemon_hist.h) | Always-On `7×32` `log2(µs)` Per-CPU 히스토그램 합산, `p50/p95/p99/p999` 보간 및 JSON 포맷 | `kray_hist_aggregate_percpu`, `kray_hist_format_json_line` |
-| [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h) | AArch64 `__ATOMIC_ACQUIRE` 링버퍼 소비, ANSI/JSON Lines 포맷, 9슬롯 판정 & 히스토그램 표 출력 | `__atomic_thread_fence`, `kray_print_always_on_hist_table`, `print_always_on_kernel_histogram` |
+**이전 장**: [[제작하기 07] 커널 eBPF 프로브와 맵 12개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md) · **다음 장**: [[제작하기 09] 무의존 Python 제어 평면 84개 파일과 자동 검증 게이트 전체 따라치기](09_build_python_cli_and_verification_gates.md)
 
 ---
 
-## Step 1. 적재 전 `autoload` 프루닝과 `cgroup v2` 저메모리 축소 순서
+## 1. 따라치기 설계도 (`Why · How · Verify · Limit`)
 
-`libbpf` 스켈레톤은 반드시 **`open()` → 크기·autoload 조정 → `load()` → `attach()`** 순서를 지켜야 합니다(`load()` 이후에는 맵 크기와 검증기 비용을 되돌릴 수 없습니다).
+- **왜 사용자 공간 C 데몬이 별도로 필요한가 (Why)**: `libbpf` 스켈레톤 적재, `bpf_program__set_autoload` 프루닝, `cgroup v2` 저메모리 맵 크기 조정, `tracefs` `r2048:` `kretprobe` 등록, `ELF` `.symtab`/`.dynsym`/`.eh_frame` 파싱, 고속 링버퍼 소비는 파이썬 인터프리터가 아닌 저오버헤드 C 바이너리가 맡아야 합니다.
+- **어떻게 구성되는가 (How)**: [`daemon/tracer_daemon.c`](../../daemon/tracer_daemon.c#L19-L22)는 4개 헤더(`daemon_types.h`, `daemon_preflight.h`, `daemon_sweeper.h`, `daemon_formatter.h`)를 직접 포함하며, `daemon_preflight.h`([`#L246`](../../daemon/daemon_preflight.h#L246))가 `daemon_elf_ehframe.h`를, `daemon_formatter.h`([`#L17`](../../daemon/daemon_formatter.h#L17))가 `daemon_hist.h`를 전이 포함해 단일 번역 단위로 `glibc` 바이너리 `tracer_daemon`(`kray-daemon`)을 컴파일합니다.
+- **무엇으로 확인하는가 (Verify)**: `make tracer_daemon` (`-O2 -g -Wall -Werror -Wl,-z,noexecstack -Wl,-z,relro,-z,now`), `scripts/verify_release_gate.py elf`, `sudo ./test_progs all`.
+- **적용 경계 (Limit)**: 데몬 자체는 리눅스 전용입니다(`macOS`에서는 컴파일 대상에서 제외되며, `daemon_hist.h`만 `libtracer_kernel_sim.dylib`에서 재사용됩니다). 릴리스 아티팩트는 `Rocky Linux 9` `glibc 2.34+` 기준이며 순정 `Alpine (musl)`에서는 직접 실행되지 않습니다.
 
-```c
-/* daemon/tracer_daemon.c 실제 생명주기 패턴 (configure_bpf_maps_and_autoload 래퍼 경유) */
-struct tracer_kernel_bpf *skel = tracer_kernel_bpf__open();
-/* 1) cgroup v2 가용 메모리 < 64 MiB면 링버퍼 <= 2 MiB(기본 1 MiB) + 8개 LRU 2048 축소 */
-apply_bpf_map_sizing(skel);
-/* 2) -i/-b/-L 옵션에 따라 불필요한 프로브는 검증기 로드 자체를 생략(RCU 탈착 시간 단축) */
-apply_bpf_autoload_filters(skel, uprobe_offset_cnt, &skipped_sched);
-/* 3) 커널 CO-RE 재배치 + Verifier 검증 적재 */
-tracer_kernel_bpf__load(skel);
+---
+
+## 2. `daemon/` 7개 파일 전체 따라치기 순서
+
+| 순서 | 파일 | 줄 수 | 선행 의존 파일 | 따라치며 익힐 핵심 메커니즘 |
+| :-: | :--- | :-: | :--- | :--- |
+| **Step 1** | [`daemon/daemon_hist.h`](../../daemon/daemon_hist.h) | 157 | `progs/kray_common.h` (`KRAY_USER_DAEMON`) | [`kray_hist_layer_label`](../../daemon/daemon_hist.h#L26)과 [`kray_hist_quantile_us`](../../daemon/daemon_hist.h#L40)로 32개 `log2(us)` 버킷 경계 선형 보간을 수행하는 순수 C 헤더. 시뮬레이터에서도 단독 테스트 가능 |
+| **Step 2** | [`daemon/daemon_types.h`](../../daemon/daemon_types.h) | 164 | `progs/kray_common.h`, `tracer_kernel.skel.h` | 전역 `config` 구조체, `volatile sig_atomic_t exiting`, 시그널 핸들러, 버전·아키텍처 매크로(`KRAY_DAEMON_VERSION`, `KRAY_BUILD_ARCH`), `<sysexits.h>` 종료 코드 |
+| **Step 3** | [`daemon/daemon_elf_ehframe.h`](../../daemon/daemon_elf_ehframe.h) | 763 | `daemon_types.h` | `libelf` 기반 [`resolve_elf_symbol_offset`](../../daemon/daemon_elf_ehframe.h#L57)(`.symtab`/`.dynsym` 해석 · `STT_FUNC`·`SHN_LORESERVE` 검증), `DWARF` `.eh_frame` CIE/FDE 파서, [`scan_aarch64_ret_offsets`](../../daemon/daemon_elf_ehframe.h#L639) ARM64 `RET` 스캐너 |
+| **Step 4** | [`daemon/daemon_preflight.h`](../../daemon/daemon_preflight.h) | 248 | `daemon_types.h`, `daemon_elf_ehframe.h` | [`has_ebpf_capabilities`](../../daemon/daemon_preflight.h#L22), [`inspect_cgroup_v2_memory_limit`](../../daemon/daemon_preflight.h#L104), [`check_system_prerequisites`](../../daemon/daemon_preflight.h#L196)로 권한(`CAP_SYS_ADMIN` 또는 `CAP_BPF+CAP_PERFMON+CAP_NET_ADMIN`)·BTF·`cgroup v2` 저메모리 판정 |
+| **Step 5** | [`daemon/daemon_sweeper.h`](../../daemon/daemon_sweeper.h) | 261 | `daemon_types.h` | 30초 TTL 고아 플로우 정리([`sweep_stale_flows`](../../daemon/daemon_sweeper.h#L25)), `tracefs` `kprobe_events` `r2048:` 등록·부착·해제([`kray_attach_kernel_program`](../../daemon/daemon_sweeper.h#L161), [`kray_cleanup_kretprobe_registry`](../../daemon/daemon_sweeper.h#L226)) |
+| **Step 6** | [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h) | 695 | `daemon_types.h`, `daemon_hist.h` | 링버퍼 콜백 [`handle_event`](../../daemon/daemon_formatter.h#L412), `fflush(stdout)` 파이프 종료 감지, 드롭 카운터 추적, `0x02` 플래그 계층 분리, Uprobe 진입 전용 속도 제한기, JSON Lines(`-j`) 및 [`print_always_on_kernel_histogram`](../../daemon/daemon_formatter.h#L654) |
+| **Step 7** | [`daemon/tracer_daemon.c`](../../daemon/tracer_daemon.c) | 955 | 위 6개 헤더 전부 | [`parse_cli_args`](../../daemon/tracer_daemon.c#L309), [`apply_bpf_map_sizing`](../../daemon/tracer_daemon.c#L445), [`apply_bpf_autoload_filters`](../../daemon/tracer_daemon.c#L501), [`attach_kernel_programs`](../../daemon/tracer_daemon.c#L600), [`cleanup_daemon_state`](../../daemon/tracer_daemon.c#L788) 전체 수명 주기 |
+
+---
+
+## 3. 데몬 수명 주기 7단계 코드 흐름 (`daemon/tracer_daemon.c`)
+
+`tracer_daemon.c`를 따라칠 때는 아래 7단계가 어떤 순서로 실행되고 종료 시 역순으로 정리되는지 확인해야 합니다.
+
+```text
+1. parse_cli_args()           -- getopt_long(":p:t:L:..."), 잘못된 인자는 EX_USAGE(64)
+2. check_system_prerequisites -- 권한(EX_NOPERM=77), BTF, cgroup v2 저메모리 점검
+3. tracer_kernel_bpf__open()  -- 스켈레톤 열기 (아직 커널 적재 전)
+4. apply_bpf_map_sizing()     -- cgroup 저메모리 시 링버퍼(1 MiB) 및 LRU 맵 축소
+   apply_bpf_autoload_filters -- -L/-i/-b 미사용 프로브를 적재 전 set_autoload(false) 프루닝
+5. tracer_kernel_bpf__load()  -- 커널 검증기 통과 및 맵 생성
+6. attach_kernel_programs()   -- kretprobe는 tracefs r2048:, XDP는 -i 지정 시만, Uprobe는 .eh_frame RET
+7. ring_buffer__poll() 루프   -- SIGPIPE 무시, SIGINT/SIGTERM/duration/max-events 시 cleanup_daemon_state()
 ```
 
 ---
 
-## Step 2. AArch64 약한 메모리 순서(`dmb ishld`)와 `.eh_frame` 안전 Uprobe
+## 4. `GNU C Library (glibc 2.34+)` 빌드 및 ELF 하드닝 검증
 
-1. **AArch64 링버퍼 소비 배리어**: [`daemon/daemon_formatter.h`](../../daemon/daemon_formatter.h#L417)에서 링버퍼 이벤트 콜백 진입 시 `__atomic_thread_fence(__ATOMIC_ACQUIRE)`를 배치해 `aarch64` 기계어에 `dmb ishld`가 생성되도록 보장합니다.
-2. **AArch64 예외 안전 복귀 Uprobe**: ARM64에서는 일반 `uretprobe`가 Link Register(`X30`)를 트램펄린으로 바꿔 C++ 예외 언와인딩 시 `SIGABRT`를 일으킬 수 있습니다. 이를 막기 위해 [`collect_elf_func_ret_offsets`](../../daemon/daemon_elf_ehframe.h#L684)가 `.symtab`/`.dynsym` 또는 `.eh_frame` FDE에서 대상 함수 경계를 구하고, [`scan_aarch64_ret_offsets`](../../daemon/daemon_elf_ehframe.h#L638)로 `RET`/`RETAA`/`RETAB` 기계어 오프셋을 스캔해 [`attach_optional_uprobes`](../../daemon/tracer_daemon.c#L672)가 [`trace_uprobe_ret_insn`](../../progs/tracer_l7_uprobe.bpf.c#L260)을 직접 부착합니다 *(적용 경계: 네이티브 ELF 실행 파일·`.so` 전용이며, 초당 `10,000`건 초과 시 커널 적응형 속도 제한기가 1초 동안 억제합니다)*.
-
----
-
-## Step 3. 네이티브 빌드 · ARM64 `dmb` 디스어셈블리 · `test_progs` 검증기 테스트 실습
+### 로컬 리눅스 빌드 (`Makefile`)
 
 ```bash
-# 1) ebpf-wire-to-code-tracer 가상 머신에서 tracer_daemon 및 test_progs 빌드
-ssh ebpf-wire-to-code-tracer 'cd ~/ebpf-wire-to-code-tracer && make tracer_daemon test_progs'
-
-# 2) 빌드된 ARM64 바이너리에 실제 dmb ishld 메모리 배리어가 포함되었는지 디스어셈블리 검증
-ssh ebpf-wire-to-code-tracer 'cd ~/ebpf-wire-to-code-tracer && objdump -d tracer_daemon | grep -m 3 dmb'
-
-# 3) 7계층 네이티브 C BPF 검증기·맵 공유 셀프테스트(tests/native/test_progs.c) 전량 실행
-ssh ebpf-wire-to-code-tracer 'cd ~/ebpf-wire-to-code-tracer && sudo ./test_progs all'
+make tracer_daemon
+./tracer_daemon --version
+readelf -d ./tracer_daemon | grep NEEDED
+readelf -lW ./tracer_daemon | grep -E 'GNU_STACK|GNU_RELRO'
+python3 -B scripts/verify_release_gate.py elf ./tracer_daemon --allow-system-libs
 ```
 
----
+### 릴리스 컨테이너 빌드 (`.github/workflows/release.yml` — `Rocky Linux 9` `glibc 2.34`)
 
-## Step 4. 릴리스용 무의존 `musl -static` 정적 바이너리 빌드 및 ELF 하드닝 검증
-
-사용자 공간 공유 라이브러리(`glibc`) 버전 충돌을 없애기 위해 릴리스 파이프라인([`.github/workflows/release.yml`](../../.github/workflows/release.yml#L54-L93))은 Alpine 3.21 컨테이너에서 다음 플래그로 정적 링크합니다 *(단, 사용자 공간 `musl` 정적 링크는 커널 eBPF 적재 호환성과 별개이며, 커널 측 `rx_sk`/BTF 요건을 충족해야 합니다. 로컬 실커널 검증은 Rocky Linux 9.8 가상 머신 `ebpf-wire-to-code-tracer` 1대 기준이며 Ubuntu는 미검증)*:
+릴리스 파이프라인은 `rockylinux:9` 컨테이너에서 `libbpf.a`, `libelf.a`, `libz.a`, `libzstd.a`를 필수 정적 내장(어느 하나라도 없으면 실패 닫힘)하고, C 런타임(`libc.so.6`)만 `glibc`에 동적 링크한 뒤 아래 게이트를 통과시킵니다.
 
 ```bash
-# 릴리스 파이프라인 표준 정적 빌드 플래그 (공유 라이브러리 0개 · 비실행 스택 · 디버그 심볼 스트립)
-make tracer_daemon \
-  KRAY_DAEMON_CFLAGS="-static -Wl,-z,noexecstack -I/tmp/libbpf-stage/usr/include" \
-  LIBBPF_LDFLAGS="/tmp/libbpf-stage/usr/lib/libbpf.a /usr/lib/libelf.a /usr/lib/libz.a /usr/lib/libzstd.a $EXTRA_LIBS"
-strip --strip-debug ./tracer_daemon
+# 릴리스 게이트 기준: libc.so.6 필수, musl 0건, GLIBC <= 2.34, GNU_STACK RW(NX), .debug_info 0건
+python3 -B scripts/verify_release_gate.py elf ./tracer_daemon \
+  --expected-version v2.0.4 \
+  --expected-arch arm64 \
+  --max-glibc 2.34 \
+  --require-stripped
 ```
-- **하드닝 자동 게이트 ([`scripts/verify_release_gate.py`](../../scripts/verify_release_gate.py))**: `.dynamic` 섹션(`PT_DYNAMIC` 프로그램 헤더) `0`개(완전 정적), `GNU_STACK` `RW`(실행 불가 스택, `RWE` 금지), 디버그 섹션 스트립 완료를 ELF 헤더 파싱으로 검증합니다.
 
-이제 마지막 [[제작하기 09] 무의존 Python 제어 평면과 4중 검증 게이트 직접 구축하기](09_build_python_cli_and_verification_gates.md)에서 이 정적 데몬을 로컬·원격에서 제어하고 회귀를 차단하는 제어 평면과 자동 검증 체계를 완성합니다.
+### 네이티브 C 하네스·목업·검증기 따라치기 (Phase 3 — `tests/native/` 5개 파일 + 루트 `Makefile`)
+
+`progs/`(7장)와 `daemon/`(8장)이 모두 완성되었으므로, 이제 루트 [`Makefile`](../../Makefile)과 `tests/native/` 5개 파일([`mock_bpf_runtime.h`](../../tests/native/mock_bpf_runtime.h) → [`kernel_sim_harness.c`](../../tests/native/kernel_sim_harness.c) → [`libcrypto_mock.cpp`](../../tests/native/libcrypto_mock.cpp) → [`mock_server.cpp`](../../tests/native/mock_server.cpp) → [`test_progs.c`](../../tests/native/test_progs.c))을 작성하고 빌드·검증합니다.
+
+```bash
+make sim-lib mock-binaries
+make test_progs && sudo ./test_progs all
+```
+
+`test_progs.c`는 6개 마이크로 모듈 스켈레톤과 합본 스켈레톤을 커널에 직접 올려 검증기·맵 공유를 점검합니다.
+
+다음 [[제작하기 09] 무의존 Python 제어 평면 84개 파일과 자동 검증 게이트 전체 따라치기](09_build_python_cli_and_verification_gates.md)에서는 파이썬 제어 평면(`kray/` 83 `.py` + `bin/kray`), 스크립트(`scripts/` 8개), 테스트(`tests/` 14개) 전체를 순환 의존성 없이 바닥부터 쌓아 올립니다.

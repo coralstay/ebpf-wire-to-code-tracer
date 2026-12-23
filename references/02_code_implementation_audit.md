@@ -1,0 +1,47 @@
+---
+title: code-implementation-audit
+description: 'ebpf-wire-to-code-tracer 전 서브시스템 무맥락 구현 검증 결과 및 결함 수정 추적 원장'
+authors: [coralstay, ai-antigravity]
+license: GPL-2.0-only
+status: active
+created_date: '2026-12-23'
+updated_date: '2026-12-23'
+---
+
+# 전 서브시스템 코드 구현 검증 및 결함 수정 원장
+
+## 1. 서브시스템별 구현 성숙도 요약 (라운드 32 기준 실측)
+
+| 계층 | 경로 | 실제 파일 / 줄 수 | 구현 상태 | 조치 결과 및 잔여 적용 경계 |
+| :--- | :--- | :---: | :---: | :--- |
+| **커널 계측 평면** | [`progs/`](../progs/) | 12파일 / 5,033줄 | **실구현 · 하드닝 완료** | Round 26·30에서 XDP ARP 직접 `__builtin_memcpy`, `kfree_skb` 조기 반환 포함 `skb_egress_map` 삭제, outbound UDP `target_port` 및 TCP/UNIX 하이재킹 차단, `MSG_PEEK` 소켓 역할 선행 필터·`req_id==0 && call_depth==0` 가드, `cleanup_completed_tcp_sendmsg` 부모/원본 `call_depth==0` 가드, 핸드오프 `last_stage_ts` 초기화, 스로틀 시 `deferred_uprobe_mask` 비트 정리, `u64` 언더플로 가드 반영. *잔여 경계*: `rx_sk`(Linux 6.11+ / RHEL 9.5+ 백포트) + `tcp_recvmsg` `PARM5`(<5.19) 조합으로 비수정 원형은 RHEL/Rocky 9.5–9.8 기준, `M:N` 미지원(`ADR-02 Proposed`) |
+| **C 사용자 데몬** | [`daemon/`](../daemon/) | 7파일 / 3,243줄 | **실구현 · 하드닝 완료** | Round 27·30에서 `SIGPIPE` 무시 + `sigaction` + `fflush(stdout)` 파이프 종료 시 `exiting = 1` 설정, `volatile sig_atomic_t exiting`, `CAP_BPF+CAP_PERFMON+CAP_NET_ADMIN` 검사, `errno` 보존(`last_err`) + `nanosleep`, `0x02` 플래그 계층 마스크, 드롭 언더플로 차단, uprobe 진입 전용 속도 제한, ELF `STT_FUNC`/`SHN_LORESERVE`/unsigned `.eh_frame` `pc_range`, `INT32_MAX` PID 상한·`EX_SOFTWARE`·`KRAY_BUILD_ARCH` 반영 |
+| **파이썬 제어 평면** | [`kray/`](../kray/) + [`bin/kray`](../bin/kray) | 84파일 / 24,820줄 | **실구현 · 순환 의존성 0건** | Round 09·14·28–30에서 Python 3.15 `ctypes.LittleEndianStructure` 자연 정렬(경고 0건), `importlib` `sre_parse` 호환, 빈 경로 `cwd` 차단, MCP `default_mode` 보존, `kray-daemon` 프로세스명 인식, `compute_final_drop_count` 통합, DNS 포트 53 및 portless iSCSI vs WebSocket 오탐 차단, `sudo` 자식 안전 종료, `scorecard_renderer.py` `MEASURED (Overhead Warning)`·`RFC 3393`·CC<=12 적합도 준수 반영 |
+| **빌드·릴리스·스크립트** | [`Makefile`](../Makefile), [`progs/Makefile`](../progs/Makefile), [`Dockerfile`](../Dockerfile), [`pyproject.toml`](../pyproject.toml), [`install.sh`](../install.sh), [`.github/workflows/release.yml`](../.github/workflows/release.yml), [`scripts/`](../scripts/) (8파일) | 14파일 | **`glibc 2.34+` 전환 완료** | Round 06–10·29에서 `rockylinux:9` `glibc 2.34+` + 정적 아카이브(`libbpf.a`/`libelf.a`/`libz.a`/`libzstd.a`) 실패 닫힘 빌드, `verify_release_gate.py elf` `musl` 차단·`GLIBC <= 2.34` 실패 닫힘·`LC_ALL=C` 고정·Linux `readelf` 부재 실패 닫힘, `progs/Makefile` `ARCH=arm64` `vmlinux.h` 가드, `Makefile` `test-offline`/`test-standalone`·fish 자동완성 반영 |
+| **테스트·플레이그라운드** | [`tests/`](../tests/) (`14` `.py` + `native/` `5` + `e2e_tapes/` `1` = `20`파일), [`playground/`](../playground/) (`5` `.py` + `README.md` = `6`파일) | 26파일 | **회귀 검증 보강 완료** | Round 11·28–30에서 `test_property_and_regression.py:1385` C 하네스 인자 순서 교정, `playground/catalog_1000.py` `--proto` 50건 및 IPv6 `jhash` 오기 제거, 전체 테스트 파일의 개발자 로컬 절대경로(`file:///Users/<home>/...`) 0건화, `test_f20` 회귀 테스트 추가 |
+
+## 2. 고도화 라운드별 결함 수정 추적표
+
+| 결함 ID | 위치 | 문제 요약 | 심각도 | 조치 상태 | 수정 라운드 |
+| :---: | :--- | :--- | :---: | :---: | :---: |
+| **D-01** | [`.github/workflows/release.yml`](../.github/workflows/release.yml), [`scripts/verify_release_gate.py`](../scripts/verify_release_gate.py), [`tests/test_cli_installable.py`](../tests/test_cli_installable.py), [`Makefile`](../Makefile), [`Dockerfile`](../Dockerfile), [`badges/release.svg`](../badges/release.svg) | `musl -static` 빌드·검증을 `GNU C Library (glibc 2.34+)` 기반으로 일원화, 정적 아카이브·`readelf -V`·Linux `readelf` 실패 닫힘 강제 | 높음 | **완료** | Round 06–10, 29 |
+| **D-02** | [`kray/abi/events.py`](../kray/abi/events.py), [`kray/transport/safe_regex.py`](../kray/transport/safe_regex.py), [`tests/test_verification_suite.py`](../tests/test_verification_suite.py) | Python 3.15 `ctypes._pack_` DeprecationWarning 제거(`LittleEndianStructure` 16B/64B 자연 정렬) 및 `sre_parse` stdlib AST 적합도 통과 | 높음 | **완료** | Round 09 |
+| **D-03** | [`daemon/tracer_daemon.c`](../daemon/tracer_daemon.c), [`daemon/daemon_types.h`](../daemon/daemon_types.h), [`daemon/daemon_sweeper.h`](../daemon/daemon_sweeper.h), [`daemon/daemon_formatter.h`](../daemon/daemon_formatter.h), [`daemon/daemon_preflight.h`](../daemon/daemon_preflight.h), [`daemon/daemon_elf_ehframe.h`](../daemon/daemon_elf_ehframe.h) | `SIGPIPE` 무시 + `sigaction`, `sig_atomic_t`, `errno` 보존 + `nanosleep`, `0x02` 플래그 계층 분리, 드롭 언더플로 차단, uprobe 진입 전용 속도 제한, ELF `STT_FUNC`/`SHN_LORESERVE`/unsigned `.eh_frame` `pc_range`, `EX_SOFTWARE`·`INT32_MAX` PID 상한·`KRAY_BUILD_ARCH` | 높음 | **완료** | Round 27 |
+| **D-04** | [`progs/tracer_l2_xdp.bpf.c`](../progs/tracer_l2_xdp.bpf.c), [`progs/tracer_l4_tcp.bpf.c`](../progs/tracer_l4_tcp.bpf.c), [`progs/tracer_l5_syscall.bpf.c`](../progs/tracer_l5_syscall.bpf.c), [`progs/tracer_l6_sched.bpf.c`](../progs/tracer_l6_sched.bpf.c), [`progs/tracer_l7_uprobe.bpf.c`](../progs/tracer_l7_uprobe.bpf.c), [`progs/Makefile`](../progs/Makefile) | XDP ARP 직접 `__builtin_memcpy`, `kfree_skb` `skb_egress_map` 삭제, outbound UDP TCP 하이재킹 차단, `MSG_PEEK` 필터 순서 및 `call_depth == 0` 가드, `sched_waking` `last_stage_ts` 초기화, `u64` 타임스탬프 언더플로 가드, `progs/Makefile` `ARCH=arm64` 가드 | 높음 | **완료** | Round 08, 26 |
+| **D-05** | [`kray/symbolicator/symbolicator.py`](../kray/symbolicator/symbolicator.py), [`kray/gateway/mcp_server.py`](../kray/gateway/mcp_server.py), [`kray/runtime/diagnostics_builder.py`](../kray/runtime/diagnostics_builder.py), [`kray/runtime/bpf_map_ops.py`](../kray/runtime/bpf_map_ops.py), [`kray/sla/kernel_introspect.py`](../kray/sla/kernel_introspect.py), [`kray/sla/scorecard_renderer.py`](../kray/sla/scorecard_renderer.py), [`kray/proto/detector.py`](../kray/proto/detector.py), [`kray/cli/kray_trace.py`](../kray/cli/kray_trace.py), [`kray/runtime/linux_daemon_runner.py`](../kray/runtime/linux_daemon_runner.py), [`kray/cli/remote_verify_ops.py`](../kray/cli/remote_verify_ops.py) | 빈 경로 `cwd` 차단, MCP `default_mode` 보존, `compute_final_drop_count` 통합, `kray-daemon` 프로세스명 지원, `scorecard_renderer.py` RFC 3393·`MEASURED (Overhead Warning)`·`hygiene_status`·`### 3.1`·CC<=12 추출, DNS 포트 53 vs WebSocket 오분류 수정, `sudo` 자식 안전 종료 | 높음 | **완료** | Round 14, 28–29 |
+| **D-06** | [`tests/test_property_and_regression.py`](../tests/test_property_and_regression.py), [`tests/test_failure_conditions.py`](../tests/test_failure_conditions.py), [`tests/test_round5_security_regressions.py`](../tests/test_round5_security_regressions.py), [`playground/catalog_1000.py`](../playground/catalog_1000.py), [`tests/native/test_progs.c`](../tests/native/test_progs.c), [`tests/test_all_command_scenarios.py`](../tests/test_all_command_scenarios.py), [`tests/test_cli_standards.py`](../tests/test_cli_standards.py), [`tests/test_live_packets.py`](../tests/test_live_packets.py), [`tests/test_verification_suite.py`](../tests/test_verification_suite.py) | C 시뮬레이터 인자 순서 교정, `FAIL-05` 시드 고정·`FAIL-07` 실제 64슬롯 링 랩어라운드, `--proto` 50건 및 IPv6 `jhash` 오기 제거, 전체 테스트 로컬 절대경로 제거, `test_f20` 회귀 테스트 추가 | 중간 | **완료** | Round 11, 28–30 |
+
+## 3. 의도적으로 유지한 경계 및 실커널 재실측 결과 (2026-12-23 하드닝 완료)
+
+1. **커널 ABI 이식성 및 검증 경계**: `skb:kfree_skb` (`rx_sk`/`reason`)에는 `bpf_core_field_exists` 가드를, `tcp_recvmsg` (`PARM4`/`PARM5`)에는 `.kconfig` `LINUX_KERNEL_VERSION >= 5.19` 가드를 적용해 `Rocky Linux 9.8` (`5.14.0-687.10.1.el9_8.0.1.aarch64`) 실커널 BPF 검증기를 통과했습니다(`test_progs 7/7`). 다만 Ubuntu·바닐라 Linux 6.11+ 실부팅 교차 검증은 별도 가상 머신 미보유로 `미검증`입니다.
+2. **`M:N` 사용자 공간 다중화**: `active_ctx_map[tid]`·`sock_req_map[sk]` 1:1 모델 유지(`ADR-02 Proposed` 보류).
+3. **UTM Rocky Linux 9.8 실커널 재검증 완료 (2026-12-23)**: P0~P3 전수 취약점·기능·비기능 하드닝(PIE/Full RELRO/Stack Protector/Fortify, 비루프백 바인드 차단, REST 토큰 비노출, `install.sh` 안전 추출, 64x 언롤 제거·CAS 핸드오프·원자적 히스토그램, `-L 7` `sched_switch` On-CPU/Off-CPU 분리, `--instance`/`--metrics-file` Prometheus textfile, XDP 소유권 확인, 프로토콜 자격증명 마스킹) 이후 다음 전 항목을 실커널에서 직접 통과 확인했습니다.
+   - `make clean && make all` (`-Wall -Werror`) + `verify_release_gate.py elf --require-pie`: 통과 (`glibc 2.34`, `PIE`, `Full RELRO`, `NX`, `__stack_chk_fail`)
+   - `sudo ./test_progs all`: **`7/7 PASS`** (`bpf_prog_test_run_opts` 실 XDP 6종 프레임 `ipv4_tcp`/`ipv6_tcp`/`ipv4_udp`/`vlan100_ipv4_tcp`/`arp`/`ipv4_fragment` + `-P` 패킷 복사 + `ICMPv6` + `trace_uprobe_ret_insn` 부착 포함)
+   - `sudo python3 scripts/verify_live_kernel_packets.py --show-previews`: **`9/9 PASS`** (`IPv4 TCP` HTTP 자격증명 마스킹, `IPv6 TCP`, `IPv4 UDP`, `IPv6 UDP`, `AF_UNIX` 입출력 상관, `ICMP`, `ICMPv6`, `veth+802.1Q VLAN 100+ARP`, `veth+tc netem loss/retrans` 재전송 `21`건) · 원시 근거 [`raw_evidence/live_kernel_packets_report.json`](raw_evidence/live_kernel_packets_report.json)
+   - `python3 scripts/verify_real_usage_e2e.py --host ebpf-wire-to-code-tracer`: **`6/6 PASS`** (`doctor`, Node.js Keep-Alive, `OpenJDK 25.0.5 LTS`, Python HTTP + `kray agent --mode live`, Native C L7 Uprobe On-CPU/Off-CPU 상관, 프로덕션 CLI 계약 + 커널 누수 `0`건)
+   - `sudo python3 scripts/verify_release_gate.py kernel-live`: **`5/5 PASS`** (`-L 7` Uprobe On-CPU/Off-CPU 분리 `off_cpu_separated=true` + 커널 잔류 자원 `0`건)
+   - `./bin/kray verify all-100 --live`: **`100/100 PASS`** (`live_ebpf_trace=59`, `live_bpf_selftest=7`, `live_agent=5`, `live_host_checks=6`, `offline_proto=23`)
+   - `sudo python3 -B -m unittest tests/test_live_packets.py -v`: **`23/23 PASS`**
+   - `./bin/kray claims`: **`6/6 PASS`** (실커널 주장 1~5 + 로컬 C 시뮬레이터 8종 실패 조건 20회 `160/160 PASS`)
+   - `python3 -m kray bench`: **`9/9 PASS`** (`23.08 MiB` 25맵+53프로브 잠금 메모리, `0.511%` 7계층 `mock_server` BPF CPU, `2.485%` `1,000 RPS` BPF CPU, 최대 `8,000 RPS` 무손실, `kretprobe nmissed=0`, ABABAB 서비스 `p99.9 +10.61%`, `VmRSS 12.83 MiB`)

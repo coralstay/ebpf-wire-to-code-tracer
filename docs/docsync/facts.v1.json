@@ -11,7 +11,7 @@
       "metrics": {
         "all_zero_nmissed": true,
         "max_zero_drop_rps": 8000,
-        "memlock_mib": 21.21,
+        "memlock_mib": 23.08,
         "rated_sla_rps": 1000,
         "ringbuf_drops": 0
       },

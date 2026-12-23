@@ -22,7 +22,7 @@ updated_date: '2026-12-19'
 | **대상 저장소** | `coralstay/ebpf-wire-to-code-tracer` |
 | **프로젝트 유형** | `system_tool` |
 | **종합 판정** | **`PASS`** (`1/1` 스냅샷 통과) |
-| **단일 사실 원장 (`facts.v1.json`)** | `docs/docsync/facts.v1.json` (`SHA-256` `b36fc1867a058d9c...`) |
+| **단일 사실 원장 (`facts.v1.json`)** | `docs/docsync/facts.v1.json` (`SHA-256` `4c2f23f53993cfba...`) |
 | **증거 매니페스트 (`evidence.v1.json`)** | `docs/docsync/evidence.v1.json` |
 | **구 포맷 아카이브 (`.legacy`)** | `docs/.legacy` |
 
@@ -30,7 +30,7 @@ updated_date: '2026-12-19'
 
 | 검증 항목 | 판정 | 출처 | 기계 추출 수치 | 원시 경로 | `SHA-256` |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| **커널 BPF 프로파일링 및 Open-Loop SLA 벤치마크** | `PASS` | `collected` | 드롭 0건 · kretprobe 누락 0=True · 정격 1000 RPS (최대 8000 RPS) · BPF 21.21 MiB | `docs/audit_and_verification/bpf_sla_benchmark_report.json` | `afd5b1a9545643a2...` |
+| **커널 BPF 프로파일링 및 Open-Loop SLA 벤치마크** | `PASS` | `collected` | 드롭 0건 · kretprobe 누락 0=True · 정격 1000 RPS (최대 8000 RPS) · BPF 23.08 MiB | `docs/audit_and_verification/bpf_sla_benchmark_report.json` | `5aee1cbe3520549f...` |
 
 ## 3. 재현 및 무결성 검증 명령
 

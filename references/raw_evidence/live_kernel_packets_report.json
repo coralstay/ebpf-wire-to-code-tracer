@@ -1,0 +1,76 @@
+{
+  "passed": true,
+  "total": 9,
+  "passed_count": 9,
+  "results": [
+    {
+      "name": "ipv4_tcp_http",
+      "passed": true,
+      "correlated_in_out_reqs": 2,
+      "in_samples": 6,
+      "out_samples": 4,
+      "has_http_in": true,
+      "has_http_out": true,
+      "credentials_redacted": true
+    },
+    {
+      "name": "ipv6_tcp_http",
+      "passed": true,
+      "correlated_in_out_reqs": 2,
+      "ipv6_addr_resolved": true,
+      "in_samples": 6,
+      "out_samples": 4
+    },
+    {
+      "name": "ipv4_udp_echo",
+      "passed": true,
+      "correlated_in_out_reqs": 2,
+      "in_samples": 4,
+      "out_samples": 4
+    },
+    {
+      "name": "ipv6_udp_echo",
+      "passed": true,
+      "correlated_in_out_reqs": 2,
+      "ipv6_addr_resolved": true,
+      "in_samples": 4,
+      "out_samples": 4
+    },
+    {
+      "name": "af_unix_stream",
+      "passed": true,
+      "unix_events": 6,
+      "correlated_in_out_reqs": 1,
+      "in_samples": 1,
+      "out_samples": 1
+    },
+    {
+      "name": "icmp_v4",
+      "passed": true,
+      "icmp_events": 4,
+      "icmp_samples": 4
+    },
+    {
+      "name": "icmp_v6",
+      "passed": true,
+      "icmpv6_events": 4,
+      "ipv6_addr_resolved": true,
+      "icmpv6_samples": 4
+    },
+    {
+      "name": "veth_vlan_arp",
+      "passed": true,
+      "arp_events": 6,
+      "vlan_tcp_events": 32,
+      "has_arp_sample": true,
+      "has_vlan100_sample": true
+    },
+    {
+      "name": "veth_tc_netem_loss",
+      "passed": true,
+      "total_events": 212,
+      "retransmit_events": 21,
+      "skb_drop_events": 0
+    }
+  ]
+}

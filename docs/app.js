@@ -794,7 +794,8 @@
     const title = el(
       "strong",
       "",
-      "실커널 전수 검증 결과: " + String(passed) + " / " + String(total) +
+      "100개 시나리오 실행 결과(모의 서버 59 · 오프라인 프로토콜 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5): " +
+      String(passed) + " / " + String(total) +
       " PASS (" + (summary.host || "ebpf-wire-to-code-tracer") + osLabel + " · " + (summary.kernel || "") + ")"
     );
     banner.appendChild(title);

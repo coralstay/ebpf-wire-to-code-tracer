@@ -1,0 +1,817 @@
+{
+  "schema_version": 1,
+  "host": "ebpf-wire-to-code-tracer",
+  "os": "Rocky Linux 9.8 (Blue Onyx)",
+  "kernel": "5.14.0-687.10.1.el9_8.0.1.aarch64",
+  "total": 100,
+  "passed": 100,
+  "breakdown": {
+    "live_ebpf_trace": 59,
+    "live_bpf_selftest": 7,
+    "live_agent": 5,
+    "live_host_checks": 6,
+    "offline_proto": 23
+  },
+  "results": [
+    {
+      "id": 1,
+      "layer": "L4.5 Sock",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 2,
+      "layer": "L6 Sched",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 3,
+      "layer": "L7 Code",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 4,
+      "layer": "L5 Mem/IO",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 5,
+      "layer": "L4 TCP",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=10, rc=0"
+    },
+    {
+      "id": 6,
+      "layer": "L7 .so",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 7,
+      "layer": "L2-L7 All",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=18, rc=0"
+    },
+    {
+      "id": 8,
+      "layer": "L7 Sec",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 9,
+      "layer": "L5/L7 DB",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 10,
+      "layer": "CI/CD JSON",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=5, rc=0"
+    },
+    {
+      "id": 11,
+      "layer": "AIOps L2-7",
+      "tier": "live_agent",
+      "tier_label": "실커널 Agent 라이브",
+      "status": "PASS",
+      "evidence": "ai_agent_live_ok, rc=0"
+    },
+    {
+      "id": 12,
+      "layer": "L4 TCP",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 13,
+      "layer": "L4 TCP",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=10, rc=0"
+    },
+    {
+      "id": 14,
+      "layer": "L4 TCP",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=10, rc=0"
+    },
+    {
+      "id": 15,
+      "layer": "L3/L4 IP",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=3, rc=0"
+    },
+    {
+      "id": 16,
+      "layer": "L2/L4 NIC",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 17,
+      "layer": "L4.5 Sock",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 18,
+      "layer": "L4.5 Sock",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 19,
+      "layer": "L5 Memory",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 20,
+      "layer": "L5 Block",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 21,
+      "layer": "L5 Copy",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 22,
+      "layer": "L6 Futex",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 23,
+      "layer": "L6 Sched",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 24,
+      "layer": "L6 Core",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=6, rc=0"
+    },
+    {
+      "id": 25,
+      "layer": "L6 Pool",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 26,
+      "layer": "L6/L7 CPU",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=3, rc=0"
+    },
+    {
+      "id": 27,
+      "layer": "L7 C++",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 28,
+      "layer": "L7 .so",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 29,
+      "layer": "L7 Spike",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 30,
+      "layer": "L7 Guard",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 31,
+      "layer": "L2-L7 All",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=18, rc=0"
+    },
+    {
+      "id": 32,
+      "layer": "L2 XDP",
+      "tier": "live_bpf_selftest",
+      "tier_label": "실커널 BPF 셀프테스트 (test_progs)",
+      "status": "PASS",
+      "evidence": "kernel_selftest=l2, rc=0"
+    },
+    {
+      "id": 33,
+      "layer": "L2 Qdisc",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=8, rc=0"
+    },
+    {
+      "id": 34,
+      "layer": "L3 IPv4",
+      "tier": "live_bpf_selftest",
+      "tier_label": "실커널 BPF 셀프테스트 (test_progs)",
+      "status": "PASS",
+      "evidence": "kernel_selftest=l3, rc=0"
+    },
+    {
+      "id": 35,
+      "layer": "L3 Egress",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=6, rc=0"
+    },
+    {
+      "id": 36,
+      "layer": "L4 Selftest",
+      "tier": "live_bpf_selftest",
+      "tier_label": "실커널 BPF 셀프테스트 (test_progs)",
+      "status": "PASS",
+      "evidence": "kernel_selftest=l4, rc=0"
+    },
+    {
+      "id": 37,
+      "layer": "L3 ARP",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1053B, rc=0"
+    },
+    {
+      "id": 38,
+      "layer": "L3 ICMP",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=759B, rc=0"
+    },
+    {
+      "id": 39,
+      "layer": "L4 KeepAlive",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=10, rc=0"
+    },
+    {
+      "id": 40,
+      "layer": "L2-L4 Verbose",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 41,
+      "layer": "L5 Selftest",
+      "tier": "live_bpf_selftest",
+      "tier_label": "실커널 BPF 셀프테스트 (test_progs)",
+      "status": "PASS",
+      "evidence": "kernel_selftest=l5, rc=0"
+    },
+    {
+      "id": 42,
+      "layer": "L5 Read",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 43,
+      "layer": "L5 Write",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=6, rc=0"
+    },
+    {
+      "id": 44,
+      "layer": "L5 Epoll",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 45,
+      "layer": "L5 Iovec",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 46,
+      "layer": "L5 JSON",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=3, rc=0"
+    },
+    {
+      "id": 47,
+      "layer": "L5 Spike",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 48,
+      "layer": "L5 IPC",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=952B, rc=0"
+    },
+    {
+      "id": 49,
+      "layer": "L5 Storage",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=22, rc=0"
+    },
+    {
+      "id": 50,
+      "layer": "L5 Verdict",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 51,
+      "layer": "L6 Selftest",
+      "tier": "live_bpf_selftest",
+      "tier_label": "실커널 BPF 셀프테스트 (test_progs)",
+      "status": "PASS",
+      "evidence": "kernel_selftest=l6, rc=0"
+    },
+    {
+      "id": 52,
+      "layer": "L7 Selftest",
+      "tier": "live_bpf_selftest",
+      "tier_label": "실커널 BPF 셀프테스트 (test_progs)",
+      "status": "PASS",
+      "evidence": "kernel_selftest=l7, rc=0"
+    },
+    {
+      "id": 53,
+      "layer": "L2-7 Selftest",
+      "tier": "live_bpf_selftest",
+      "tier_label": "실커널 BPF 셀프테스트 (test_progs)",
+      "status": "PASS",
+      "evidence": "kernel_selftest=all, rc=0"
+    },
+    {
+      "id": 54,
+      "layer": "L7 Offset",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 55,
+      "layer": "L7 .so Offset",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 56,
+      "layer": "L7 JSON",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 57,
+      "layer": "L6 JSON",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 58,
+      "layer": "L7 Crypto",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=1, rc=0"
+    },
+    {
+      "id": 59,
+      "layer": "Always-On",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=245, rc=0"
+    },
+    {
+      "id": 60,
+      "layer": "L6/L7 Chain",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=12, rc=0"
+    },
+    {
+      "id": 61,
+      "layer": "L7 HTTP/1.1",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1279B, rc=0"
+    },
+    {
+      "id": 62,
+      "layer": "L7 HTTP/2",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1457B, rc=0"
+    },
+    {
+      "id": 63,
+      "layer": "L7 gRPC",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1457B, rc=0"
+    },
+    {
+      "id": 64,
+      "layer": "L7 Redis",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=703B, rc=0"
+    },
+    {
+      "id": 65,
+      "layer": "L7 Postgres",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=648B, rc=0"
+    },
+    {
+      "id": 66,
+      "layer": "L7 MySQL",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=790B, rc=0"
+    },
+    {
+      "id": 67,
+      "layer": "L7 Kafka",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=720B, rc=0"
+    },
+    {
+      "id": 68,
+      "layer": "L7 DNS",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=987B, rc=0"
+    },
+    {
+      "id": 69,
+      "layer": "L7 Memcached",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1062B, rc=0"
+    },
+    {
+      "id": 70,
+      "layer": "L6 TLS 1.3",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1593B, rc=0"
+    },
+    {
+      "id": 71,
+      "layer": "IEEE 802.3",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1080B, rc=0"
+    },
+    {
+      "id": 72,
+      "layer": "IEEE 802.1Q",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=801B, rc=0"
+    },
+    {
+      "id": 73,
+      "layer": "IEEE 802.1ad",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=871B, rc=0"
+    },
+    {
+      "id": 74,
+      "layer": "IEEE 802.11",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1378B, rc=0"
+    },
+    {
+      "id": 75,
+      "layer": "L2-L7 Stack",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1643B, rc=0"
+    },
+    {
+      "id": 76,
+      "layer": "L3 IPv4 Bit",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1052B, rc=0"
+    },
+    {
+      "id": 77,
+      "layer": "L3 IPv6 Bit",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1176B, rc=0"
+    },
+    {
+      "id": 78,
+      "layer": "L4 TCP Bit",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=1148B, rc=0"
+    },
+    {
+      "id": 79,
+      "layer": "L4 UDP Bit",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=932B, rc=0"
+    },
+    {
+      "id": 80,
+      "layer": "L2-L7 Catalog",
+      "tier": "offline_proto",
+      "tier_label": "오프라인 와이어 해부",
+      "status": "PASS",
+      "evidence": "dissected=4675B, rc=0"
+    },
+    {
+      "id": 81,
+      "layer": "Sec SQLi",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 82,
+      "layer": "Sec Token",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 83,
+      "layer": "Guard -c 1",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=1, rc=0"
+    },
+    {
+      "id": 84,
+      "layer": "Guard -d 1",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=56, rc=0"
+    },
+    {
+      "id": 85,
+      "layer": "Guard -m 100",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 86,
+      "layer": "Guard -m 800",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=1, rc=0"
+    },
+    {
+      "id": 87,
+      "layer": "FinOps L2",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 88,
+      "layer": "FinOps L3",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=4, rc=0"
+    },
+    {
+      "id": 89,
+      "layer": "FinOps L6",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=2, rc=0"
+    },
+    {
+      "id": 90,
+      "layer": "VM Status",
+      "tier": "live_host_checks",
+      "tier_label": "실커널 호스트·실증 점검",
+      "status": "PASS",
+      "evidence": "empirical_action=status, rc=0"
+    },
+    {
+      "id": 91,
+      "layer": "Chaos Drop",
+      "tier": "live_agent",
+      "tier_label": "실커널 Agent 라이브",
+      "status": "PASS",
+      "evidence": "ai_agent_live_ok, rc=0"
+    },
+    {
+      "id": 92,
+      "layer": "AIOps Diff",
+      "tier": "live_agent",
+      "tier_label": "실커널 Agent 라이브",
+      "status": "PASS",
+      "evidence": "ai_agent_live_ok, rc=0"
+    },
+    {
+      "id": 93,
+      "layer": "Port Scan",
+      "tier": "live_host_checks",
+      "tier_label": "실커널 호스트·실증 점검",
+      "status": "PASS",
+      "evidence": "port_scan_ok, rc=0"
+    },
+    {
+      "id": 94,
+      "layer": "L4 Filter",
+      "tier": "live_agent",
+      "tier_label": "실커널 Agent 라이브",
+      "status": "PASS",
+      "evidence": "ai_agent_live_ok, rc=0"
+    },
+    {
+      "id": 95,
+      "layer": "L7 Filter",
+      "tier": "live_agent",
+      "tier_label": "실커널 Agent 라이브",
+      "status": "PASS",
+      "evidence": "ai_agent_live_ok, rc=0"
+    },
+    {
+      "id": 96,
+      "layer": "ARM64 Barrier",
+      "tier": "live_host_checks",
+      "tier_label": "실커널 호스트·실증 점검",
+      "status": "PASS",
+      "evidence": "empirical_action=claims, rc=0"
+    },
+    {
+      "id": 97,
+      "layer": "ELF Audit",
+      "tier": "live_host_checks",
+      "tier_label": "실커널 호스트·실증 점검",
+      "status": "PASS",
+      "evidence": "empirical_action=test-symbol-resolve, rc=0"
+    },
+    {
+      "id": 98,
+      "layer": "Hook Guard",
+      "tier": "live_host_checks",
+      "tier_label": "실커널 호스트·실증 점검",
+      "status": "PASS",
+      "evidence": "empirical_action=test-selective-layer, rc=0"
+    },
+    {
+      "id": 99,
+      "layer": "Verdict Cap",
+      "tier": "live_host_checks",
+      "tier_label": "실커널 호스트·실증 점검",
+      "status": "PASS",
+      "evidence": "empirical_action=test-verdict-and-max-events, rc=0"
+    },
+    {
+      "id": 100,
+      "layer": "Full Cert",
+      "tier": "live_ebpf_trace",
+      "tier_label": "실커널 eBPF 추적 (mock_server)",
+      "status": "PASS",
+      "evidence": "events=18, rc=0"
+    }
+  ]
+}

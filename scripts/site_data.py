@@ -522,16 +522,19 @@ def _load_sla_metrics(repo_root: Path) -> dict[str, Any]:
         ],
         "unverified_environments": [
             "Ubuntu (로컬 가상 머신 미보유 · 본 실험에서 미검증)",
-            "바닐라 Linux 5.8~6.10 (rx_sk 백포트 부재로 적재 불가)",
+            "바닐라 Linux 5.15~6.10 (CO-RE rx_sk/tcp_recvmsg 가드 컴파일 완료 · 실부팅 교차 검증은 미검증)",
+            "바닐라 Linux 6.11+ (CO-RE rx_sk/tcp_recvmsg 가드 컴파일 완료 · 실부팅 교차 검증은 미검증)",
             "macOS 로컬 커널 직접 적재 (원격 SSH 제어와 오프라인 해부만 지원)",
         ],
-        "bpf_cpu_1000rps_pct": 2.209,
-        "memlock_mib": 21.21,
-        "memlock_baseline_maps": 18,
+        "bpf_cpu_1000rps_pct": 2.485,
+        "service_p999_overhead_pct": 10.61,
+        "memlock_mib": 23.08,
+        "memlock_baseline_maps": 25,
         "kretprobe_nmissed": 0,
         "always_on_suppression_pct": 95.49,
+        "always_on_condition": "250 fast + 5 slow(50ms), -m 25000 (net RingBuf -95.18%)",
         "ringbuf_default_mib": 4,
-        "non_mock_e2e_gates": "6/6 PASS",
+        "non_mock_e2e_gates": "6/6 PASS (mini loopback servers)",
     }
     if sla_path.is_file():
         raw = json.loads(sla_path.read_text(encoding="utf-8"))
@@ -550,6 +553,12 @@ def _load_sla_metrics(repo_root: Path) -> dict[str, Any]:
             ]
             if on_cpus:
                 metrics["bpf_cpu_1000rps_pct"] = round(sum(on_cpus) / len(on_cpus), 3)
+            summary = p3.get("ababab_summary", {})
+            if isinstance(summary, dict):
+                deltas = summary.get("deltas", {})
+                svc_p999 = deltas.get("service_p999_ms", {}) if isinstance(deltas, dict) else {}
+                if isinstance(svc_p999, dict) and "delta_median_pct" in svc_p999:
+                    metrics["service_p999_overhead_pct"] = round(float(svc_p999["delta_median_pct"]), 2)
     return metrics
 
 

@@ -46,12 +46,12 @@ dwarf5_std	readme-standards	doc	DWARF Debugging Information Format Version 5	htt
 gcc_atomic_builtins	readme-standards	doc	GCC Manual: __atomic Builtins	https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html	-	__atomic_thread_fence(__ATOMIC_ACQUIRE) memory ordering in daemon_formatter.h
 binutils_strip	readme-standards	doc	GNU Binutils: strip	https://sourceware.org/binutils/docs/binutils/strip.html	-	strip --strip-debug release artifact size reduction keeping static symbol hygiene
 binutils_ld_options	readme-standards	doc	GNU ld: Command-Line Options	https://sourceware.org/binutils/docs/ld/Options.html	-	-Wl,-z,noexecstack non-executable stack (PT_GNU_STACK RW) hardening
-alpine_about	readme-standards	doc	Alpine Linux: About (musl libc & BusyBox)	https://www.alpinelinux.org/about/	-	musl libc static linking base for portable zero-glibc Linux release binaries
+alpine_about	readme-standards	doc	Alpine Linux: About (musl libc & BusyBox)	https://www.alpinelinux.org/about/	-	Historical pre-glibc migration reference (v2.0.4 release pipeline migrated to Rocky Linux 9 glibc 2.34+)
 python_pep517	readme-standards	doc	Python PEP 517: Build-System Independent Source Trees	https://peps.python.org/pep-0517/	-	pyproject.toml build_wheel / build_sdist packaging standard for kray CLI
 slsa_overview	readme-standards	doc	SLSA: Supply-chain Levels for Software Artifacts	https://slsa.dev/	-	Supply-chain provenance integrity framework for v2.0.3+ release artifacts
 github_attestations	readme-standards	doc	GitHub Docs: Using Artifact Attestations	https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations	-	gh attestation verify workflow for verifying signed kray release tarballs
 license_gpl2	readme-standards	doc	GNU General Public License v2.0	https://www.gnu.org/licenses/old-licenses/gpl-2.0.html	-	Kernel-side eBPF GPL-2.0 license boundary required for GPL-only BPF helpers
-license_agpl3	readme-standards	doc	GNU Affero General Public License v3.0	https://www.gnu.org/licenses/agpl-3.0.html	-	User-space CLI and control-plane AGPL-3.0-only license text
+license_agpl3	readme-standards	doc	GNU Affero General Public License v3.0	https://www.gnu.org/licenses/agpl-3.0.html	-	Historical reference prior to GPL-2.0-only single-license unification across the entire repository
 ebpfio_what_is_ebpf	readme-standards	doc	eBPF Foundation: What is eBPF?	https://ebpf.io/what-is-ebpf/	-	Canonical beginner conceptual introduction to eBPF architecture
 nakryiko_bpf_core	readme-standards	doc	Andrii Nakryiko: BPF Portability and CO-RE	https://nakryiko.com/posts/bpf-portability-and-co-re/	-	Foundational libbpf maintainer guide to BTF + Clang relocations + CO-RE
 rfc9669_bpf_isa	faster-ebpf-docs	doc	IETF RFC 9669: BPF Instruction Set Architecture (ISA)	https://datatracker.ietf.org/doc/html/rfc9669	-	Official IETF standard defining BPF registers, opcodes, ALU64/ALU32, and calling conventions

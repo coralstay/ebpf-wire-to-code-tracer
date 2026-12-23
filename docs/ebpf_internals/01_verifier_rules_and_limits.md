@@ -1,7 +1,7 @@
 # eBPF 검증기(Verifier) 규칙, 안전성 불변식 및 리소스 상한
 
 > **대상 커널 소스**: `kernel/bpf/verifier.c`, `include/linux/filter.h` (`MAX_BPF_STACK = 512`)  
-> **`kray v2.0.4` 컴파일 게이트**: `-Wframe-larger-than=320 -Wall -Werror` 0경고, Rocky Linux 9.8 가상 머신 `ebpf-wire-to-code-tracer` (`5.14.0-687.10.1.el9_8.0.1.aarch64` 백포트 커널) 실커널 검증기 통과 *(주의: `tracepoint/skb/kfree_skb`의 `args->rx_sk` 필드는 `Linux 6.11` 도입 및 RHEL 9.8 백포트 필드이므로, 백포트가 없는 바닐라 Linux `5.8`~`6.10` 커널에서는 `kfree_skb` 프로그램이 검증기/CO-RE 단계에서 적재 실패하며, Ubuntu는 로컬 가상 머신 미보유로 본 실험 미검증)*.
+> **`kray v2.0.4` 컴파일 게이트**: `-Wframe-larger-than=320 -Wall -Werror` 0경고, Rocky Linux 9.8 가상 머신 `ebpf-wire-to-code-tracer` (`5.14.0-687.10.1.el9_8.0.1.aarch64` 백포트 커널) 실커널 검증기 통과 *(주의: `tracepoint/skb/kfree_skb`의 `args->rx_sk`는 업스트림 `Linux 6.11+` 도입 및 RHEL 9.5+ 백포트 필드이며 `kprobe__tcp_recvmsg`의 `PT_REGS_PARM5`는 업스트림 `<5.19` 시그니처이므로, 비수정 원형은 RHEL/Rocky 9.5–9.8 `5.14` 백포트 기준입니다. 바닐라 Linux `5.8`~`6.10`은 `rx_sk` 부재로 적재 실패하며 바닐라 `6.11+`에는 `PARM5` CO-RE 가드가 필요하고, Ubuntu는 로컬 가상 머신 미보유로 미검증)*.
 
 ---
 
