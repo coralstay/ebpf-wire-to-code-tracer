@@ -369,50 +369,45 @@ class RestRequestProcessor:
             return _json_response({"error": str(exc)}, status=400)
 
 
-def _create_rest_handler(processor: RestRequestProcessor) -> type[BaseHTTPRequestHandler]:
-    class RestHandler(BaseHTTPRequestHandler):
-        timeout = 10.0
+class _RestRequestHandlerBase(BaseHTTPRequestHandler):
+    timeout = 10.0
+    processor: RestRequestProcessor
 
-        def log_message(self, format: str, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _write_reply(self, reply: tuple[int, str, bytes]) -> None:
+        status, content_type, body = reply
+        self.send_response(status)
+        for hdr_name, hdr_value in _SECURITY_HEADERS:
+            self.send_header(hdr_name, hdr_value)
+        if status != 204:
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _dispatch_body_request(self, handler_fn: Any) -> None:
+        length, err = _parse_content_length(self.headers)
+        if err is not None:
+            self._write_reply(err)
             return
+        raw = self.rfile.read(length) if length else b""
+        self._write_reply(handler_fn(self.path, raw, self.headers))
 
-        def _write_reply(self, reply: tuple[int, str, bytes]) -> None:
-            status, content_type, body = reply
-            self.send_response(status)
-            for hdr_name, hdr_value in _SECURITY_HEADERS:
-                self.send_header(hdr_name, hdr_value)
-            if status != 204:
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            if body:
-                self.wfile.write(body)
+    def do_GET(self) -> None:
+        self._write_reply(self.processor.handle_get(self.path, self.headers))
 
-        def _read_bounded_body(self) -> tuple[bytes | None, tuple[int, str, bytes] | None]:
-            length, err = _parse_content_length(self.headers)
-            if err is not None or length is None:
-                return None, err
-            raw = self.rfile.read(length) if length > 0 else b""
-            return raw, None
+    def do_PUT(self) -> None:
+        self._dispatch_body_request(self.processor.handle_put)
 
-        def do_GET(self) -> None:
-            self._write_reply(processor.handle_get(self.path, self.headers))
+    def do_POST(self) -> None:
+        self._dispatch_body_request(self.processor.handle_post)
 
-        def do_PUT(self) -> None:
-            raw, err = self._read_bounded_body()
-            if err is not None or raw is None:
-                self._write_reply(err or _json_response({"error": "Bad request"}, status=400))
-                return
-            self._write_reply(processor.handle_put(self.path, raw, self.headers))
 
-        def do_POST(self) -> None:
-            raw, err = self._read_bounded_body()
-            if err is not None or raw is None:
-                self._write_reply(err or _json_response({"error": "Bad request"}, status=400))
-                return
-            self._write_reply(processor.handle_post(self.path, raw, self.headers))
-
-    return RestHandler
+def _create_rest_handler(processor: RestRequestProcessor) -> type[BaseHTTPRequestHandler]:
+    return type("RestHandler", (_RestRequestHandlerBase,), {"processor": processor})
 
 
 _MAX_CONCURRENT_REST_THREADS = 64

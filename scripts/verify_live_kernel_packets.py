@@ -202,6 +202,40 @@ def _dissect_all(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return dissected
 
 
+def _req_ids_for_layers(records: list[dict[str, Any]], layers: tuple[int, ...]) -> set[str]:
+    return {
+        r["req_id"]
+        for r in records
+        if int(r.get("layer_type", 0)) in layers and r.get("req_id") != "0x0"
+    }
+
+
+def _filter_by_proto(items: list[dict[str, Any]], proto_filter: str | None) -> list[dict[str, Any]]:
+    if proto_filter is None:
+        return items
+    return [item for item in items if item.get("proto") == proto_filter]
+
+
+def _collect_bidirectional_summary(
+    records: list[dict[str, Any]],
+    samples: list[dict[str, Any]],
+    *,
+    proto_filter: str | None = None,
+    in_layers: tuple[int, ...] = (1, 2, 3),
+    out_layers: tuple[int, ...] = (5, 6),
+) -> tuple[set[str], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    filtered_records = _filter_by_proto(records, proto_filter)
+    shared = _req_ids_for_layers(filtered_records, in_layers) & _req_ids_for_layers(filtered_records, out_layers)
+    dissected = _filter_by_proto(_dissect_all(samples), proto_filter)
+    in_pkts = [p for p in dissected if p["dir"] == "IN"]
+    out_pkts = [p for p in dissected if p["dir"] == "OUT"]
+    return shared, dissected, in_pkts, out_pkts
+
+
+def _has_loopback_v6(records: list[dict[str, Any]]) -> bool:
+    return any(r.get("src_ip") == "::1" or r.get("dst_ip") == "::1" for r in records)
+
+
 def _check_ipv4_tcp_http(daemon_bin: Path) -> dict[str, Any]:
     port = 18310
     secret = "live_bearer_secret_98765"
@@ -210,12 +244,7 @@ def _check_ipv4_tcp_http(daemon_bin: Path) -> dict[str, Any]:
         ["-p", str(port), "-i", "lo"],
         lambda: _run_tcp_http_pair(socket.AF_INET, "127.0.0.1", port, secret_token=secret),
     )
-    in_reqs = {r["req_id"] for r in records if int(r.get("layer_type", 0)) in (1, 2, 3) and r.get("req_id") != "0x0"}
-    out_reqs = {r["req_id"] for r in records if int(r.get("layer_type", 0)) in (5, 6) and r.get("req_id") != "0x0"}
-    shared = in_reqs & out_reqs
-    dissected = _dissect_all(samples)
-    in_pkts = [p for p in dissected if p["dir"] == "IN"]
-    out_pkts = [p for p in dissected if p["dir"] == "OUT"]
+    shared, dissected, in_pkts, out_pkts = _collect_bidirectional_summary(records, samples)
     all_text = "\n".join(format_live_packet_display(p) for p in dissected)
     has_http_in = any("HTTP" in p["summary"] and "GET /live-check" in p["summary"] for p in in_pkts)
     has_http_out = any("HTTP" in p["summary"] and "200 OK" in p["summary"] for p in out_pkts)
@@ -241,13 +270,8 @@ def _check_ipv6_tcp_http(daemon_bin: Path) -> dict[str, Any]:
         ["-p", str(port), "-i", "lo"],
         lambda: _run_tcp_http_pair(socket.AF_INET6, "::1", port),
     )
-    in_reqs = {r["req_id"] for r in records if int(r.get("layer_type", 0)) in (1, 2, 3) and r.get("req_id") != "0x0"}
-    out_reqs = {r["req_id"] for r in records if int(r.get("layer_type", 0)) in (5, 6) and r.get("req_id") != "0x0"}
-    shared = in_reqs & out_reqs
-    has_v6_addr = any(r.get("src_ip") == "::1" or r.get("dst_ip") == "::1" for r in records)
-    dissected = _dissect_all(samples)
-    in_pkts = [p for p in dissected if p["dir"] == "IN"]
-    out_pkts = [p for p in dissected if p["dir"] == "OUT"]
+    shared, _, in_pkts, out_pkts = _collect_bidirectional_summary(records, samples)
+    has_v6_addr = _has_loopback_v6(records)
     passed = bool(shared) and has_v6_addr and bool(in_pkts) and bool(out_pkts)
     return {
         "name": "ipv6_tcp_http",
@@ -274,12 +298,7 @@ def _check_ipv4_udp_echo(daemon_bin: Path) -> dict[str, Any]:
         ["-p", str(port)],
         lambda: _run_udp_echo_pair(socket.AF_INET, "127.0.0.1", port, dns_payload),
     )
-    in_reqs = {r["req_id"] for r in records if int(r.get("layer_type", 0)) in (1, 2, 3) and r.get("req_id") != "0x0"}
-    out_reqs = {r["req_id"] for r in records if int(r.get("layer_type", 0)) in (5, 6) and r.get("req_id") != "0x0"}
-    shared = in_reqs & out_reqs
-    dissected = _dissect_all(samples)
-    in_pkts = [p for p in dissected if p["dir"] == "IN"]
-    out_pkts = [p for p in dissected if p["dir"] == "OUT"]
+    shared, _, in_pkts, out_pkts = _collect_bidirectional_summary(records, samples)
     passed = bool(shared) and bool(in_pkts) and bool(out_pkts)
     return {
         "name": "ipv4_udp_echo",
@@ -298,13 +317,8 @@ def _check_ipv6_udp_echo(daemon_bin: Path) -> dict[str, Any]:
         ["-p", str(port)],
         lambda: _run_udp_echo_pair(socket.AF_INET6, "::1", port, b"HELLO_UDP_IPV6"),
     )
-    in_reqs = {r["req_id"] for r in records if int(r.get("layer_type", 0)) in (1, 2, 3) and r.get("req_id") != "0x0"}
-    out_reqs = {r["req_id"] for r in records if int(r.get("layer_type", 0)) in (5, 6) and r.get("req_id") != "0x0"}
-    shared = in_reqs & out_reqs
-    has_v6_addr = any(r.get("src_ip") == "::1" or r.get("dst_ip") == "::1" for r in records)
-    dissected = _dissect_all(samples)
-    in_pkts = [p for p in dissected if p["dir"] == "IN"]
-    out_pkts = [p for p in dissected if p["dir"] == "OUT"]
+    shared, _, in_pkts, out_pkts = _collect_bidirectional_summary(records, samples)
+    has_v6_addr = _has_loopback_v6(records)
     passed = bool(shared) and has_v6_addr and bool(in_pkts) and bool(out_pkts)
     return {
         "name": "ipv6_udp_echo",
@@ -316,54 +330,51 @@ def _check_ipv6_udp_echo(daemon_bin: Path) -> dict[str, Any]:
     }
 
 
+def _drive_af_unix_pair(sock_path: str) -> None:
+    ready = threading.Event()
+
+    def _srv() -> None:
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            srv.bind(sock_path)
+            srv.listen(4)
+            srv.settimeout(4.0)
+            ready.set()
+            conn, _ = srv.accept()
+            try:
+                _ = conn.recv(1024)
+                conn.sendall(b"UNIX_EGRESS_REPLY_OK")
+            finally:
+                conn.close()
+        finally:
+            srv.close()
+
+    th = threading.Thread(target=_srv, daemon=True)
+    th.start()
+    ready.wait(timeout=3.0)
+    cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    cli.settimeout(2.0)
+    try:
+        cli.connect(sock_path)
+        cli.sendall(b"UNIX_INGRESS_REQ_OK")
+        _ = cli.recv(1024)
+    finally:
+        cli.close()
+    th.join(timeout=3.0)
+
+
 def _check_af_unix_stream(daemon_bin: Path) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="kray_unix_live_") as td:
         sock_path = str(Path(td) / "kray.sock")
-
-        def _drive_unix() -> None:
-            ready = threading.Event()
-
-            def _srv() -> None:
-                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                try:
-                    srv.bind(sock_path)
-                    srv.listen(4)
-                    srv.settimeout(4.0)
-                    ready.set()
-                    conn, _ = srv.accept()
-                    try:
-                        _ = conn.recv(1024)
-                        conn.sendall(b"UNIX_EGRESS_REPLY_OK")
-                    finally:
-                        conn.close()
-                finally:
-                    srv.close()
-
-            th = threading.Thread(target=_srv, daemon=True)
-            th.start()
-            ready.wait(timeout=3.0)
-            cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            cli.settimeout(2.0)
-            try:
-                cli.connect(sock_path)
-                cli.sendall(b"UNIX_INGRESS_REQ_OK")
-                _ = cli.recv(1024)
-            finally:
-                cli.close()
-            th.join(timeout=3.0)
-
         records, samples, _ = _capture_with_daemon(
             daemon_bin,
             ["-p", "0", "-t", str(os.getpid())],
-            _drive_unix,
+            lambda: _drive_af_unix_pair(sock_path),
         )
     unix_evs = [r for r in records if r.get("proto") == "UNIX"]
-    in_reqs = {r["req_id"] for r in unix_evs if int(r.get("layer_type", 0)) == 3}
-    out_reqs = {r["req_id"] for r in unix_evs if int(r.get("layer_type", 0)) == 5}
-    shared = in_reqs & out_reqs
-    dissected = [p for p in _dissect_all(samples) if p["proto"] == "UNIX"]
-    in_pkts = [p for p in dissected if p["dir"] == "IN"]
-    out_pkts = [p for p in dissected if p["dir"] == "OUT"]
+    shared, _, in_pkts, out_pkts = _collect_bidirectional_summary(
+        records, samples, proto_filter="UNIX", in_layers=(3,), out_layers=(5,)
+    )
     passed = bool(shared) and bool(in_pkts) and bool(out_pkts)
     return {
         "name": "af_unix_stream",
@@ -445,6 +456,48 @@ def _setup_veth_netns_vlan(ns_name: str, veth_host: str, veth_peer: str) -> None
     _run_cmd(["ip", "netns", "exec", ns_name, "ethtool", "-K", veth_peer, "txvlan", "off", "rxvlan", "off"])
 
 
+def _drive_veth_vlan_http(ns_name: str, port: int) -> None:
+    ready = threading.Event()
+
+    def _srv() -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            srv.bind(("10.201.100.1", port))
+            srv.listen(4)
+            srv.settimeout(4.0)
+            ready.set()
+            conn, _ = srv.accept()
+            try:
+                _ = conn.recv(1024)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nvlan-ok")
+            finally:
+                conn.close()
+        finally:
+            srv.close()
+
+    th = threading.Thread(target=_srv, daemon=True)
+    th.start()
+    ready.wait(timeout=3.0)
+    _run_cmd(["ip", "netns", "exec", ns_name, "ping", "-c", "1", "-W", "1", "10.201.0.1"])
+    _run_cmd(
+        [
+            "ip", "netns", "exec", ns_name, "python3", "-c",
+            (
+                "import socket; s=socket.create_connection(('10.201.100.1', 18314), 2); "
+                "s.sendall(b'GET /vlan100 HTTP/1.1\\r\\nHost: vlan\\r\\n\\r\\n'); "
+                "s.recv(1024); s.close()"
+            ),
+        ],
+        timeout=5.0,
+    )
+    th.join(timeout=3.0)
+
+
+def _record_matches_port(record: dict[str, Any], port: int) -> bool:
+    return int(record.get("dst_port", 0)) == port or int(record.get("src_port", 0)) == port
+
+
 def _check_veth_vlan_arp(daemon_bin: Path) -> dict[str, Any]:
     ns_name, veth_host, veth_peer = "kray_pkt_ns", "kveth0", "kveth1"
     port = 18314
@@ -453,55 +506,17 @@ def _check_veth_vlan_arp(daemon_bin: Path) -> dict[str, Any]:
         # Flush neighbor table so ARP is guaranteed on first packet
         _run_cmd(["ip", "neigh", "flush", "dev", veth_host])
         _run_cmd(["ip", "neigh", "flush", "dev", f"{veth_host}.100"])
-
-        def _drive_veth() -> None:
-            ready = threading.Event()
-
-            def _srv() -> None:
-                srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                try:
-                    srv.bind(("10.201.100.1", port))
-                    srv.listen(4)
-                    srv.settimeout(4.0)
-                    ready.set()
-                    conn, _ = srv.accept()
-                    try:
-                        _ = conn.recv(1024)
-                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nvlan-ok")
-                    finally:
-                        conn.close()
-                finally:
-                    srv.close()
-
-            th = threading.Thread(target=_srv, daemon=True)
-            th.start()
-            ready.wait(timeout=3.0)
-            _run_cmd(["ip", "netns", "exec", ns_name, "ping", "-c", "1", "-W", "1", "10.201.0.1"])
-            _run_cmd(
-                [
-                    "ip", "netns", "exec", ns_name, "python3", "-c",
-                    (
-                        "import socket; s=socket.create_connection(('10.201.100.1', 18314), 2); "
-                        "s.sendall(b'GET /vlan100 HTTP/1.1\\r\\nHost: vlan\\r\\n\\r\\n'); "
-                        "s.recv(1024); s.close()"
-                    ),
-                ],
-                timeout=5.0,
-            )
-            th.join(timeout=3.0)
-
         records, samples, _ = _capture_with_daemon(
             daemon_bin,
             ["-p", "0", "-i", veth_host],
-            _drive_veth,
+            lambda: _drive_veth_vlan_http(ns_name, port),
             duration_sec=4,
         )
     finally:
         _cleanup_veth_netns(ns_name, veth_host)
 
     arp_evs = [r for r in records if r.get("proto") == "ARP"]
-    vlan_tcp_evs = [r for r in records if int(r.get("dst_port", 0)) == port or int(r.get("src_port", 0)) == port]
+    vlan_tcp_evs = [r for r in records if _record_matches_port(r, port)]
     dissected = _dissect_all(samples)
     has_arp_pkt = any(p["proto"] == "ARP" or "ARP" in p["summary"] for p in dissected)
     has_vlan_100 = any("VLAN" in json.dumps(p["layers"]) and "100" in json.dumps(p["layers"]) for p in dissected)
@@ -597,21 +612,13 @@ def _check_veth_tc_netem_loss(daemon_bin: Path) -> dict[str, Any]:
     }
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify live Linux kernel Ingress/Egress packet telemetry & display.")
-    parser.add_argument("--daemon", default=str(ROOT_DIR / "tracer_daemon"), help="Path to tracer_daemon binary")
-    parser.add_argument("--json-out", default="", help="Optional path to write JSON report")
-    parser.add_argument("--show-previews", action="store_true", help="Print decoded Wireshark-style packet previews")
-    args = parser.parse_args(argv)
+def _strip_preview_field(item: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if k != "preview"}
 
-    if not sys.platform.startswith("linux"):
-        sys.stderr.write("Error: verify_live_kernel_packets.py must run on Linux with root/CAP_BPF.\n")
-        return 1
-    daemon_bin = Path(args.daemon).resolve()
-    if not daemon_bin.is_file():
-        sys.stderr.write(f"Error: daemon binary not found: {daemon_bin}\n")
-        return 1
 
+def _run_packet_verification_checks(
+    daemon_bin: Path, show_previews: bool
+) -> tuple[bool, list[dict[str, Any]]]:
     checks = (
         _check_ipv4_tcp_http,
         _check_ipv6_tcp_http,
@@ -632,21 +639,40 @@ def main(argv: list[str] | None = None) -> int:
             res = {"name": check_fn.__name__, "passed": False, "error": str(exc)}
         results.append(res)
         status = "PASS" if res.get("passed") else "FAIL"
-        print(f"[{status}] {res['name']}: {json.dumps({k: v for k, v in res.items() if k != 'preview'})}")
-        if args.show_previews and res.get("preview"):
+        print(f"[{status}] {res['name']}: {json.dumps(_strip_preview_field(res))}")
+        if show_previews and res.get("preview"):
             print(res["preview"])
         if not res.get("passed"):
             all_ok = False
+    return all_ok, results
 
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify live Linux kernel Ingress/Egress packet telemetry & display.")
+    parser.add_argument("--daemon", default=str(ROOT_DIR / "tracer_daemon"), help="Path to tracer_daemon binary")
+    parser.add_argument("--json-out", default="", help="Optional path to write JSON report")
+    parser.add_argument("--show-previews", action="store_true", help="Print decoded Wireshark-style packet previews")
+    args = parser.parse_args(argv)
+
+    if not sys.platform.startswith("linux"):
+        sys.stderr.write("Error: verify_live_kernel_packets.py must run on Linux with root/CAP_BPF.\n")
+        return 1
+    daemon_bin = Path(args.daemon).resolve()
+    if not daemon_bin.is_file():
+        sys.stderr.write(f"Error: daemon binary not found: {daemon_bin}\n")
+        return 1
+
+    all_ok, results = _run_packet_verification_checks(daemon_bin, args.show_previews)
+    passed_count = sum(1 for item in results if item.get("passed"))
     report = {
         "passed": all_ok,
         "total": len(results),
-        "passed_count": sum(1 for item in results if item.get("passed")),
-        "results": [{k: v for k, v in item.items() if k != "preview"} for item in results],
+        "passed_count": passed_count,
+        "results": [_strip_preview_field(item) for item in results],
     }
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"[SUMMARY] Live kernel packet verification: {report['passed_count']}/{report['total']} PASSED")
+    print(f"[SUMMARY] Live kernel packet verification: {passed_count}/{len(results)} PASSED")
     return 0 if all_ok else 1
 
 

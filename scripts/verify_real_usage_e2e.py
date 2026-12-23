@@ -394,22 +394,38 @@ def _gate_3_python_http_agent_live(host: str, out_dir: Path) -> dict[str, Any]:
     }
 
 
+def _is_valid_req_id(record: dict[str, Any]) -> bool:
+    return record.get("req_id") not in (None, "0x0")
+
+
+def _is_uprobe_entry(record: dict[str, Any]) -> bool:
+    return record.get("layer_type") == 4 and record.get("is_ret") == 0
+
+
+def _is_positive_uprobe_exit(record: dict[str, Any]) -> bool:
+    return record.get("layer_type") == 4 and record.get("is_ret") == 1 and int(record.get("duration_ns", 0)) > 0
+
+
+def _is_net_record_with_req(record: dict[str, Any]) -> bool:
+    return record.get("layer_type") in (2, 3) and _is_valid_req_id(record)
+
+
+def _is_off_cpu_sched_event(record: dict[str, Any]) -> bool:
+    return record.get("osi") == 6 and int(record.get("duration_ns", 0)) >= 8_000_000 and _is_valid_req_id(record)
+
+
+def _collect_matching_req_ids(records: list[dict[str, Any]], predicate: Any) -> set[str]:
+    return {r["req_id"] for r in records if predicate(r) and _is_valid_req_id(r)}
+
+
 def _verify_native_uprobe_jsonl(stdout_text: str) -> tuple[int, list[str]]:
     records = [json.loads(line) for line in stdout_text.splitlines() if line.strip()]
-    uprobe_entries = [r for r in records if r.get("layer_type") == 4 and r.get("is_ret") == 0]
-    uprobe_exits = [
-        r for r in records if r.get("layer_type") == 4 and r.get("is_ret") == 1 and int(r.get("duration_ns", 0)) > 0
-    ]
-    if not uprobe_entries or not uprobe_exits:
+    has_uprobe_entry = any(_is_uprobe_entry(r) for r in records)
+    uprobe_ids = _collect_matching_req_ids(records, _is_positive_uprobe_exit)
+    if not has_uprobe_entry or not uprobe_ids:
         raise RuntimeError(f"Gate 4 missing L7 Uprobe entry/exit events (records={len(records)})")
-    valid_id = lambda r: r.get("req_id") not in (None, "0x0")
-    uprobe_ids = {r["req_id"] for r in uprobe_exits if valid_id(r)}
-    net_ids = {r["req_id"] for r in records if r.get("layer_type") in (2, 3) and valid_id(r)}
-    off_cpu_ids = {
-        r["req_id"]
-        for r in records
-        if r.get("osi") == 6 and int(r.get("duration_ns", 0)) >= 8_000_000 and valid_id(r)
-    }
+    net_ids = _collect_matching_req_ids(records, _is_net_record_with_req)
+    off_cpu_ids = _collect_matching_req_ids(records, _is_off_cpu_sched_event)
     shared_ids = sorted(uprobe_ids & net_ids & off_cpu_ids)
     if not shared_ids:
         raise RuntimeError(

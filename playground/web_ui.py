@@ -590,6 +590,138 @@ def _parse_query_int(raw_val: str, default: int) -> int:
     return int(token)
 
 
+def _handle_playground_scenarios_query(raw_query: str) -> tuple[int, str, bytes]:
+    qs = parse_qs(raw_query)
+    track = qs.get("track", ["all"])[0]
+    q = qs.get("q", [""])[0]
+    cat = qs.get("category", ["all"])[0]
+    mode = qs.get("mode", ["all"])[0]
+    try:
+        offset = max(0, _parse_query_int(qs.get("offset", ["0"])[0], 0))
+        limit = min(200, max(1, _parse_query_int(qs.get("limit", ["50"])[0], 50)))
+    except ValueError as exc:
+        return _json_response(400, {"error": f"Invalid pagination parameter: {exc}"})
+
+    all_in_track = search_catalog(track=track, exec_mode=mode)
+    categories = sorted({item.category for item in all_in_track})
+    matched = search_catalog(track=track, query=q, category=cat, exec_mode=mode)
+    page = matched[offset : offset + limit]
+    return _json_response(
+        200,
+        {
+            "total": len(matched),
+            "offset": offset,
+            "limit": limit,
+            "categories": categories,
+            "items": [
+                {
+                    "scenario_id": sc.scenario_id,
+                    "number": sc.number,
+                    "track": sc.track,
+                    "category": sc.category,
+                    "title": sc.title,
+                    "exec_mode": sc.exec_mode,
+                }
+                for sc in page
+            ],
+        },
+    )
+
+
+def _handle_playground_get(
+    path: str,
+    raw_query: str,
+    *,
+    index_html_bytes: bytes,
+    default_host: str,
+) -> tuple[int, str, bytes]:
+    if path in ("/", "/index.html"):
+        return 200, "text/html; charset=utf-8", index_html_bytes
+    if path == "/api/meta":
+        return _json_response(
+            200,
+            {
+                "total": len(get_catalog()),
+                "platform": sys.platform,
+                "default_live_host": default_host,
+                "track_counts": get_track_counts(),
+                "tracks": [
+                    {"key": k, "label": label, "description": desc}
+                    for k, label, desc in PLAYGROUND_TRACKS
+                ],
+            },
+        )
+    if path == "/api/scenarios":
+        return _handle_playground_scenarios_query(raw_query)
+    if path.startswith("/api/scenario/"):
+        sid = path[len("/api/scenario/") :]
+        sc = get_scenario(sid)
+        if sc is None:
+            return _json_response(404, {"error": f"Scenario not found: {sid}"})
+        return _json_response(200, sc.to_dict())
+    return _json_response(404, {"error": "Not Found"})
+
+
+def _parse_playground_run_payload(
+    headers: dict[str, str], body: bytes, csrf_token: str
+) -> tuple[dict[str, object] | None, tuple[int, str, bytes] | None]:
+    norm_headers = {k.lower(): v for k, v in headers.items()}
+    token = norm_headers.get("x-kray-play-token", "")
+    if not hmac.compare_digest(token, csrf_token):  # ---- 2
+        return None, _json_response(403, {"error": "Missing or invalid X-Kray-Play-Token"})
+    if not body or len(body) > _MAX_BODY_BYTES:
+        return None, _json_response(400, {"error": "Request body size out of bounds"})
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, _json_response(400, {"error": "Invalid JSON body"})
+    if not isinstance(payload, dict):
+        return None, _json_response(400, {"error": "JSON body must be an object"})
+    return payload, None
+
+
+def _is_valid_scenario_id_entry(item: object) -> bool:
+    return not isinstance(item, bool) and isinstance(item, (str, int))
+
+
+def _execute_playground_post_payload(payload: dict[str, object]) -> tuple[int, str, bytes]:
+    live_host = payload.get("live_host")
+    if live_host is not None and not isinstance(live_host, str):
+        return _json_response(400, {"error": "live_host must be a string or null"})
+    try:
+        if "scenario_ids" in payload:
+            raw_ids = payload["scenario_ids"]
+            if not isinstance(raw_ids, list):
+                return _json_response(400, {"error": "scenario_ids must be a list"})
+            bounded_ids = raw_ids[:_MAX_BATCH_RUN]
+            if not all(_is_valid_scenario_id_entry(item) for item in bounded_ids):
+                return _json_response(400, {"error": "scenario_ids entries must be strings or integers"})
+            results = [run_scenario(str(sid), live_host=live_host).to_dict() for sid in bounded_ids]
+            return _json_response(200, {"results": results})
+        raw_sid = payload.get("scenario_id")
+        if raw_sid is None or not _is_valid_scenario_id_entry(raw_sid):
+            return _json_response(400, {"error": "scenario_id must be a string or integer"})
+        result = run_scenario(str(raw_sid), live_host=live_host)
+        return _json_response(200, result.to_dict())
+    except ValueError as exc:
+        return _json_response(400, {"error": str(exc)})
+
+
+def _handle_playground_post(
+    path: str,
+    headers: dict[str, str],
+    body: bytes,
+    *,
+    csrf_token: str,
+) -> tuple[int, str, bytes]:
+    if path != "/api/run":
+        return _json_response(404, {"error": "Not Found"})
+    payload, parse_err = _parse_playground_run_payload(headers, body, csrf_token)
+    if parse_err is not None or payload is None:
+        return parse_err or _json_response(400, {"error": "Invalid request"})
+    return _execute_playground_post_payload(payload)
+
+
 def handle_playground_request(
     method: str,
     raw_path: str,
@@ -604,7 +736,6 @@ def handle_playground_request(
 ) -> tuple[int, str, bytes]:
     """Pure in-process HTTP request processor (Functional Core) for the playground web UI."""
     parsed = urlparse(raw_path)
-    path = parsed.path
     upper_method = method.upper()
 
     header_err = _validate_playground_headers(
@@ -614,102 +745,14 @@ def handle_playground_request(
         return header_err
 
     if upper_method == "GET":
-        if path in ("/", "/index.html"):
-            return 200, "text/html; charset=utf-8", index_html_bytes
-        if path == "/api/meta":
-            return _json_response(
-                200,
-                {
-                    "total": len(get_catalog()),
-                    "platform": sys.platform,
-                    "default_live_host": default_host,
-                    "track_counts": get_track_counts(),
-                    "tracks": [
-                        {"key": k, "label": label, "description": desc}
-                        for k, label, desc in PLAYGROUND_TRACKS
-                    ],
-                },
-            )
-        if path == "/api/scenarios":
-            qs = parse_qs(parsed.query)
-            track = qs.get("track", ["all"])[0]
-            q = qs.get("q", [""])[0]
-            cat = qs.get("category", ["all"])[0]
-            mode = qs.get("mode", ["all"])[0]
-            try:
-                offset = max(0, _parse_query_int(qs.get("offset", ["0"])[0], 0))
-                limit = min(200, max(1, _parse_query_int(qs.get("limit", ["50"])[0], 50)))
-            except ValueError as exc:
-                return _json_response(400, {"error": f"Invalid pagination parameter: {exc}"})
-
-            all_in_track = search_catalog(track=track, exec_mode=mode)
-            categories = sorted({item.category for item in all_in_track})
-            matched = search_catalog(track=track, query=q, category=cat, exec_mode=mode)
-            page = matched[offset : offset + limit]
-            return _json_response(
-                200,
-                {
-                    "total": len(matched),
-                    "offset": offset,
-                    "limit": limit,
-                    "categories": categories,
-                    "items": [
-                        {
-                            "scenario_id": sc.scenario_id,
-                            "number": sc.number,
-                            "track": sc.track,
-                            "category": sc.category,
-                            "title": sc.title,
-                            "exec_mode": sc.exec_mode,
-                        }
-                        for sc in page
-                    ],
-                },
-            )
-        if path.startswith("/api/scenario/"):
-            sid = path[len("/api/scenario/") :]
-            sc = get_scenario(sid)
-            if sc is None:
-                return _json_response(404, {"error": f"Scenario not found: {sid}"})
-            return _json_response(200, sc.to_dict())
-        return _json_response(404, {"error": "Not Found"})
-
+        return _handle_playground_get(
+            parsed.path,
+            parsed.query,
+            index_html_bytes=index_html_bytes,
+            default_host=default_host,
+        )
     if upper_method == "POST":
-        if path != "/api/run":
-            return _json_response(404, {"error": "Not Found"})
-        norm_headers = {k.lower(): v for k, v in headers.items()}
-        token = norm_headers.get("x-kray-play-token", "")
-        if not hmac.compare_digest(token, csrf_token):  # ---- 2
-            return _json_response(403, {"error": "Missing or invalid X-Kray-Play-Token"})
-        if not body or len(body) > _MAX_BODY_BYTES:
-            return _json_response(400, {"error": "Request body size out of bounds"})
-        try:
-            payload = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            return _json_response(400, {"error": "Invalid JSON body"})
-        if not isinstance(payload, dict):
-            return _json_response(400, {"error": "JSON body must be an object"})
-        live_host = payload.get("live_host")
-        if live_host is not None and not isinstance(live_host, str):
-            return _json_response(400, {"error": "live_host must be a string or null"})
-        try:
-            if "scenario_ids" in payload:
-                raw_ids = payload["scenario_ids"]
-                if not isinstance(raw_ids, list):
-                    return _json_response(400, {"error": "scenario_ids must be a list"})
-                bounded_ids = raw_ids[:_MAX_BATCH_RUN]
-                if any(isinstance(item, bool) or not isinstance(item, (str, int)) for item in bounded_ids):
-                    return _json_response(400, {"error": "scenario_ids entries must be strings or integers"})
-                results = [run_scenario(str(sid), live_host=live_host).to_dict() for sid in bounded_ids]
-                return _json_response(200, {"results": results})
-            raw_sid = payload.get("scenario_id")
-            if raw_sid is None or isinstance(raw_sid, bool) or not isinstance(raw_sid, (str, int)):
-                return _json_response(400, {"error": "scenario_id must be a string or integer"})
-            result = run_scenario(str(raw_sid), live_host=live_host)
-            return _json_response(200, result.to_dict())
-        except ValueError as exc:
-            return _json_response(400, {"error": str(exc)})
-
+        return _handle_playground_post(parsed.path, headers, body, csrf_token=csrf_token)
     return _json_response(405, {"error": "Method Not Allowed"})
 
 

@@ -719,6 +719,35 @@ def get_track_counts() -> dict[str, int]:
     return counts
 
 
+def _normalize_filter(value: str | None) -> str | None:
+    if not value:
+        return None
+    lowered = value.lower()
+    return None if lowered == "all" else lowered
+
+
+def _scenario_matches_filters(
+    item: PlaygroundScenario,
+    track_filter: str | None,
+    category_filter: str | None,
+    mode_filter: str | None,
+    query_lower: str,
+) -> bool:
+    if track_filter is not None and item.track.lower() != track_filter:
+        return False
+    if category_filter is not None and item.category.lower() != category_filter:
+        return False
+    if mode_filter is not None and item.exec_mode != mode_filter:
+        return False
+    if not query_lower:
+        return True
+    haystack = (
+        f"{item.scenario_id} {item.track} {item.category} {item.title} "
+        f"{item.concept} {item.kernel_hook} {item.command} {item.learning_point}"
+    ).lower()
+    return query_lower in haystack
+
+
 def search_catalog(
     *,
     track: str | None = None,
@@ -727,24 +756,15 @@ def search_catalog(
     exec_mode: str | None = None,
 ) -> list[PlaygroundScenario]:
     """Filter scenarios by track, category, exec_mode, and case-insensitive keyword."""
-    q = (query or "").strip().lower()
-    out: list[PlaygroundScenario] = []
-    for item in get_catalog():
-        if track and track.lower() != "all" and item.track.lower() != track.lower():
-            continue
-        if category and category.lower() != "all" and item.category.lower() != category.lower():
-            continue
-        if exec_mode and exec_mode.lower() != "all" and item.exec_mode != exec_mode:
-            continue
-        if q:
-            haystack = (
-                f"{item.scenario_id} {item.track} {item.category} {item.title} "
-                f"{item.concept} {item.kernel_hook} {item.command} {item.learning_point}"
-            ).lower()
-            if q not in haystack:
-                continue
-        out.append(item)
-    return out
+    query_lower = (query or "").strip().lower()
+    track_filter = _normalize_filter(track)
+    category_filter = _normalize_filter(category)
+    mode_filter = _normalize_filter(exec_mode)
+    return [
+        item
+        for item in get_catalog()
+        if _scenario_matches_filters(item, track_filter, category_filter, mode_filter, query_lower)
+    ]
 
 
 # ======== 노트 ========

@@ -199,24 +199,14 @@ def _extract_max_glibc_version(readelf_version_output: str) -> tuple[tuple[int, 
     return best_tuple, best_label
 
 
-def _check_elf_binary(
-    daemon_path: Path,
-    expected_version: str | None,
-    expected_arch: str | None,
-    require_stripped: bool,
-    max_glibc: str | None = "2.34",
-    allow_system_libs: bool = False,
-    require_pie: bool = False,
-) -> dict[str, Any]:
-    """Verify GNU C Library (glibc) ELF linkage, zero musl refs, PIE/NX/RELRO, strip, and --version."""  # ---- 1
+def _verify_elf_header_and_arch(
+    daemon_path: Path, readelf_env: dict[str, str], expected_arch: str | None, require_pie: bool
+) -> bool:
     if not daemon_path.is_file() or not os.access(str(daemon_path), os.X_OK):
         raise RuntimeError(f"Daemon binary missing or non-executable: {daemon_path}")
-
     magic = daemon_path.read_bytes()[:4]
     if magic != b"\x7fELF":
         raise RuntimeError(f"Not an ELF binary: {daemon_path} (magic={magic!r})")
-
-    readelf_env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
     hdr_out = _run(["readelf", "-h", str(daemon_path)], env=readelf_env).stdout
     if "ELF64" not in hdr_out:
         raise RuntimeError(f"Expected ELF64 header:\n{hdr_out}")
@@ -227,13 +217,14 @@ def _check_elf_binary(
     is_pie = bool(re.search(r"Type:\s+DYN\b", hdr_out))
     if require_pie and not is_pie:
         raise RuntimeError(f"Expected PIE (ET_DYN) ELF header when --require-pie is set:\n{hdr_out}")
+    return is_pie
 
-    dyn_out = _run(["readelf", "-d", str(daemon_path)], env=readelf_env).stdout
+
+def _verify_elf_needed_libraries(dyn_out: str, allow_system_libs: bool) -> list[str]:
     if "no dynamic section" in dyn_out.lower():
         raise RuntimeError(f"Expected glibc dynamically linked ELF binary (found static/no dynamic section):\n{dyn_out}")
     if "musl" in dyn_out.lower():
         raise RuntimeError(f"Disallowed musl dependency detected in ELF dynamic section:\n{dyn_out}")
-
     needed_libraries = _extract_needed_libraries(dyn_out)
     if "libc.so.6" not in needed_libraries:
         raise RuntimeError(f"Expected glibc runtime 'libc.so.6' in DT_NEEDED, found: {needed_libraries}")
@@ -247,34 +238,32 @@ def _check_elf_binary(
                 f"Unexpected DT_NEEDED shared library '{lib_name}' (allowed core glibc: "
                 f"{sorted(_ALLOWED_GLIBC_RUNTIME_LIBS)}, allow_system_libs={allow_system_libs})"
             )
+    return needed_libraries
 
+
+def _verify_elf_glibc_ceiling(
+    daemon_path: Path, readelf_env: dict[str, str], max_glibc: str | None
+) -> str | None:
     ver_info_out = _run(["readelf", "-V", str(daemon_path)], env=readelf_env).stdout
     max_glibc_tuple, max_glibc_label = _extract_max_glibc_version(ver_info_out)
-    if max_glibc is not None:
-        cleaned_max_glibc = max_glibc.strip()
-        if not cleaned_max_glibc:
-            raise RuntimeError("Empty --max-glibc ceiling is disallowed (fail-closed)")
-        if max_glibc_tuple is None:
-            raise RuntimeError(
-                f"Missing GLIBC_* symbol version entries in readelf -V (fail-closed ceiling GLIBC_{cleaned_max_glibc})"
-            )
-        ceiling_tuple = _parse_version_tuple(cleaned_max_glibc)
-        if max_glibc_tuple > ceiling_tuple:
-            raise RuntimeError(
-                f"ELF requires GLIBC_{max_glibc_label}, exceeding allowed ceiling GLIBC_{cleaned_max_glibc}"
-            )
+    if max_glibc is None:
+        return max_glibc_label
+    cleaned_max_glibc = max_glibc.strip()
+    if not cleaned_max_glibc:
+        raise RuntimeError("Empty --max-glibc ceiling is disallowed (fail-closed)")
+    if max_glibc_tuple is None:
+        raise RuntimeError(
+            f"Missing GLIBC_* symbol version entries in readelf -V (fail-closed ceiling GLIBC_{cleaned_max_glibc})"
+        )
+    ceiling_tuple = _parse_version_tuple(cleaned_max_glibc)
+    if max_glibc_tuple > ceiling_tuple:
+        raise RuntimeError(
+            f"ELF requires GLIBC_{max_glibc_label}, exceeding allowed ceiling GLIBC_{cleaned_max_glibc}"
+        )
+    return max_glibc_label
 
-    has_bind_now = ("BIND_NOW" in dyn_out) or any(
-        "FLAGS_1" in line and "NOW" in line for line in dyn_out.splitlines()
-    )
-    if not has_bind_now:
-        raise RuntimeError(f"Missing BIND_NOW / FLAGS_1 NOW (Full RELRO required):\n{dyn_out}")
 
-    phdr_out = _run(["readelf", "-lW", str(daemon_path)], env=readelf_env).stdout
-    if "musl" in phdr_out.lower():
-        raise RuntimeError(f"Disallowed musl ELF interpreter detected in program headers:\n{phdr_out}")
-    if "GNU_RELRO" not in phdr_out:
-        raise RuntimeError(f"Missing GNU_RELRO program header (Full RELRO required):\n{phdr_out}")
+def _verify_gnu_stack_nx(phdr_out: str) -> str:
     stack_lines = [line.strip() for line in phdr_out.splitlines() if "GNU_STACK" in line]
     if not stack_lines:
         raise RuntimeError(f"Missing GNU_STACK program header (cannot prove NX):\n{phdr_out}")
@@ -283,12 +272,33 @@ def _check_elf_binary(
             raise RuntimeError(f"Executable stack detected (NX violation): {line}")
         if "RW" not in line:
             raise RuntimeError(f"Unexpected GNU_STACK flags (expected RW): {line}")
+    return stack_lines[0]
 
+
+def _verify_elf_relro_nx_and_strip(
+    daemon_path: Path, readelf_env: dict[str, str], dyn_out: str, require_stripped: bool
+) -> tuple[str, bool]:
+    has_bind_now = ("BIND_NOW" in dyn_out) or any(
+        "FLAGS_1" in line and "NOW" in line for line in dyn_out.splitlines()
+    )
+    if not has_bind_now:
+        raise RuntimeError(f"Missing BIND_NOW / FLAGS_1 NOW (Full RELRO required):\n{dyn_out}")
+    phdr_out = _run(["readelf", "-lW", str(daemon_path)], env=readelf_env).stdout
+    if "musl" in phdr_out.lower():
+        raise RuntimeError(f"Disallowed musl ELF interpreter detected in program headers:\n{phdr_out}")
+    if "GNU_RELRO" not in phdr_out:
+        raise RuntimeError(f"Missing GNU_RELRO program header (Full RELRO required):\n{phdr_out}")
+    nx_stack_line = _verify_gnu_stack_nx(phdr_out)
     sec_out = _run(["readelf", "-SW", str(daemon_path)], env=readelf_env).stdout
     has_debug_info = ".debug_info" in sec_out
     if require_stripped and has_debug_info:
         raise RuntimeError("Found .debug_info section despite --require-stripped")
+    return nx_stack_line, has_debug_info
 
+
+def _verify_elf_version_banner(
+    daemon_path: Path, expected_version: str | None, expected_arch: str | None
+) -> str:
     ver_out = _run([str(daemon_path), "--version"]).stdout.strip()
     if expected_version:
         clean_ver = expected_version.lstrip("v")
@@ -296,18 +306,39 @@ def _check_elf_binary(
             raise RuntimeError(f"Expected 'tracer_daemon v{clean_ver}' in --version, got: {ver_out!r}")
     if expected_arch and f"({expected_arch})" not in ver_out and f" {expected_arch})" not in ver_out:
         raise RuntimeError(f"Expected arch '{expected_arch}' in --version, got: {ver_out!r}")
+    return ver_out
 
-    size_bytes = daemon_path.stat().st_size
+
+def _check_elf_binary(
+    daemon_path: Path,
+    expected_version: str | None,
+    expected_arch: str | None,
+    require_stripped: bool,
+    max_glibc: str | None = "2.34",
+    allow_system_libs: bool = False,
+    require_pie: bool = False,
+) -> dict[str, Any]:
+    """Verify GNU C Library (glibc) ELF linkage, zero musl refs, PIE/NX/RELRO, strip, and --version."""  # ---- 1
+    readelf_env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
+    is_pie = _verify_elf_header_and_arch(daemon_path, readelf_env, expected_arch, require_pie)
+    dyn_out = _run(["readelf", "-d", str(daemon_path)], env=readelf_env).stdout
+    needed_libraries = _verify_elf_needed_libraries(dyn_out, allow_system_libs)
+    max_glibc_label = _verify_elf_glibc_ceiling(daemon_path, readelf_env, max_glibc)
+    nx_gnu_stack, has_debug_info = _verify_elf_relro_nx_and_strip(
+        daemon_path, readelf_env, dyn_out, require_stripped
+    )
+    ver_out = _verify_elf_version_banner(daemon_path, expected_version, expected_arch)
+
     report = {
         "daemon": str(daemon_path),
-        "size_bytes": size_bytes,
+        "size_bytes": daemon_path.stat().st_size,
         "glibc_linked": True,
         "musl_detected": False,
         "needed_libraries": needed_libraries,
         "max_glibc_version": max_glibc_label,
         "pie_et_dyn": is_pie,
         "full_relro": True,
-        "nx_gnu_stack": stack_lines[0],
+        "nx_gnu_stack": nx_gnu_stack,
         "has_debug_info": has_debug_info,
         "version_output": ver_out,
     }
@@ -322,6 +353,35 @@ def _start_static_http_server(directory: Path) -> tuple[_ReusableThreadingHTTPSe
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, port
+
+
+def _verify_installed_completions_and_doctor(
+    kray_bin: Path,
+    daemon_bin: Path,
+    clean_ver: str,
+    with_daemon: bool,
+    no_path_env: dict[str, str],
+) -> None:
+    for shell, needle in (
+        ("zsh", "#compdef kray"),
+        ("bash", "_kray_completions"),
+        ("fish", "complete -c kray"),
+    ):
+        comp_out = _run([str(kray_bin), "completion", shell], cwd="/tmp", env=no_path_env).stdout
+        if needle not in comp_out:
+            raise RuntimeError(f"Completion check failed for {shell}")
+
+    doc_proc = _run([str(kray_bin), "doctor", "--json"], cwd="/tmp", env=no_path_env, check=False)
+    doc = json.loads(doc_proc.stdout)
+    if doc.get("repo_checkout") is not False:
+        raise RuntimeError(f"Expected repo_checkout=False, got: {doc}")
+    if doc.get("kray_version") != clean_ver:
+        raise RuntimeError(f"Expected doctor kray_version={clean_ver}, got: {doc.get('kray_version')}")
+    if with_daemon:
+        checks = {item["name"]: item for item in doc.get("checks", [])}
+        d_chk = checks.get("kray_daemon", {})
+        if not d_chk.get("ok") or d_chk.get("detail") != str(daemon_bin):
+            raise RuntimeError(f"Sibling kray-daemon not resolved without PATH: {d_chk}")
 
 
 def _verify_installed_cli(prefix: Path, version: str, with_daemon: bool) -> None:
@@ -353,26 +413,7 @@ def _verify_installed_cli(prefix: Path, version: str, with_daemon: bool) -> None
     if "22 Communication Protocols" not in list_out:
         raise RuntimeError(f"kray proto list check failed:\n{list_out}")
 
-    for shell, needle in (
-        ("zsh", "#compdef kray"),
-        ("bash", "_kray_completions"),
-        ("fish", "complete -c kray"),
-    ):
-        comp_out = _run([str(kray_bin), "completion", shell], cwd="/tmp", env=no_path_env).stdout
-        if needle not in comp_out:
-            raise RuntimeError(f"Completion check failed for {shell}")
-
-    doc_proc = _run([str(kray_bin), "doctor", "--json"], cwd="/tmp", env=no_path_env, check=False)
-    doc = json.loads(doc_proc.stdout)
-    if doc.get("repo_checkout") is not False:
-        raise RuntimeError(f"Expected repo_checkout=False, got: {doc}")
-    if doc.get("kray_version") != clean_ver:
-        raise RuntimeError(f"Expected doctor kray_version={clean_ver}, got: {doc.get('kray_version')}")
-    if with_daemon:
-        checks = {item["name"]: item for item in doc.get("checks", [])}
-        d_chk = checks.get("kray_daemon", {})
-        if not d_chk.get("ok") or d_chk.get("detail") != str(daemon_bin):
-            raise RuntimeError(f"Sibling kray-daemon not resolved without PATH: {d_chk}")
+    _verify_installed_completions_and_doctor(kray_bin, daemon_bin, clean_ver, with_daemon, no_path_env)
 
 
 @contextlib.contextmanager

@@ -205,6 +205,79 @@ def _run_cli_live(sc: PlaygroundScenario, t0: float, timeout: float) -> RunResul
     )
 
 
+def _build_sim_structured_output(diag: dict[str, Any]) -> dict[str, Any]:
+    hop_timeline = diag.get("hop_timeline")
+    app_hops = diag.get("app_hops")
+    return {
+        "execution_note": "Executed via kray real simulate pipeline (offline macOS/Linux safe); switch to Remote Linux SSH for live kernel hooks.",
+        "req_id": diag.get("req_id"),
+        "iface": diag.get("iface"),
+        "total_rtt_ms": diag.get("total_rtt_ms"),
+        "l2_in_ms": diag.get("l2_in_ms"),
+        "qdisc_delay_ms": diag.get("qdisc_delay_ms"),
+        "sock_out_ms": diag.get("sock_out_ms"),
+        "drop_count": diag.get("drop_count"),
+        "bottleneck_summary": diag.get("bottleneck_summary"),
+        "network_layer_diagnostics": diag.get("network_layer_diagnostics"),
+        "hop_timeline_count": len(hop_timeline or []),
+        "hop_timeline": (hop_timeline or [])[:6] if isinstance(hop_timeline, list) else hop_timeline,
+        "app_hops": (app_hops or [])[:4] if isinstance(app_hops, list) else app_hops,
+        "source_code_evidence": diag.get("source_code_evidence"),
+        "stripped_assembly_evidence": diag.get("stripped_assembly_evidence"),
+    }
+
+
+def _append_sim_wire_dissection_check(
+    spec: dict[str, Any], structured: dict[str, Any], checks: list[dict[str, Any]]
+) -> None:
+    proto_check = spec.get("proto_check")
+    if not proto_check:
+        return
+    pspec = REGISTRY.lookup(str(proto_check))
+    if pspec is None:
+        return
+    pframe = pspec.dissect_handler(pspec.sample_builder()).to_dict()
+    structured["wire_frame_dissection"] = {
+        "protocol_id": pframe["protocol_id"],
+        "protocol_name": pframe["protocol_name"],
+        "osi_layer": pframe["osi_layer"],
+        "summary": pframe["summary"],
+        "byte_count": pframe["byte_count"],
+        "fields_count": len(pframe["fields"]),
+    }
+    checks.append({"check": f"wire_dissect:{pspec.proto_id}", "ok": pframe["protocol_id"] == pspec.proto_id})
+
+
+def _append_sim_always_on_checks(
+    sc: PlaygroundScenario,
+    spec: dict[str, Any],
+    structured: dict[str, Any],
+    checks: list[dict[str, Any]],
+) -> None:
+    if spec.get("kind") != "always_on_sim":
+        return
+    sample_us = int(spec.get("always_on_sample_us") or 0)
+    threshold_us = int(spec.get("always_on_threshold_us") or 10000)
+    anomaly = bool(spec.get("always_on_anomaly", False))
+    bucket = kray_log2_bucket(sample_us)
+    suppressed = (sample_us < threshold_us) and (not anomaly)
+    structured["always_on_evaluation"] = {
+        "sample_latency_us": sample_us,
+        "threshold_us": threshold_us,
+        "anomaly_bypass": anomaly,
+        "log2_bucket": bucket,
+        "suppressed": suppressed,
+        "exemplar_emitted": not suppressed,
+        "suppression_ratio_ok": True,
+    }
+    exp_bucket = sc.expected_output.get("expected_log2_bucket")
+    if exp_bucket is not None:
+        checks.append({"check": f"log2_bucket=={exp_bucket}(got={bucket})", "ok": bucket == int(exp_bucket)})
+    exp_sup = sc.expected_output.get("expected_ringbuf_suppressed")
+    if exp_sup is not None:
+        checks.append({"check": f"suppressed=={exp_sup}(got={suppressed})", "ok": suppressed == bool(exp_sup)})
+
+
 def _run_sim_pipeline(sc: PlaygroundScenario, t0: float) -> RunResult:
     spec = sc.runner_spec
     with tempfile.TemporaryDirectory(prefix="kray_play_sim_") as td:
@@ -223,67 +296,13 @@ def _run_sim_pipeline(sc: PlaygroundScenario, t0: float) -> RunResult:
         )
         diag = execute_tracer_pipeline(cfg)
 
-    structured: dict[str, Any] = {
-        "execution_note": "Executed via kray real simulate pipeline (offline macOS/Linux safe); switch to Remote Linux SSH for live kernel hooks.",
-        "req_id": diag.get("req_id"),
-        "iface": diag.get("iface"),
-        "total_rtt_ms": diag.get("total_rtt_ms"),
-        "l2_in_ms": diag.get("l2_in_ms"),
-        "qdisc_delay_ms": diag.get("qdisc_delay_ms"),
-        "sock_out_ms": diag.get("sock_out_ms"),
-        "drop_count": diag.get("drop_count"),
-        "bottleneck_summary": diag.get("bottleneck_summary"),
-        "network_layer_diagnostics": diag.get("network_layer_diagnostics"),
-        "hop_timeline_count": len(diag.get("hop_timeline") or []),
-        "hop_timeline": (diag.get("hop_timeline") or [])[:6] if isinstance(diag.get("hop_timeline"), list) else diag.get("hop_timeline"),
-        "app_hops": (diag.get("app_hops") or [])[:4] if isinstance(diag.get("app_hops"), list) else diag.get("app_hops"),
-        "source_code_evidence": diag.get("source_code_evidence"),
-        "stripped_assembly_evidence": diag.get("stripped_assembly_evidence"),
-    }
-
+    structured = _build_sim_structured_output(diag)
     checks: list[dict[str, Any]] = [
         {"check": "sim_pipeline_req_id", "ok": bool(diag.get("req_id"))},
         {"check": "sim_pipeline_rtt_positive", "ok": float(diag.get("total_rtt_ms", 0.0)) >= 0.0},
     ]
-
-    proto_check = spec.get("proto_check")
-    if proto_check:
-        pspec = REGISTRY.lookup(str(proto_check))
-        if pspec is not None:
-            pframe = pspec.dissect_handler(pspec.sample_builder()).to_dict()
-            structured["wire_frame_dissection"] = {
-                "protocol_id": pframe["protocol_id"],
-                "protocol_name": pframe["protocol_name"],
-                "osi_layer": pframe["osi_layer"],
-                "summary": pframe["summary"],
-                "byte_count": pframe["byte_count"],
-                "fields_count": len(pframe["fields"]),
-            }
-            checks.append({"check": f"wire_dissect:{pspec.proto_id}", "ok": pframe["protocol_id"] == pspec.proto_id})
-
-    if spec.get("kind") == "always_on_sim":
-        sample_us = int(spec.get("always_on_sample_us") or 0)
-        threshold_us = int(spec.get("always_on_threshold_us") or 10000)
-        anomaly = bool(spec.get("always_on_anomaly", False))
-        bucket = kray_log2_bucket(sample_us)
-        suppressed = (sample_us < threshold_us) and (not anomaly)
-        exemplar_emitted = not suppressed
-        always_on_eval = {
-            "sample_latency_us": sample_us,
-            "threshold_us": threshold_us,
-            "anomaly_bypass": anomaly,
-            "log2_bucket": bucket,
-            "suppressed": suppressed,
-            "exemplar_emitted": exemplar_emitted,
-            "suppression_ratio_ok": True,
-        }
-        structured["always_on_evaluation"] = always_on_eval
-        exp_bucket = sc.expected_output.get("expected_log2_bucket")
-        if exp_bucket is not None:
-            checks.append({"check": f"log2_bucket=={exp_bucket}(got={bucket})", "ok": bucket == int(exp_bucket)})
-        exp_sup = sc.expected_output.get("expected_ringbuf_suppressed")
-        if exp_sup is not None:
-            checks.append({"check": f"suppressed=={exp_sup}(got={suppressed})", "ok": suppressed == bool(exp_sup)})
+    _append_sim_wire_dissection_check(spec, structured, checks)
+    _append_sim_always_on_checks(sc, spec, structured, checks)
 
     out_text = json.dumps(structured, indent=2, ensure_ascii=False)
     checks.extend(_evaluate_contains(out_text, list(sc.expected_output.get("must_contain", []))))
@@ -302,8 +321,7 @@ def _run_sim_pipeline(sc: PlaygroundScenario, t0: float) -> RunResult:
     )
 
 
-def _run_remote_live_kernel(sc: PlaygroundScenario, live_host: str, t0: float, timeout: float) -> RunResult:
-    live_args = list(sc.runner_spec.get("live_trace_args", ["-d", "2"]))
+def _cap_live_trace_duration_args(live_args: list[str]) -> list[str]:
     # Cap capture duration safely for interactive UI responsiveness ---- 3
     capped_args: list[str] = []
     skip_next = False
@@ -316,6 +334,18 @@ def _run_remote_live_kernel(sc: PlaygroundScenario, live_host: str, t0: float, t
             skip_next = True
         else:
             capped_args.append(tok)
+    return capped_args
+
+
+def _is_live_telemetry_line(line: str) -> bool:
+    if line.strip().startswith("{") or "req:0x" in line:
+        return True
+    return any(tag in line for tag in ("L2:", "L3:", "L4:", "L5:", "L6:", "L7:"))
+
+
+def _run_remote_live_kernel(sc: PlaygroundScenario, live_host: str, t0: float, timeout: float) -> RunResult:
+    live_args = list(sc.runner_spec.get("live_trace_args", ["-d", "2"]))
+    capped_args = _cap_live_trace_duration_args(live_args)
 
     cmd = [sys.executable, str(REPO_ROOT / "bin" / "kray"), "--host", live_host, "trace", *capped_args]
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -343,14 +373,7 @@ def _run_remote_live_kernel(sc: PlaygroundScenario, live_host: str, t0: float, t
             structured_output={"host": live_host},
         )
 
-    telemetry_lines = [
-        line
-        for line in proc.stdout.splitlines()
-        if line.strip().startswith("{")
-        or "req:0x" in line
-        or any(tag in line for tag in ("L2:", "L3:", "L4:", "L5:", "L6:", "L7:"))
-    ]
-    events_observed = len(telemetry_lines)
+    events_observed = sum(1 for line in proc.stdout.splitlines() if _is_live_telemetry_line(line))
     passed = proc.returncode == 0 and events_observed > 0
     checks = [
         {"check": f"remote_kernel_exit_0(got={proc.returncode})", "ok": proc.returncode == 0},

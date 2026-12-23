@@ -320,6 +320,38 @@ class _StaticHtmlAuditor(HTMLParser):
                         self._check_resource_url(tag, "srcset", parts[0])
         return first
 
+    def _record_element_id_capture(self, low: str, first: dict[str, str]) -> None:
+        elem_id = first.get("id", "").strip()
+        if elem_id:
+            self.element_ids.add(elem_id)
+        if low in _HTML_VOID_TAGS:
+            return
+        if elem_id and elem_id in _TRACKED_STATIC_TEXT_IDS:
+            self._capture_id_stack.append(elem_id)
+            self.id_texts.setdefault(elem_id, "")
+        else:
+            self._capture_id_stack.append("")
+
+    def _handle_meta_starttag(self, first: dict[str, str]) -> None:
+        equiv = first.get("http-equiv", "").strip().lower()
+        if equiv == "content-security-policy" and self._in_head and self._inert_depth == 0:
+            self.csp_contents.append(first.get("content", ""))
+        elif equiv == "refresh":
+            self.unsafe_attributes.append("<meta http-equiv=refresh>")
+
+    def _handle_special_starttag(self, low: str, first: dict[str, str]) -> None:
+        if low == "a":
+            self._check_anchor_href(first)
+        elif low == "meta":
+            self._handle_meta_starttag(first)
+        elif low == "script":
+            self._in_script = True
+            self._script_has_src = "src" in first
+            if self._script_has_src:
+                self.script_srcs.append(first["src"].strip())
+        elif low == "style":
+            self.inline_styles += 1
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         low = tag.lower()
         if low == "head":
@@ -329,30 +361,8 @@ class _StaticHtmlAuditor(HTMLParser):
         elif low in ("base", "form"):
             self.forbidden_tags.append(f"<{low}>")
         first = self._inspect_attrs(low, attrs)
-        elem_id = first.get("id", "").strip()
-        if elem_id:
-            self.element_ids.add(elem_id)
-        if low not in _HTML_VOID_TAGS:
-            if elem_id and elem_id in _TRACKED_STATIC_TEXT_IDS:
-                self._capture_id_stack.append(elem_id)
-                self.id_texts.setdefault(elem_id, "")
-            else:
-                self._capture_id_stack.append("")
-        if low == "a":
-            self._check_anchor_href(first)
-        elif low == "meta":
-            equiv = first.get("http-equiv", "").strip().lower()
-            if equiv == "content-security-policy" and self._in_head and self._inert_depth == 0:
-                self.csp_contents.append(first.get("content", ""))
-            elif equiv == "refresh":
-                self.unsafe_attributes.append("<meta http-equiv=refresh>")
-        elif low == "script":
-            self._in_script = True
-            self._script_has_src = "src" in first
-            if self._script_has_src:
-                self.script_srcs.append(first["src"].strip())
-        elif low == "style":
-            self.inline_styles += 1
+        self._record_element_id_capture(low, first)
+        self._handle_special_starttag(low, first)
 
     def handle_data(self, data: str) -> None:
         if self._in_script and not self._script_has_src and data.strip():
@@ -510,6 +520,34 @@ def _load_learning_chapters(repo_root: Path) -> list[dict[str, Any]]:
     return chapters
 
 
+def _extract_on_mode_bpf_cpus(p3: Mapping[str, Any]) -> list[float]:
+    cpus: list[float] = []
+    for row in p3.get("ababab_rounds", []):
+        if isinstance(row, dict) and row.get("mode") == "ON" and "bpf_cpu_pct_all_cores" in row:
+            cpus.append(float(row["bpf_cpu_pct_all_cores"]))
+    return cpus
+
+
+def _apply_sla_report_overrides(metrics: dict[str, Any], raw: Mapping[str, Any]) -> None:
+    p1 = raw.get("pillar1_bpf_profiling", {})
+    if isinstance(p1, dict):
+        if "total_bpf_memlock_mib" in p1:
+            metrics["memlock_mib"] = round(float(p1["total_bpf_memlock_mib"]), 2)
+        if "map_count" in p1:
+            metrics["memlock_baseline_maps"] = int(p1["map_count"])
+    p3 = raw.get("pillar3_openloop_sla", {})
+    if not isinstance(p3, dict):
+        return
+    on_cpus = _extract_on_mode_bpf_cpus(p3)
+    if on_cpus:
+        metrics["bpf_cpu_1000rps_pct"] = round(sum(on_cpus) / len(on_cpus), 3)
+    summary = p3.get("ababab_summary", {})
+    deltas = summary.get("deltas", {}) if isinstance(summary, dict) else {}
+    svc_p999 = deltas.get("service_p999_ms", {}) if isinstance(deltas, dict) else {}
+    if isinstance(svc_p999, dict) and "delta_median_pct" in svc_p999:
+        metrics["service_p999_overhead_pct"] = round(float(svc_p999["delta_median_pct"]), 2)
+
+
 def _load_sla_metrics(repo_root: Path) -> dict[str, Any]:
     sla_path = repo_root / "docs" / "audit_and_verification" / "bpf_sla_benchmark_report.json"
     metrics: dict[str, Any] = {
@@ -538,27 +576,7 @@ def _load_sla_metrics(repo_root: Path) -> dict[str, Any]:
     }
     if sla_path.is_file():
         raw = json.loads(sla_path.read_text(encoding="utf-8"))
-        p1 = raw.get("pillar1_bpf_profiling", {})
-        if isinstance(p1, dict):
-            if "total_bpf_memlock_mib" in p1:
-                metrics["memlock_mib"] = round(float(p1["total_bpf_memlock_mib"]), 2)
-            if "map_count" in p1:
-                metrics["memlock_baseline_maps"] = int(p1["map_count"])
-        p3 = raw.get("pillar3_openloop_sla", {})
-        if isinstance(p3, dict):
-            on_cpus = [
-                float(r["bpf_cpu_pct_all_cores"])
-                for r in p3.get("ababab_rounds", [])
-                if isinstance(r, dict) and r.get("mode") == "ON" and "bpf_cpu_pct_all_cores" in r
-            ]
-            if on_cpus:
-                metrics["bpf_cpu_1000rps_pct"] = round(sum(on_cpus) / len(on_cpus), 3)
-            summary = p3.get("ababab_summary", {})
-            if isinstance(summary, dict):
-                deltas = summary.get("deltas", {})
-                svc_p999 = deltas.get("service_p999_ms", {}) if isinstance(deltas, dict) else {}
-                if isinstance(svc_p999, dict) and "delta_median_pct" in svc_p999:
-                    metrics["service_p999_overhead_pct"] = round(float(svc_p999["delta_median_pct"]), 2)
+        _apply_sla_report_overrides(metrics, raw)
     return metrics
 
 
@@ -678,6 +696,15 @@ def _parse_gif_image_block(raw_bytes: bytes, offset: int) -> int | None:
     return _skip_gif_sub_blocks(raw_bytes, offset + 1)
 
 
+def _advance_gif_block(raw_bytes: bytes, marker: int, offset: int) -> tuple[int | None, int]:
+    if marker == 0x21:
+        next_off = _skip_gif_sub_blocks(raw_bytes, offset + 1) if offset < len(raw_bytes) else None
+        return next_off, 0
+    if marker == 0x2C:
+        return _parse_gif_image_block(raw_bytes, offset), 1
+    return None, 0
+
+
 def has_valid_gif_structure(raw_bytes: bytes) -> bool:
     """Validate GIF87a/89a binary block stream with >=1 intact frame and exact 0x3B EOF trailer."""
     if len(raw_bytes) < 14 or not raw_bytes.startswith((b"GIF89a", b"GIF87a")):
@@ -695,27 +722,19 @@ def has_valid_gif_structure(raw_bytes: bytes) -> bool:
         offset += 1
         if marker == 0x3B:
             return frames >= 1 and offset == total
-        if marker == 0x21:
-            next_off = _skip_gif_sub_blocks(raw_bytes, offset + 1) if offset < total else None
-        elif marker == 0x2C:
-            next_off = _parse_gif_image_block(raw_bytes, offset)
-            frames += 1
-        else:
-            return False
+        next_off, added_frames = _advance_gif_block(raw_bytes, marker, offset)
         if next_off is None:
             return False
+        frames += added_frames
         offset = next_off
     return False
 
 
-def _validate_csp(csp_contents: Sequence[str], index_path: Path) -> list[dict[str, str]]:
-    if not csp_contents:
-        return [{"code": "MISSING_CSP", "path": str(index_path), "message": "Missing CSP meta tag inside <head>"}]
-    findings: list[dict[str, str]] = []
-    if len(csp_contents) != 1 or "," in csp_contents[0]:
-        findings.append({"code": "WEAK_CSP", "path": str(index_path), "message": "Expected single comma-free CSP meta tag"})
+def _parse_csp_directives(
+    csp_header: str, index_path: Path, findings: list[dict[str, str]]
+) -> dict[str, list[str]]:
     directives: dict[str, list[str]] = {}
-    for seg in csp_contents[0].split(";"):
+    for seg in csp_header.split(";"):
         toks = seg.strip().split()
         if not toks:
             continue
@@ -724,6 +743,16 @@ def _validate_csp(csp_contents: Sequence[str], index_path: Path) -> list[dict[st
             findings.append({"code": "WEAK_CSP", "path": str(index_path), "message": f"Duplicate CSP directive: {name}"})
         else:
             directives[name] = [t.lower() for t in toks[1:]]
+    return directives
+
+
+def _validate_csp(csp_contents: Sequence[str], index_path: Path) -> list[dict[str, str]]:
+    if not csp_contents:
+        return [{"code": "MISSING_CSP", "path": str(index_path), "message": "Missing CSP meta tag inside <head>"}]
+    findings: list[dict[str, str]] = []
+    if len(csp_contents) != 1 or "," in csp_contents[0]:
+        findings.append({"code": "WEAK_CSP", "path": str(index_path), "message": "Expected single comma-free CSP meta tag"})
+    directives = _parse_csp_directives(csp_contents[0], index_path, findings)
     for req_dir, req_vals in _REQUIRED_CSP.items():
         if directives.get(req_dir) != list(req_vals):
             findings.append({"code": "WEAK_CSP", "path": str(index_path), "message": f"CSP '{req_dir}' must equal {list(req_vals)}"})
@@ -733,11 +762,8 @@ def _validate_csp(csp_contents: Sequence[str], index_path: Path) -> list[dict[st
     return findings
 
 
-def _check_static_web_security(docs_dir: Path) -> list[dict[str, str]]:
+def _check_static_site_files(docs_dir: Path) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
-    index_path = docs_dir / "index.html"
-    script_path = docs_dir / "app.js"
-    styles_path = docs_dir / "styles.css"
     if not (docs_dir / ".nojekyll").is_file():
         findings.append({"code": "MISSING_NOJEKYLL", "path": str(docs_dir / ".nojekyll"), "message": "docs/.nojekyll is missing"})
     favicon_path = docs_dir / "favicon.svg"
@@ -745,11 +771,14 @@ def _check_static_web_security(docs_dir: Path) -> list[dict[str, str]]:
         findings.append({"code": "MISSING_FAVICON", "path": str(favicon_path), "message": "docs/favicon.svg is missing"})
     elif _has_unsafe_svg(favicon_path.read_text(encoding="utf-8")):
         findings.append({"code": "UNSAFE_FAVICON_SVG", "path": str(favicon_path), "message": "Unsafe script/handler/external ref in docs/favicon.svg"})
-    if not index_path.is_file():
-        return findings + [{"code": "MISSING_INDEX", "path": str(index_path), "message": "docs/index.html is missing"}]
-    parser = _StaticHtmlAuditor()
-    parser.feed(index_path.read_text(encoding="utf-8"))
-    findings.extend(_validate_csp(parser.csp_contents, index_path))
+    styles_path = docs_dir / "styles.css"
+    if styles_path.is_file() and _has_unsafe_css_resource(styles_path.read_text(encoding="utf-8")):
+        findings.append({"code": "EXTERNAL_CSS_RESOURCE", "path": str(styles_path), "message": "External CSS resource detected"})
+    return findings
+
+
+def _check_html_parser_findings(parser: _StaticHtmlAuditor, index_path: Path) -> list[dict[str, str]]:
+    findings = _validate_csp(parser.csp_contents, index_path)
     for anchor_id in sorted(set(parser.internal_anchors) - parser.element_ids):
         findings.append({"code": "BROKEN_INTERNAL_ANCHOR", "path": str(index_path), "message": f"Broken internal anchor '#{anchor_id}'"})
     checks = (
@@ -763,10 +792,16 @@ def _check_static_web_security(docs_dir: Path) -> list[dict[str, str]]:
         (bool(parser.unsafe_attributes), "UNSAFE_HTML_SINK", f"Unsafe attrs: {parser.unsafe_attributes[:1]}"),
     )
     findings.extend({"code": c, "path": str(index_path), "message": m} for hit, c, m in checks if hit)
-    if styles_path.is_file() and _has_unsafe_css_resource(styles_path.read_text(encoding="utf-8")):
-        findings.append({"code": "EXTERNAL_CSS_RESOURCE", "path": str(styles_path), "message": "External CSS resource detected"})
+    return findings
+
+
+def _check_js_and_dom_ids(
+    docs_dir: Path, index_path: Path, parser: _StaticHtmlAuditor
+) -> list[dict[str, str]]:
+    script_path = docs_dir / "app.js"
     if not script_path.is_file():
-        return findings + [{"code": "MISSING_SCRIPT", "path": str(script_path), "message": "docs/app.js is missing"}]
+        return [{"code": "MISSING_SCRIPT", "path": str(script_path), "message": "docs/app.js is missing"}]
+    findings: list[dict[str, str]] = []
     script_text = script_path.read_text(encoding="utf-8")
     if _has_unsafe_js_sink(script_text):
         findings.append({"code": "UNSAFE_DOM_SINK", "path": str(script_path), "message": "Unsafe DOM/eval/network sink in docs/app.js"})
@@ -776,6 +811,18 @@ def _check_static_web_security(docs_dir: Path) -> list[dict[str, str]]:
     ref_ids = {next(g for g in m.groups() if g) for m in _JS_DOM_ID_RE.finditer(script_text)}
     for missing_id in sorted(ref_ids - parser.element_ids):
         findings.append({"code": "MISSING_DOM_ID", "path": str(index_path), "message": f"DOM id '{missing_id}' missing from index.html"})
+    return findings
+
+
+def _check_static_web_security(docs_dir: Path) -> list[dict[str, str]]:
+    findings = _check_static_site_files(docs_dir)
+    index_path = docs_dir / "index.html"
+    if not index_path.is_file():
+        return findings + [{"code": "MISSING_INDEX", "path": str(index_path), "message": "docs/index.html is missing"}]
+    parser = _StaticHtmlAuditor()
+    parser.feed(index_path.read_text(encoding="utf-8"))
+    findings.extend(_check_html_parser_findings(parser, index_path))
+    findings.extend(_check_js_and_dom_ids(docs_dir, index_path, parser))
     return findings
 
 
@@ -832,29 +879,36 @@ def _check_static_html_fallbacks(docs_dir: Path, expected_dataset: Mapping[str, 
     return findings
 
 
-def _check_privacy_leaks(docs_dir: Path, strict: bool) -> list[dict[str, str]]:
+def _collect_dir_files_by_suffix(directory: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    if not directory.is_dir():
+        return []
+    return sorted(p for p in directory.rglob("*") if p.is_file() and p.suffix in suffixes)
+
+
+def _collect_privacy_scan_targets(docs_dir: Path, strict: bool) -> list[Path]:
     repo_root = docs_dir.parent
     targets = [docs_dir / n for n in ("index.html", "app.js", "styles.css", "data.json", "data.js")]
-    if strict:
-        targets.extend(sorted((repo_root / "tapes").glob("*.tape")))
-        targets.extend(sorted((docs_dir / "learning").glob("*.md")))
-        for subdir in _PILLAR_SUBDIRS:
-            sub_path = docs_dir / subdir
-            if sub_path.is_dir():
-                targets.extend(sorted(p for p in sub_path.rglob("*") if p.is_file() and p.suffix in (".md", ".json")))
-        samples_dir = docs_dir / "samples"
-        if samples_dir.is_dir():
-            targets.extend(sorted(p for p in samples_dir.rglob("*") if p.is_file() and p.suffix in (".html", ".json", ".dot", ".svg", ".md")))
-        arch_dir = docs_dir / "experiment_archives"
-        if arch_dir.is_dir():
-            targets.extend(sorted(p for p in arch_dir.rglob("*") if p.is_file() and p.suffix in (".md", ".json", ".jsonl")))
-        targets.append(docs_dir / "COMPLETE_LEARNING_REFERENCE.md")
-        targets.append(docs_dir / "assets" / "captured-samples.json")
-        targets.append(docs_dir / "assets" / "verify_100_live_report.json")
-        targets.append(docs_dir / "README.md")
-        targets.append(repo_root / "README.md")
+    if not strict:
+        return targets
+    targets.extend(sorted((repo_root / "tapes").glob("*.tape")))
+    targets.extend(sorted((docs_dir / "learning").glob("*.md")))
+    for subdir in _PILLAR_SUBDIRS:
+        targets.extend(_collect_dir_files_by_suffix(docs_dir / subdir, (".md", ".json")))
+    targets.extend(_collect_dir_files_by_suffix(docs_dir / "samples", (".html", ".json", ".dot", ".svg", ".md")))
+    targets.extend(_collect_dir_files_by_suffix(docs_dir / "experiment_archives", (".md", ".json", ".jsonl")))
+    targets.extend([
+        docs_dir / "COMPLETE_LEARNING_REFERENCE.md",
+        docs_dir / "assets" / "captured-samples.json",
+        docs_dir / "assets" / "verify_100_live_report.json",
+        docs_dir / "README.md",
+        repo_root / "README.md",
+    ])
+    return targets
+
+
+def _check_privacy_leaks(docs_dir: Path, strict: bool) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
-    for fpath in targets:
+    for fpath in _collect_privacy_scan_targets(docs_dir, strict):
         if not fpath.is_file():
             continue
         text = fpath.read_text(encoding="utf-8", errors="ignore")
@@ -883,6 +937,47 @@ def _check_data_js_parity(data_js: Path, dataset: Mapping[str, Any]) -> list[dic
     return []
 
 
+def _check_learning_docs_strict(
+    repo_root: Path, loaded: Mapping[str, Any], data_json: Path
+) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+    for ch in loaded.get("learning_docs", []):
+        chapter_id = ch.get("id")
+        for field_name in ("title", "summary"):
+            if _RAW_MD_META_RE.search(str(ch.get(field_name, ""))):
+                findings.append({
+                    "code": "RAW_MARKDOWN_CARD_METADATA",
+                    "path": str(data_json),
+                    "message": f"Raw Markdown token in learning_docs[{chapter_id}].{field_name}",
+                })
+        for heading in ch.get("headings", []):
+            if _RAW_MD_META_RE.search(str(heading)):
+                findings.append({
+                    "code": "RAW_MARKDOWN_CARD_METADATA",
+                    "path": str(data_json),
+                    "message": f"Raw Markdown token in learning_docs[{chapter_id}].headings: {heading}",
+                })
+        rel_p = str(ch.get("path", ""))
+        if not (repo_root / rel_p).is_file():
+            findings.append({"code": "MISSING_REFERENCED_PATH", "path": str(repo_root / rel_p), "message": f"Missing chapter: {rel_p}"})
+    return findings
+
+
+def _check_referenced_entries_exist(
+    repo_root: Path, entries: Sequence[Mapping[str, Any]], key: str, label: str
+) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+    for entry in entries:
+        rel_path = str(entry.get(key, ""))
+        if not (repo_root / rel_path).is_file():
+            findings.append({
+                "code": "MISSING_REFERENCED_PATH",
+                "path": str(repo_root / rel_path),
+                "message": f"Missing {label}: {rel_path}",
+            })
+    return findings
+
+
 def _check_strict_content_gates(repo_root: Path, loaded: Mapping[str, Any], data_json: Path) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
     for sc in loaded.get("scenarios", []):
@@ -898,32 +993,9 @@ def _check_strict_content_gates(repo_root: Path, loaded: Mapping[str, Any], data
             "path": str(data_json),
             "message": f"verify_100_summary incomplete: passed={passed}, total={total}, breakdown_sum={bd_sum}",
         })
-    for ch in loaded.get("learning_docs", []):
-        for field_name in ("title", "summary"):
-            if _RAW_MD_META_RE.search(str(ch.get(field_name, ""))):
-                findings.append({
-                    "code": "RAW_MARKDOWN_CARD_METADATA",
-                    "path": str(data_json),
-                    "message": f"Raw Markdown token in learning_docs[{ch.get('id')}].{field_name}",
-                })
-        for heading in ch.get("headings", []):
-            if _RAW_MD_META_RE.search(str(heading)):
-                findings.append({
-                    "code": "RAW_MARKDOWN_CARD_METADATA",
-                    "path": str(data_json),
-                    "message": f"Raw Markdown token in learning_docs[{ch.get('id')}].headings: {heading}",
-                })
-        rel_p = str(ch.get("path", ""))
-        if not (repo_root / rel_p).is_file():
-            findings.append({"code": "MISSING_REFERENCED_PATH", "path": str(repo_root / rel_p), "message": f"Missing chapter: {rel_p}"})
-    for layer in loaded.get("kernel_layers", []):
-        src_p = str(layer.get("source_path", ""))
-        if not (repo_root / src_p).is_file():
-            findings.append({"code": "MISSING_REFERENCED_PATH", "path": str(repo_root / src_p), "message": f"Missing layer source: {src_p}"})
-    for pillar in loaded.get("reference_pillars", []):
-        pil_p = str(pillar.get("path", ""))
-        if not (repo_root / pil_p).is_file():
-            findings.append({"code": "MISSING_REFERENCED_PATH", "path": str(repo_root / pil_p), "message": f"Missing pillar doc: {pil_p}"})
+    findings.extend(_check_learning_docs_strict(repo_root, loaded, data_json))
+    findings.extend(_check_referenced_entries_exist(repo_root, loaded.get("kernel_layers", []), "source_path", "layer source"))
+    findings.extend(_check_referenced_entries_exist(repo_root, loaded.get("reference_pillars", []), "path", "pillar doc"))
     return findings
 
 
