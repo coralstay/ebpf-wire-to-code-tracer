@@ -34,11 +34,7 @@ int trace_uprobe_entry(struct pt_regs *ctx)
 
     const u64 entry_ip = PT_REGS_IP(ctx);
     const u64 entry_sp = PT_REGS_SP(ctx);
-#ifdef KRAY_BPF_CORE
-    const u64 entry_cookie = bpf_get_attach_cookie(ctx);
-#else
-    const u64 entry_cookie = 0ULL;
-#endif
+    const u64 entry_cookie = kray_get_attach_cookie(ctx);
     const u8 raw_depth = tctx->call_depth;
     const bool throttle_uprobe = uprobe_entry_should_throttle(now);
 
@@ -72,12 +68,7 @@ int trace_uprobe_entry(struct pt_regs *ctx)
 SEC("uprobe")
 int trace_uprobe_ret_insn(struct pt_regs *ctx)
 {
-#ifdef KRAY_BPF_CORE
-    const u64 match_cookie = bpf_get_attach_cookie(ctx);
-#else
-    const u64 match_cookie = 0ULL;
-#endif
-    return handle_uprobe_return_common(ctx, match_cookie);
+    return handle_uprobe_return_common(ctx, kray_get_attach_cookie(ctx));
 }
 
 SEC("uretprobe")

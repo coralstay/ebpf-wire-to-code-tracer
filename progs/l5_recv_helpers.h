@@ -15,7 +15,7 @@
 
 /* Forward declarations (top-down stepdown order) */
 static __always_inline void consume_tcp_recvmsg_ingress(
-    struct sock *sk, const struct flow_key_t *key, struct flow_state_t *state,
+    struct pt_regs *ctx, struct sock *sk, const struct flow_key_t *key, struct flow_state_t *state,
     struct tid_ctx_t *tctx, u32 tgid, u32 tid, u64 bind_now, u64 sreq_now, u64 payload_bytes);
 static __always_inline bool tcp_recvmsg_match_target(
     struct sock *sk, u16 *out_local_port, u16 *out_target_port, u32 *out_tgid, u32 *out_tid);
@@ -25,6 +25,8 @@ static __always_inline bool tcp_recvmsg_should_ignore_client_call(
 static __always_inline bool tcp_recvmsg_continue_active_read(
     struct tid_ctx_t *existing_ctx, const struct flow_state_t *state,
     u64 sk_key, const struct flow_key_t *key, u64 now_entry);
+static __always_inline bool tcp_recvmsg_should_skip_empty_poll(
+    const struct tid_ctx_t *existing_ctx, const struct flow_state_t *state);
 static __always_inline u64 tcp_recvmsg_resolve_copy_enter_ts(
     const struct tid_ctx_t *existing_ctx, u64 now_entry);
 static __always_inline struct tid_ctx_t *acquire_or_reset_tid_ctx(
@@ -32,6 +34,7 @@ static __always_inline struct tid_ctx_t *acquire_or_reset_tid_ctx(
 static __always_inline void reset_reusable_tid_ctx(struct tid_ctx_t *tctx);
 
 static __always_inline void consume_tcp_recvmsg_ingress(
+    struct pt_regs *ctx,
     struct sock *sk,
     const struct flow_key_t *key,
     struct flow_state_t *state,
@@ -77,12 +80,14 @@ static __always_inline void consume_tcp_recvmsg_ingress(
         req_exemplar_map.delete(&old_rid);
     }
     record_sock_req(sk, state->req_id, sreq_now, tgid, tid, 0, tid, IPPROTO_TCP, key->family);
+    kray_async_track_recv(sk_k, tid, state->req_id, bind_now);
     record_meta_maps(state->req_id, key->saddr, key->daddr, key->sport, key->dport, key->family, IPPROTO_TCP);
     emit_kray_event(
         state->req_id, payload_bytes, bind_now, dwell_ns,
         tgid, tid, 0,
         key->saddr, key->daddr, key->sport, key->dport,
         LAYER_USER_ENTRY, 0, OSI_L4_SOCKET, state->tcp_flags);
+    kray_maybe_capture_user_stack(ctx, state->req_id, tgid, tid, OSI_L4_SOCKET, dwell_ns, state->tcp_flags);
 }
 
 static __always_inline bool tcp_recvmsg_match_target(
@@ -150,6 +155,13 @@ static __always_inline bool tcp_recvmsg_continue_active_read(
     existing_ctx->copied_bytes  = 0;
     existing_ctx->page_faults   = 0;
     return true;
+}
+
+static __always_inline bool tcp_recvmsg_should_skip_empty_poll(
+    const struct tid_ctx_t *existing_ctx, const struct flow_state_t *state)
+{
+    return (existing_ctx != NULL && existing_ctx->req_id != 0 &&
+            (state == NULL || state->consumed != 0));
 }
 
 static __always_inline u64 tcp_recvmsg_resolve_copy_enter_ts(

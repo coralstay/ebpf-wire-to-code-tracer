@@ -24,6 +24,18 @@ struct trace_event_raw_kfree_skb___kray {
 struct trace_event_raw_kfree_skb___reason {
     u32 reason;
 } __attribute__((preserve_access_index));
+
+struct trace_event_raw_block_rq_completion___kray {
+    u32 dev;
+    u64 sector;
+    unsigned int nr_sector;
+} __attribute__((preserve_access_index));
+
+struct trace_event_raw_block_rq_complete___kray {
+    u32 dev;
+    u64 sector;
+    unsigned int nr_sector;
+} __attribute__((preserve_access_index));
 #endif
 
 /*
@@ -68,7 +80,7 @@ struct kray_tp_tcp_retransmit_skb {
 #define tp_args_sched_sched_switch_t           struct trace_event_raw_sched_switch
 #define tp_args_block_block_rq_insert_t        struct trace_event_raw_block_rq
 #define tp_args_block_block_rq_issue_t         struct trace_event_raw_block_rq
-#define tp_args_block_block_rq_complete_t      struct trace_event_raw_block_rq_completion
+#define tp_args_block_block_rq_complete_t      void
 
 #define TRACEPOINT_PROBE(category, event) \
     SEC("tp/" #category "/" #event) \
@@ -109,6 +121,14 @@ struct kray_tp_tcp_retransmit_skb {
 
 #define BPF_PERCPU_ARRAY(name, val_t, max_entries) \
     KRAY_DEFINE_TYPED_MAP(name, BPF_MAP_TYPE_PERCPU_ARRAY, u32, val_t, max_entries)
+
+#define BPF_STACK_TRACE(name, max_ent) \
+    struct { \
+        __uint(type, BPF_MAP_TYPE_STACK_TRACE); \
+        __uint(key_size, sizeof(u32)); \
+        __uint(value_size, KRAY_MAX_USER_STACK_DEPTH * sizeof(u64)); \
+        __uint(max_entries, max_ent); \
+    } __bpf_map_##name SEC(".maps") __attribute__((weak))
 
 #define BPF_RINGBUF_OUTPUT(name, pages) \
     struct { \

@@ -54,6 +54,8 @@ int kprobe__tcp_recvmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
         return 0;
     if (tcp_recvmsg_continue_active_read(existing_ctx, state, sk_key, &key, now_entry))
         return 0;
+    if (tcp_recvmsg_should_skip_empty_poll(existing_ctx, state))
+        return 0;
 
     const u64 saved_epoll_wait_ns   = existing_ctx ? existing_ctx->epoll_wait_ns : 0;
     const u32 saved_epoll_ready_rem = existing_ctx ? existing_ctx->epoll_ready_rem : 0;
@@ -74,7 +76,7 @@ int kprobe__tcp_recvmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
 
     if (state && state->consumed == 0 && state->tcp_rcv_ts != 0) {
         const u64 now = bpf_ktime_get_ns();
-        consume_tcp_recvmsg_ingress(sk, &key, state, tctx, tgid, tid, now, now, (u64)state->pkt_len);
+        consume_tcp_recvmsg_ingress(ctx, sk, &key, state, tctx, tgid, tid, now, now, (u64)state->pkt_len);
     }
     return 0;
 }
@@ -100,7 +102,7 @@ int kretprobe__tcp_recvmsg(struct pt_regs *ctx)
         struct flow_state_t *state = ingress_flow_map.lookup(&key);
         if (state && state->consumed == 0) {
             const u64 now = bpf_ktime_get_ns();
-            consume_tcp_recvmsg_ingress(sk, &key, state, tctx, tgid, tid, now, now, (u64)copied);
+            consume_tcp_recvmsg_ingress(ctx, sk, &key, state, tctx, tgid, tid, now, now, (u64)copied);
         }
     }
     if (is_packet_capture_enabled() && tctx->req_id != 0 && tctx->recv_iov_base != 0ULL) {
@@ -170,7 +172,7 @@ int kretprobe__skb_copy_datagram_iter(struct pt_regs *ctx)
             if (state->tcp_rcv_ts != 0 && tctx->copy_enter_ts < state->tcp_rcv_ts)
                 tctx->copy_enter_ts = now;
             consume_tcp_recvmsg_ingress(
-                sk, &key, state, tctx, tgid, tid, tctx->copy_enter_ts, now, (u64)tctx->copied_bytes);
+                ctx, sk, &key, state, tctx, tgid, tid, tctx->copy_enter_ts, now, (u64)tctx->copied_bytes);
         }
     }
     if (tctx->req_id == 0)
@@ -299,6 +301,7 @@ int kprobe__tcp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
         tgid, tid, tctx->parent_tid,
         egress_key.saddr, egress_key.daddr, egress_key.sport, egress_key.dport,
         LAYER_USER_EXIT, 0, OSI_L4_SOCKET, tctx->flags);
+    kray_maybe_capture_user_stack(ctx, tctx->req_id, tgid, tid, OSI_L4_SOCKET, dur_ns, tctx->flags);
     emit_msghdr_user_sample_if_enabled(
         tctx->req_id, now, egress_key.saddr, egress_key.daddr,
         egress_key.sport, egress_key.dport,
@@ -309,7 +312,8 @@ int kprobe__tcp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
 SEC("kretprobe/tcp_sendmsg")
 int kretprobe__tcp_sendmsg(struct pt_regs *ctx)
 {
-    (void)ctx;
+    if ((int)PT_REGS_RC(ctx) < 0)
+        return 0;
     const u64 pid_tgid = bpf_get_current_pid_tgid();
     const u32 tgid = (u32)(pid_tgid >> 32);
     const u32 tid  = (u32)pid_tgid;
@@ -387,5 +391,9 @@ TRACEPOINT_PROBE(block, block_rq_issue)
 
 TRACEPOINT_PROBE(block, block_rq_complete)
 {
+#ifdef KRAY_BPF_CORE
+    return handle_block_rq_complete_args(args);
+#else
     return handle_block_rq_complete_common(args->dev, args->sector, (u32)args->nr_sector);
+#endif
 }

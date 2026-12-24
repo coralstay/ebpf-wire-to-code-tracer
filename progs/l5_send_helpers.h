@@ -19,12 +19,12 @@ static __always_inline struct tid_ctx_t *tcp_sendmsg_resolve_ctx(
 static __always_inline void cleanup_completed_tcp_sendmsg(
     struct tid_ctx_t *tctx, u32 tgid, u32 tid);
 static __always_inline void bind_tid_ctx_from_sock_req(
-    struct tid_ctx_t *tctx, const struct sock_req_state_t *sreq, u32 tgid, u32 tid);
+    struct tid_ctx_t *tctx, const struct sock_req_state_t *sreq, u64 sk_key, u32 tgid, u32 tid);
 static __always_inline bool tcp_sendmsg_is_unrelated_client(
     u16 target_port, u16 local_port, const struct tid_ctx_t *tctx,
     bool valid_sreq, const u8 *srole);
 static __always_inline struct tid_ctx_t *tcp_sendmsg_alloc_ctx_from_sreq(
-    u32 tgid, u32 tid, const struct sock_req_state_t *sreq);
+    u32 tgid, u32 tid, u64 sk_key, const struct sock_req_state_t *sreq);
 
 static __always_inline struct tid_ctx_t *tcp_sendmsg_resolve_ctx(
     u64 sk_key, u16 local_port, u16 target_port, u32 tgid, u32 tid, u64 now)
@@ -34,7 +34,7 @@ static __always_inline struct tid_ctx_t *tcp_sendmsg_resolve_ctx(
         return NULL;
     struct sock_req_state_t *sreq = sock_req_map.lookup(&sk_key);
     const bool valid_sreq = (sreq && sreq->req_id != 0 && sreq->pid == tgid &&
-                             now >= sreq->ts && (now - sreq->ts) < 5000000000ULL);
+                             now >= sreq->ts && (now - sreq->ts) < KRAY_SOCK_REQ_TTL_NS);
     struct tid_ctx_t *tctx = active_ctx_map.lookup(&tid);
     if (tcp_sendmsg_is_unrelated_client(target_port, local_port, tctx, valid_sreq, srole)) {
         const u8 role_c = SOCK_ROLE_CLIENT;
@@ -42,11 +42,13 @@ static __always_inline struct tid_ctx_t *tcp_sendmsg_resolve_ctx(
         return NULL;
     }
     if (!tctx)
-        return valid_sreq ? tcp_sendmsg_alloc_ctx_from_sreq(tgid, tid, sreq) : NULL;
+        return valid_sreq ? tcp_sendmsg_alloc_ctx_from_sreq(tgid, tid, sk_key, sreq) : NULL;
     if (tctx->req_id == 0 && !valid_sreq)
         return NULL;
     if (valid_sreq && (tctx->req_id == 0 || sreq->req_id != tctx->req_id))
-        bind_tid_ctx_from_sock_req(tctx, sreq, tgid, tid);
+        bind_tid_ctx_from_sock_req(tctx, sreq, sk_key, tgid, tid);
+    else if (sk_key != 0ULL)
+        tctx->active_sk_ptr = sk_key;
     return tctx;
 }
 
@@ -81,20 +83,33 @@ static __always_inline void cleanup_completed_tcp_sendmsg(
     ing_key.family = AF_INET6;
     ingress_flow_map.delete(&ing_key);
 
-    if (tctx->call_depth == 0)
+    u64 surviving_sk = 0ULL;
+    const bool has_sibling = kray_async_track_send_complete(tctx->active_sk_ptr, tid, &surviving_sk);
+
+    if (tctx->call_depth == 0) {
+        if (has_sibling && surviving_sk != 0ULL) {
+            struct sock_req_state_t *sib = sock_req_map.lookup(&surviving_sk);
+            if (sib && sib->req_id != 0ULL) {
+                bind_tid_ctx_from_sock_req(tctx, sib, surviving_sk, tgid, tid);
+                tctx->in_target_sendmsg = 0;
+                return;
+            }
+        }
         active_ctx_map.delete(&tid);
-    else
+    } else {
         tctx->in_target_sendmsg = 2;
+    }
 }
 
 static __always_inline void bind_tid_ctx_from_sock_req(
-    struct tid_ctx_t *tctx, const struct sock_req_state_t *sreq, u32 tgid, u32 tid)
+    struct tid_ctx_t *tctx, const struct sock_req_state_t *sreq, u64 sk_key, u32 tgid, u32 tid)
 {
     tctx->req_id        = sreq->req_id;
     tctx->req_start_ts  = sreq->ts;
     tctx->last_stage_ts = sreq->ts;
     tctx->pid           = tgid;
     tctx->tid           = tid;
+    tctx->active_sk_ptr = sk_key;
     tctx->parent_tid    = sreq->parent_tid ? sreq->parent_tid : ((sreq->tid != tid) ? sreq->tid : 0);
     tctx->origin_tid    = sreq->origin_tid;
     tctx->flow_proto    = sreq->flow_proto ? sreq->flow_proto : IPPROTO_TCP;
@@ -115,7 +130,7 @@ static __always_inline bool tcp_sendmsg_is_unrelated_client(
 }
 
 static __always_inline struct tid_ctx_t *tcp_sendmsg_alloc_ctx_from_sreq(
-    u32 tgid, u32 tid, const struct sock_req_state_t *sreq)
+    u32 tgid, u32 tid, u64 sk_key, const struct sock_req_state_t *sreq)
 {
     u32 zero_idx = 0;
     struct tid_ctx_t *zero_template = zero_ctx_map.lookup(&zero_idx);
@@ -124,7 +139,7 @@ static __always_inline struct tid_ctx_t *tcp_sendmsg_alloc_ctx_from_sreq(
     active_ctx_map.update(&tid, zero_template);
     struct tid_ctx_t *tctx = active_ctx_map.lookup(&tid);
     if (tctx)
-        bind_tid_ctx_from_sock_req(tctx, sreq, tgid, tid);
+        bind_tid_ctx_from_sock_req(tctx, sreq, sk_key, tgid, tid);
     return tctx;
 }
 

@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * progs/kray_maps.h — 24 Shared BPF Map Declarations & Core Guard Helpers
+ * progs/kray_maps.h — 27 Shared BPF Map Declarations & Core Guard Helpers
  * ==============================================================================
  * Kernel / KRAY_USER_SIM only (omitted when KRAY_USER_DAEMON is defined).
- * Declares all 24 BPF maps in one Single Source of Truth, plus recursion and
- * runtime pause/packet-capture flag checks, then includes the focused helper
- * headers:
+ * Declares all 27 BPF maps in one Single Source of Truth, plus recursion and
+ * runtime pause/packet-capture/stack-capture flag checks, then includes:
  *   - progs/kray_pkt_sample.h   : Opt-in 200B wire/payload packet previews
  *   - progs/kray_sock_handoff.h : Filters, socket 4-tuple & 64-slot handoff ring
+ *   - progs/kray_async_meta.h   : ADR-02 Phase 1 M:N guard & tail user stacks
  * ==============================================================================
  */
 #ifndef PROGS_KRAY_MAPS_H
@@ -49,12 +49,20 @@ BPF_PERCPU_ARRAY(zero_exemplar_map, struct kray_req_exemplar_t, 1);
 BPF_PERCPU_ARRAY(always_on_scratch_map, struct kray_always_on_scratch_t, 1);
 #endif /* KRAY_ALWAYS_ON_MAPS_DECLARED */
 
+#ifndef KRAY_ASYNC_MAPS_DECLARED
+#define KRAY_ASYNC_MAPS_DECLARED
+BPF_LRU_HASH(tid_inflight_map, u32, struct tid_inflight_t, 8192);
+BPF_LRU_HASH(req_async_meta_map, u64, struct kray_async_meta_t, 8192);
+BPF_STACK_TRACE(user_stack_map, 2048);
+#endif /* KRAY_ASYNC_MAPS_DECLARED */
+
 /* Forward declarations (core guard & runtime flag predicates) */
 static __always_inline int kprobe_enter_guard(void);
 static __always_inline void kprobe_exit_guard(void);
 static __always_inline u64 kray_safe_delta_ns(u64 now, u64 prev);
 static __always_inline bool is_capture_paused(void);
 static __always_inline bool is_packet_capture_enabled(void);
+static __always_inline bool is_stack_capture_enabled(void);
 
 static __always_inline int kprobe_enter_guard(void)
 {
@@ -96,8 +104,17 @@ static __always_inline bool is_packet_capture_enabled(void)
             (cfg->filter_flags & KRAY_FILTER_CAPTURE_PACKETS) != 0);
 }
 
+static __always_inline bool is_stack_capture_enabled(void)
+{
+    u32 idx = 0;
+    struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&idx);
+    return (cfg != NULL && cfg->config_epoch > 0 &&
+            (cfg->filter_flags & KRAY_FILTER_CAPTURE_STACK) != 0);
+}
+
 #include "kray_pkt_sample.h"
 #include "kray_sock_handoff.h"
+#include "kray_async_meta.h"
 
 #endif /* KRAY_COMMON_MAPS_DECLARED */
 #endif /* !KRAY_USER_DAEMON */
