@@ -30,7 +30,7 @@ VMLINUX_DIR := $(ROOT_DIR)
 endif
 VMLINUX_H := $(VMLINUX_DIR)/vmlinux.h
 
-BPF_CFLAGS := -target bpf -mcpu=v3 $(TARGET_ARCH) -DKRAY_BPF_CORE -O2 -g \
+BPF_CFLAGS := -target bpf -std=gnu17 -mcpu=v3 $(TARGET_ARCH) -DKRAY_BPF_CORE -O2 -g \
               -I$(ROOT_DIR) -I$(VMLINUX_DIR) $(BPF_EXTRA_CFLAGS) -Wframe-larger-than=320 -Wall -Werror
 
 ifeq ($(UNAME_S),Darwin)
@@ -106,10 +106,10 @@ progs-skeletons:
 	$(MAKE) -C progs all
 
 tracer_daemon: daemon/tracer_daemon.c tracer_kernel.skel.h $(wildcard daemon/*.h) $(PROGS_SRCS)
-	$(CC) -O2 -g -Wall -Werror -DKRAY_DAEMON_VERSION=\"$(KRAY_DAEMON_VERSION)\" -I$(ROOT_DIR) $(KRAY_DAEMON_CFLAGS) $< $(LIBBPF_LDFLAGS) -o $@
+	$(CC) -std=gnu17 -O2 -g -Wall -Werror -DKRAY_DAEMON_VERSION=\"$(KRAY_DAEMON_VERSION)\" -I$(ROOT_DIR) $(KRAY_DAEMON_CFLAGS) $< $(LIBBPF_LDFLAGS) -o $@
 
 test_progs: tests/native/test_progs.c tracer_kernel.skel.h progs-skeletons
-	$(CC) -O2 -g -Wall -Werror -I$(ROOT_DIR) $< $(LIBBPF_LDFLAGS) -lpthread -o $@
+	$(CC) -std=gnu17 -O2 -g -Wall -Werror -I$(ROOT_DIR) $< $(LIBBPF_LDFLAGS) -lpthread -o $@
 
 mock-binaries: libcrypto_mock.so mock_server
 
@@ -123,7 +123,7 @@ mock_server: tests/native/mock_server.cpp
 sim-lib: libtracer_kernel_sim.$(DYLIB_EXT)
 
 libtracer_kernel_sim.$(DYLIB_EXT): tests/native/kernel_sim_harness.c progs/tracer_kernel.c tests/native/mock_bpf_runtime.h daemon/daemon_hist.h $(PROGS_SRCS)
-	$(CC) -std=gnu11 -O2 -Wall -Werror -I$(ROOT_DIR) -fPIC $(SHLIB_FLAGS) $< -o $@
+	$(CC) -std=gnu17 -O2 -Wall -Werror -I$(ROOT_DIR) -fPIC $(SHLIB_FLAGS) $< -o $@
 
 test-offline: sim-lib mock-binaries
 	PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest \
