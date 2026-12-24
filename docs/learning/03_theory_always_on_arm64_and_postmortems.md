@@ -40,4 +40,6 @@
 
 Stage 3에서 직접 코드를 작성할 때 반복적으로 확인해야 할 5가지 실전 함정은 실제 커널 실행과 무맥락 코드 감사([`references/02_code_implementation_audit.md`](../../references/02_code_implementation_audit.md))에서 모두 실증된 항목입니다. 정상 TCP 종료 시 발생하는 `SKB_DROP_REASON_QUEUE_PURGE`를 [`progs/l4_drop_helpers.h`](../../progs/l4_drop_helpers.h#L16-L48)의 CO-RE 열거형 가드로 제외해야 하고, `0x02` 비트를 공유하는 `FLAG_TCP_RST`와 `FLAG_STRIPPED_SYMBOL`을 계층 마스크로 분리해야 하며, 모든 `now - old_ts` 뺄셈 앞에는 멀티 코어 시계 역전 방지 가드를 둬야 합니다. 또한 데몬이 파이프 조기 종료(`SIGPIPE`)를 무시하고 정상 정리 루프를 타야 커널 핀 고정 맵과 `r2048` 이벤트 누수가 없으며, macOS 로컬 시뮬레이터는 검증기를 대체하지 못하므로 최종 판정은 반드시 실커널에서 확인해야 합니다.
 
+- **3장 자가 점검 질문**: (1) `kray_always_on_handle`을 `static` 대신 `__attribute__((weak))` 전역 서브프로그램으로 분리하면 리눅스 `5.14` 검증기 비용이 왜 줄어드는가? (2) 기본 `kretprobe` 풀이 동시 소켓에서 누락을 일으킬 때 `r2048:` 등록이 문제를 어떻게 막는가? (3) `0x02` 플래그 비트를 공유하는 두 플래그를 계층 마스크로 나누지 않으면 어떤 오탐이 생기는가?
+
 다음 [[사용하기 04] 실행 환경 준비, glibc 빌드, 커널 진단과 오프라인 패킷 바이트 해부](04_use_setup_doctor_and_offline.md)부터 실제로 빌드하고 명령을 실행하며 패킷과 커널 출력을 직접 확인합니다.

@@ -1,14 +1,14 @@
 # [제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기
 
-> 학습 단계: Stage 3 · 제작하기 (3/3장 · 전체 커리큘럼 완결 · 전체 9/9장) — 데몬 출력을 해석·표시·진단·검증하는 외부 패키지 0개 Python 3.9+ 제어 평면(kray/ 96개 .py + bin/kray = 97개 파일 · 27,323줄), 스크립트(scripts/ 11개), 플레이그라운드(playground/ 5개), 테스트 스위트(tests/ 16개)를 순환 의존성 0건 순서로 따라치고 검증합니다.
+> 학습 단계: Stage 3 · 제작하기 (3/3장 · 전체 9/9장 · M2 도메인·검증 -> M3 확장) — 데몬 출력을 해석·표시·진단·검증하는 무의존 Python 3.9+ 제어 평면(kray/ 96 + bin/kray = 97파일 · 27,323줄), 스크립트(11개), 플레이그라운드(5개), 테스트 스위트(16개)를 순환 임포트 0건 순서와 단계별 즉시 테스트 매핑으로 따라칩니다.
 
 **이전 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md) · **전체 청사진**: [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)
 
 ---
 
-## 1. 순환 임포트 0건의 9단계 위상 순서와 순환 복잡도 `<= 12` 원칙
+## 1. 순환 임포트 0건의 9단계 위상 순서와 마일스톤·즉시 테스트 전략
 
-`kray/` 아래 96개 `.py` 모듈과 `bin/kray`를 추상 구문 트리(`AST`)로 분석하면 저장소 내부 순환 임포트는 `0`건입니다. 다만 `kray/cli/` 안에 하위 계층이 가져다 쓰는 리프 헬퍼(`daemon_locator.py`, `trace_args.py`)와 최상위 진입점(`kray_main.py`)이 함께 들어 있으므로, 디렉터리 알파벳 순이 아니라 아래 9단계 위상 순서로 작성해야 매 파일 직후 `python3 -B -W error -c "import <모듈>"`이 통과합니다. 대용량 로직 모듈까지 역할별로 추가 분리해 전체 제어 평면·스크립트·플레이그라운드 함수가 고전 순환 복잡도 `ruff C901 <= 10`, 확장 순환 복잡도 `<= 12`, 모듈 임포트 `<= 15`를 충족합니다.
+`kray/` 아래 96개 `.py` 모듈과 `bin/kray`를 추상 구문 트리(`AST`)로 검증하면 전방·순환 임포트는 `0`건입니다. 다만 `kray/cli/` 안에 리프 헬퍼와 최상위 진입점이 섞여 있으므로 아래 9단계 위상 순서와 패키지 말미 `__init__.py` 규칙을 지켜야 매 파일 직후 `python3 -B -W error -c "import <모듈>"`이 통과합니다. 특히 테스트를 맨 끝까지 미루지 말고 `Stage 0~3C -> abi/proto/perf_map 단위 테스트`, `Stage 4~7 -> runtime/gateway/sla 단위 테스트`, `Stage 8 -> CLI 테스트`로 묶어 `M2 도메인·검증`을 먼저 닫은 뒤 `M3`(웹·VHS·1000시나리오)로 확장합니다.
 
 ---
 
@@ -44,7 +44,7 @@
 
 | 단계 | 디렉터리 · 파일 순서 (왼쪽 -> 오른쪽) | 역할과 핵심 개념 | 완료 확인 명령 (무캐시) |
 | :-: | :--- | :--- | :--- |
-| **Stage 5** | `kray/runtime/`: `comparison.py`, `port_discovery.py`, `bpf_map_ops.py`, `c_harness_bridge.py` -> `capture_parser.py`, `slo_snapshot.py`, `sim_capture.py`, `layer_metrics.py` -> `diagnostics_layers.py` -> `diagnostics_hops.py` -> `diagnostics_timeline.py` -> `diagnostics_builder.py`, `linux_daemon_runner.py` -> `remote_vm_capture.py` -> `live_capture.py` -> `pipeline.py` -> `__init__.py` | 로컬/원격/시뮬레이터 캡처 오케스트레이션, `DRAFT-4` `R_net`/`R_tail`/`R_verdict` 스냅샷, 7계층 진단 빌더 | `python3 -B -W error -c "import kray.runtime, kray.runtime.slo_snapshot"` |
+| **Stage 5** | `kray/runtime/`: `comparison.py`, `port_discovery.py`, `bpf_map_ops.py`, `c_harness_bridge.py` -> `capture_parser.py`, `slo_snapshot.py`, `sim_capture.py`, `layer_metrics.py` -> `diagnostics_layers.py` -> `diagnostics_timeline.py` -> `diagnostics_hops.py` -> `diagnostics_builder.py`, `linux_daemon_runner.py` -> `remote_vm_capture.py` -> `live_capture.py` -> `pipeline.py` -> `__init__.py` | 로컬/원격/시뮬레이터 캡처 오케스트레이션, `DRAFT-4` `R_net`/`R_tail`/`R_verdict` 스냅샷, 7계층 진단 빌더 | `python3 -B -W error -c "import kray.runtime, kray.runtime.slo_snapshot"` |
 | **Stage 6** | `kray/cli/remote_trace_ops.py`, `remote_claims.py`, `remote_batch_handlers.py` -> `remote_verify_ops.py` -> `kray/cli/__init__.py` -> `kray/remote_target.py` | 원격 리눅스 게스트 5대 클레임·100시나리오 전략 핸들러 배치 실행기 | `python3 -B -W error -c "import kray.remote_target"` |
 | **Stage 7** | `kray/gateway/`: `state_store.py` -> `mcp_server.py`, `tui.py` -> `rest_server.py` -> `__init__.py` | 루프백 CSRF/Bearer 가드 REST(`_RestRequestHandlerBase`), JSON-RPC 2.0 MCP, TUI | `python3 -B -W error -c "import kray.gateway"` |
 | **Stage 8** | `kray/cli/agent_cli.py`, `snapshot_cli.py`, `kray/host_ops_install.py`, `kray/host_ops_suites.py` -> `kray/host_ops.py` -> `kray/cli/kray_trace.py`, `kray/verify_scenarios.py` -> `kray/cli/krayctl_main.py` -> `kray/cli/kray_main.py` -> `kray/__main__.py` -> `bin/kray` | 최상위 서브커맨드(`trace`·`snapshot` 포함) 통합 라우팅, `EX_USAGE(64)` 가드, `bin/kray` 래퍼 | `python3 -B bin/kray --version && python3 -B bin/kray snapshot --list-profiles` |
@@ -57,9 +57,15 @@
 
 ---
 
-## 6. 16개 테스트 스위트, `FF-10` 복잡도 적합성 게이트 및 전체 무캐시 검증 (`Stage 9B`)
+## 6. 16개 테스트 스위트 연계 실행, `FF-10` 게이트 및 1줄 파괴 실험 (`Stage 9B`)
 
-마지막 단계에서는 [`tests/_agent_compat.py`](../../tests/_agent_compat.py)부터 단위·보안·감사·설치·쇼케이스·Phase 1(`test_phase1_mn_and_stack.py`) 테스트, 실제 소켓·통합·실패 조건·속성·고급 품질·명령줄·시나리오 테스트까지 총 `16`개 Python 테스트 파일을 따라칩니다. 특히 [`tests/test_advanced_quality.py`](../../tests/test_advanced_quality.py)에는 추상 구문 트리 변이 테스트(`>= 85%`)와 교차 언어 복잡도·파일 크기 게이트 `FF-10`(`progs`/`daemon` `<= 400`줄, CC `progs <= 18` · `daemon <= 15` · `playground/scripts <= 12`)이 포함되어 있어 아래 무캐시 검증 통과 시 전체 `219`개 파일 따라치기가 완결됩니다.
+테스트 스위트 `16`개(`tests/*.py`)는 맨 마지막에 한꺼번에 돌리기보다 각 기능 단계를 끝낼 때마다 해당 테스트를 먼저 작성·실행해 피드백을 좁히는 편이 효과적입니다. 예를 들어 `Stage 3` 완료 시 `test_unit_abi_proto_symbolicator.py`와 `test_phase1_mn_and_stack.py`로 바이트 계약·디섹터·`perf_map`을 검증하고, `Stage 7~8` 완료 시 `test_unit_runtime_gateway_correlator.py`·`test_unit_transport_and_sla.py`·`test_cli_installable.py`를 통과시킨 뒤, `test_verification_suite.py` -> `test_audit_remediations.py` -> `test_advanced_quality.py`(`FF-01..10`) 순서로 전체 `219`개 파일 검증을 완결합니다.
+
+| 실험 | 임시 파괴 위치 (1줄) | 기대되는 실패 신호 | 확인하는 제어 평면 불변식 |
+| :-: | :--- | :--- | :--- |
+| **B9-1** | `kray/abi/events.py` `KrayEvent`에 임의 `c_uint8` 필드 1개 추가 | `tests/test_phase1_mn_and_stack.py` `T0-01` (`64 B` ABI 불변식) 즉시 실패 | 커널 C `kray_event_t`와 Python `ctypes` 구조체의 `64 B` 정합성 |
+| **B9-2** | `kray/cli/kray_trace.py`에서 데모 전용 `--proto` 차단 분기 제거 | `tests/test_cli_installable.py` `EX_USAGE (64)` 실패 닫힘 테스트 실패 | 운영 진입점에서 모호한 옵션 무시 금지 |
+| **B9-3** | `kray/proto/packet_display.py`에서 `Authorization` 헤더 마스킹 정규식 비활성화 | `tests/test_audit_remediations.py` 자격증명 마스킹 회귀 테스트 실패 | 실시간 `-P` 패킷 출력 시 자격증명 유출 차단 |
 
 ```bash
 find . -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
@@ -70,4 +76,6 @@ make test-offline
 PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/build_site.py --check --strict --json
 ```
 
-> 참고: 전체 `219`개 파일의 1:1 체크리스트는 [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)에서, 40회 무맥락·무캐시 감사 이력은 [`references/audit_rounds/40_rounds_audit_log.md`](../../references/audit_rounds/40_rounds_audit_log.md)에서 확인할 수 있습니다.
+- **9장 자가 점검 질문**: (1) `kray/runtime/diagnostics_timeline.py`를 `diagnostics_hops.py`보다 먼저 작성해야 하는 이유는 무엇인가? (2) 왜 `kray/cli/` 모듈들을 한 번에 작성하지 않고 `Stage 2`, `Stage 6`, `Stage 8`로 나누어 배치했는가? (3) `FF-10` 적합도 게이트가 강제하는 C 파일 줄 수와 언어별 순환 복잡도 상한은 얼마인가?
+
+> 참고: 전체 `219`개 파일의 1:1 체크리스트와 `M1`/`M2`/`M3` 마일스톤은 [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)에서, 40회 무맥락·무캐시 감사 이력은 [`references/audit_rounds/40_rounds_audit_log.md`](../../references/audit_rounds/40_rounds_audit_log.md)에서 확인할 수 있습니다.

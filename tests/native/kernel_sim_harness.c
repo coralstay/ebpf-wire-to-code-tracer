@@ -664,6 +664,7 @@ int sim_tcp_egress_pipeline(
     tp_args_net_net_dev_xmit_t x_args = { .skbaddr = post_clone_skb, .len = payload_size, .rc = 0 };
     tracepoint__net__net_dev_xmit(&x_args);
 
+    regs.regs[0] = (u64)payload_size;
     kretprobe__tcp_sendmsg(&regs);
     return 0;
 }
@@ -870,6 +871,7 @@ int sim_run_full_wire_to_code_pipeline(
 
     t_cur += 66000ULL;
     sim_set_clock_ns(t_cur);
+    regs.regs[0] = (u64)resp_payload_len;
     kretprobe__tcp_sendmsg(&regs);
 
     tp_args_syscalls_sys_exit_write_t xw = {};

@@ -497,16 +497,30 @@
           </p>
         </div>
 
-        <h3 class="sub-heading">Stage 1 · 이론 (01~03장 — 유령 지연 · eBPF 원리 · 64B ABI · Always-On · ARM64 포스트모템)</h3>
+        <div class="intent-panel" aria-label="3단계 따라치기 마일스톤 및 219개 파일 청사진">
+          <div class="intent-head">
+            <span class="scenario-badge">Follow-Along Milestones · 219 Files</span>
+            <strong>219개 파일 100% 따라치기 3단계 마일스톤 (<code>M1 → M2 → M3</code>) · 전방 임포트 0건 · 1줄 파괴 실험</strong>
+          </div>
+          <p class="intent-lead">
+            전체 219개 파일을 평면 진행하지 않고 <strong>M1 핵심 수직 슬라이스(66파일 · <code>progs/</code> 29 + <code>daemon/</code> 30 + 네이티브 하네스 5 + 빌드 2)</strong>로 실커널 추적과 <code>test_progs 7/7</code>을 먼저 완주한 뒤, <strong>M2 제어 평면·핵심 검증(120파일)</strong>, <strong>M3 확장 카탈로그·웹·녹화·CI(33파일)</strong> 순으로 확장합니다. 각 장에는 1줄 의도적 파괴 실험 11종과 자가 점검 질문 27문항이 수록되어 있습니다.
+          </p>
+          <div class="hero-cta-row">
+            <button type="button" id="open-blueprint-reader-btn" class="btn-primary-link">219개 파일 청사진 웹에서 바로 읽기</button>
+            <button type="button" id="open-audit-reader-btn" class="btn-ghost">트레이드오프·미검증 경계 원장 읽기</button>
+          </div>
+        </div>
+
+        <h3 class="sub-heading">Stage 1 · 이론 (01~03장 — 패킷 일생 · 28맵 이중 링버퍼 · Always-On · ARM64 포스트모템)</h3>
         <div id="learning-theory-grid" class="learning-grid"></div>
 
-        <h3 class="sub-heading">Stage 2 · 사용하기 (04~06장 — 환경 구성 · Node.js/자바/C/Python 비모의 추적 · 100시나리오 분류 · 6단계 E2E)</h3>
+        <h3 class="sub-heading">Stage 2 · 사용하기 (04~06장 — glibc 빌드 · 4대 런타임 · M:N Phase 1 asyncio · -P 패킷 · 7대 검증 체계)</h3>
         <div id="learning-use-grid" class="learning-grid"></div>
 
-        <h3 class="sub-heading">Stage 3 · 제작하기 (07~09장 — 커널 .bpf.c 프로브 · glibc C 데몬 · 무의존 Python 제어 평면 전체 코드 따라치기)</h3>
+        <h3 class="sub-heading">Stage 3 · 제작하기 (07~09장 — M1→M2→M3 마일스톤 · 파일별 즉시 컴파일 · 1줄 파괴 실험 · 219파일 따라치기)</h3>
         <div id="learning-build-grid" class="learning-grid"></div>
 
-        <h3 class="sub-heading">엔지니어링 상세 명세 5대 기둥 (일반 원리 · v<span id="pillars-version">2.0.4</span> 구현 · M:N 보류 경계 분리) 및 10권 마스터 아카이브</h3>
+        <h3 class="sub-heading">219파일 따라치기 청사진 · 트레이드오프/미검증 원장 · 엔지니어링 5대 명세 기둥 (v<span id="pillars-version">2.0.4</span>)</h3>
         <div id="pillars-grid" class="learning-grid"></div>
       </div>
     </section>

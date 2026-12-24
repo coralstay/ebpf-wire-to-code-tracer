@@ -24,13 +24,13 @@
 | :-: | :--- | :--- |
 | **04** | [[사용하기 04] 실행 환경 준비, glibc 빌드, 커널 진단과 오프라인 패킷 바이트 해부](learning/04_use_setup_doctor_and_offline.md) | Track A(리눅스 직접) vs Track B(macOS 원격 제어), `glibc` 로컬 빌드·하드닝 검증, `kray doctor`, 오프라인 `kray proto`, `EX_USAGE(64)` |
 | **05** | [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](learning/05_use_live_runtimes_node_jvm_py_c.md) | 비모의 Node.js `v24`, OpenJDK `25.0.5 LTS`, 즉석 네이티브 C `Uprobe`, `-P`/`--packets` 실시간 패킷 마스킹 디스플레이, Python `agent --mode live` |
-| **06** | [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](learning/06_use_verify_100_selftest_and_e2e.md) | 5대 검증 체계 정직한 경계, 실커널 9종 입출력 패킷 검증(`verify_live_kernel_packets.py`), `mock_server` 10종 분기, `SLA` `p99.9 +10.61%`(`25`맵 `23.08 MiB` 기준 · `29`맵 재실측 미검증), `FAIL-01~08` |
+| **06** | [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](learning/06_use_verify_100_selftest_and_e2e.md) | 7대 검증 체계(`Phase 1 M:N`·`DRAFT-4` 포함), 실커널 9종 입출력 패킷(`verify_live_kernel_packets.py`), `mock_server` 10종 분기, `SLA` `p99.9 +10.61%`(`25`맵 `23.08 MiB` 기준 · `29`맵 재실측 미검증), `FAIL-01~08` |
 
 ### Stage 3 · 제작하기 (`07` ➔ `09`)
 
 | 장 | 문서 | 핵심 제작 실습 |
 | :-: | :--- | :--- |
-| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + 공통 헤더 10개 + 패킷 경로(`L2 -> L7`) `progs/` 29개 C17 파일(`6,483`줄, 파일당 `<= 379`줄 · 28맵 · 전방 선언 · CC `<= 18`), `progs/Makefile` |
+| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + `progs/Makefile` 선행 + 공통 헤더 10개 + 패킷 경로(`L2 -> L7`) `progs/` 29개 C17 파일(`6,487`줄, `<= 379`줄 · 28맵 · 계층별 즉시 `.bpf.o` 컴파일 · 1줄 파괴 실험) |
 | **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 30개 C17 파일(`11` 헤더 + `19` `.c`, `5,649`줄, 파일당 `<= 386`줄 · `kray_daemon_ctx` · 16슬롯 LRU perf-map · 이중 링버퍼 `ring_buffer__add`), `glibc 2.34+` 빌드, `tests/native/` 5파일 |
 | **09** | [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 96 `.py` + `bin/kray`(`97`파일 · `27,323`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 11개 + `playground/` 5개 + `tests/` 16개(`FF-10 <= 400`줄 포함) |
 

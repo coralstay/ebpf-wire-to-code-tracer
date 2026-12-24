@@ -174,6 +174,14 @@
         return chapters[i];
       }
     }
+    const pillars = state.dataset && Array.isArray(state.dataset.reference_pillars)
+      ? state.dataset.reference_pillars
+      : [];
+    for (let j = 0; j < pillars.length; j += 1) {
+      if (pillars[j] && pillars[j].path === repoRelPath && pillars[j].markdown) {
+        return pillars[j];
+      }
+    }
     return null;
   }
 
@@ -645,7 +653,7 @@
       if (item.program_count > 0) {
         meta.appendChild(el("span", "chip chip-pass", String(item.program_count) + " BPF progs"));
       } else {
-        meta.appendChild(el("span", "chip chip-pass", "6 Always-On maps"));
+        meta.appendChild(el("span", "chip chip-pass", String((item.maps || []).length) + " kernel maps"));
       }
       card.appendChild(meta);
       card.appendChild(el("h3", "", item.name));
@@ -738,6 +746,14 @@
         card.appendChild(el("h4", "", pillar.title));
         card.appendChild(el("p", "learning-summary", pillar.summary));
         const actions = el("div", "learning-actions");
+        if (pillar.markdown) {
+          const readPillarBtn = el("button", "btn-primary-link", "웹에서 바로 읽기");
+          readPillarBtn.type = "button";
+          readPillarBtn.addEventListener("click", function () {
+            openDocReader(pillar);
+          });
+          actions.appendChild(readPillarBtn);
+        }
         actions.appendChild(createSafeExternalLink(pillar.github_url, pillar.path + " 열기", "btn-ghost"));
         card.appendChild(actions);
         pGrid.appendChild(card);
@@ -966,6 +982,22 @@
       lbClose.addEventListener("click", function () { lbDialog.close(); });
     }
     bindDialogBackdropClose(lbDialog);
+
+    const openBlueprintBtn = document.getElementById("open-blueprint-reader-btn");
+    if (openBlueprintBtn) {
+      openBlueprintBtn.addEventListener("click", function () {
+        const doc = findLearningChapterByPath("references/05_full_follow_along_blueprint.md");
+        if (doc) { openDocReader(doc); }
+      });
+    }
+
+    const openAuditBtn = document.getElementById("open-audit-reader-btn");
+    if (openAuditBtn) {
+      openAuditBtn.addEventListener("click", function () {
+        const doc = findLearningChapterByPath("references/01_claim_and_metric_audit.md");
+        if (doc) { openDocReader(doc); }
+      });
+    }
 
     const docClose = document.getElementById("doc-reader-close");
     const docDialog = document.getElementById("doc-reader-dialog");

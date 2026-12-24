@@ -1,6 +1,6 @@
 # [제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기
 
-> 학습 단계: Stage 3 · 제작하기 (2/3장 · 전체 8/9장) — 7장에서 생성한 커널 스켈레톤(tracer_kernel.skel.h)을 적재해 이중 링버퍼(64B events + 200B pkt_events)와 16슬롯 멀티 PID LRU perf-map 캐시를 명시적 kray_daemon_ctx로 구동하는 daemon/ 30개 Modern C17 파일(11 공개 헤더 + 19 .c 번역 단위 · 5,649줄 · 최대 386줄)과 tests/native/ 5개 하네스를 따라치고 검증합니다.
+> 학습 단계: Stage 3 · 제작하기 (2/3장 · 전체 8/9장 · M1 핵심 완결) — 7장에서 생성한 커널 스켈레톤(tracer_kernel.skel.h)을 적재해 이중 링버퍼(64B events + 200B pkt_events)와 16슬롯 멀티 PID LRU perf-map 캐시를 명시적 kray_daemon_ctx로 구동하는 daemon/ 30개 Modern C17 파일(5,649줄)과 tests/native/ 5개 하네스를 파일별 즉시 .o 컴파일과 파괴 실험으로 따라치고 M1을 완결합니다.
 
 **이전 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md) · **다음 장**: [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기](09_build_python_cli_and_verification_gates.md)
 
@@ -56,15 +56,31 @@
 
 ---
 
-## 5. `GNU C Library (glibc 2.34+)` 멀티 `.o` 빌드와 `tests/native/` 5개 하네스 검증
+## 5. `GNU C Library (glibc 2.34+)` 파일별 `.o` 빌드와 `M1` 1차 완주 판정
 
-`daemon/` 30개 Modern C17 파일을 마쳤으면 루트 [`Makefile`](../../Makefile)(`224`줄)로 19개 `daemon/*.o`를 개별 컴파일해 `tracer_daemon`으로 링크하고 `verify_release_gate.py elf`로 `libc.so.6` 링크·`musl` 0건·`PIE`·`FULL RELRO`·`NX`를 확인합니다. 이어 Phase 3 순서대로 `tests/native/` 5개 파일([`mock_bpf_runtime.h`](../../tests/native/mock_bpf_runtime.h) -> [`kernel_sim_harness.c`](../../tests/native/kernel_sim_harness.c) -> [`libcrypto_mock.cpp`](../../tests/native/libcrypto_mock.cpp) -> [`mock_server.cpp`](../../tests/native/mock_server.cpp) -> [`test_progs.c`](../../tests/native/test_progs.c))을 작성해 `make sim-lib mock-binaries test_progs`와 `sudo ./test_progs all`(`7/7`, 28맵 공유 검증) 통과를 확인합니다.
+루트 [`Makefile`](../../Makefile)(`220`줄)에는 `daemon/%.o: daemon/%.c` 규칙이 정의되어 있으므로 `daemon/`의 19개 `.c` 번역 단위는 전체를 기다리지 말고 한 파일을 칠 때마다 즉시 `make daemon/<이름>.o`로 `-std=gnu17 -Wall -Werror` 컴파일을 통과시켜야 합니다. 19개 `.o`를 링크해 `tracer_daemon`과 `verify_release_gate.py elf`를 확인한 뒤 Phase 3의 `tests/native/` 5개 파일([`mock_bpf_runtime.h`](../../tests/native/mock_bpf_runtime.h) -> [`kernel_sim_harness.c`](../../tests/native/kernel_sim_harness.c) -> [`libcrypto_mock.cpp`](../../tests/native/libcrypto_mock.cpp) -> [`mock_server.cpp`](../../tests/native/mock_server.cpp) -> [`test_progs.c`](../../tests/native/test_progs.c))까지 마치면 `M1 핵심 수직 슬라이스`(`66`파일) 1차 완주가 완료됩니다.
 
 ```bash
-make tracer_daemon && ls -1 daemon/*.o | wc -l
+# 번역 단위 1개 완성 직후 즉시 컴파일 예시 -> 전체 링크 및 M1 핵심 게이트 통과 확인
+make daemon/daemon_cli.o && make daemon/daemon_fmt_packet.o && make tracer_daemon
+ls -1 daemon/*.o | wc -l
 python3 -B scripts/verify_release_gate.py elf ./tracer_daemon --allow-system-libs
-make sim-lib mock-binaries test_progs
-sudo ./test_progs all
+make sim-lib mock-binaries test_progs && sudo ./test_progs all
 ```
+
+---
+
+## 6. 1줄 의도적 파괴 실험 4종과 자가 점검
+
+`daemon/`의 30개 파일이 왜 멀티 번역 단위, 명시적 컨텍스트, 보안 `perf-map` 로더, 이중 링버퍼 구조로 나뉘었는지 손끝으로 체감하려면 아래 4가지 1줄 의도적 파괴 실험을 실행한 뒤 원복합니다. 각 실험은 심볼릭 링크 공격 차단(`CWE-59`), 다중 프로세스 `perf-map` 캐시 스래싱 방지, 가변 정적 전역 `0`건 계약, 그리고 `-P` 패킷 전용 링버퍼 다중화 불변식이 실제로 깨지는 장면을 즉시 보여 줍니다. 실험을 마친 뒤에는 반드시 1줄을 원복하고 `make tracer_daemon`과 `tests/test_phase1_mn_and_stack.py`(`19/19`) 통과를 다시 확인합니다.
+
+| 실험 | 임시 파괴 위치 (1줄) | 기대되는 실패 신호 | 확인하는 데몬 불변식 |
+| :-: | :--- | :--- | :--- |
+| **B8-1** | `daemon/daemon_perfmap.c` `open()`에서 `O_NOFOLLOW` 플래그 제거 | `tests/test_phase1_mn_and_stack.py` `T0-05` / `T1-03` 심볼릭 링크 거부 테스트 실패 | `/tmp/perf-<pid>.map` 심볼릭 링크 탈출(`CWE-59`) 차단 |
+| **B8-2** | `daemon/daemon_perfmap.h`에서 `KRAY_PERFMAP_LRU_SLOTS`를 `16U` -> `1U`로 임시 축소 | `tests/test_phase1_mn_and_stack.py` `T1-08` 16-PID 적중/축출 테스트 실패 | `-t 0` 다중 PID 환경에서 `perf-map` 재파싱 스래싱 방지 |
+| **B8-3** | `daemon/daemon_fmt_event.c` 상단에 `static int dummy_state = 0;` 추가 | `tests/test_phase1_mn_and_stack.py` `T1-10` 가변 정적 전역 `0`건 계약 실패 | `g_kray_exiting` 외 모든 상태는 `struct kray_daemon_ctx *` 경유 |
+| **B8-4** | `daemon/tracer_daemon.c`에서 `ring_buffer__add(rb, pkt_fd, ...)` 호출 주석 처리 | 실커널 `verify_live_kernel_packets.py` `-P` 패킷 레코드 `0`건으로 실패 | 단일 `epoll` 루프에서 `events`(64B)와 `pkt_events`(200B) 병행 소비 |
+
+- **8장 자가 점검 질문**: (1) `daemon/daemon_perfmap*.c` 3개 번역 단위가 리눅스 전용 `libbpf` 없이 macOS 시뮬레이터 공유 라이브러리에도 링크되는 이유는 무엇인가? (2) `ring_buffer__new` + `ring_buffer__add`가 단일 링버퍼 크기 분기(`sz == 200`)보다 안전한 이유는 무엇인가? (3) `g_kray_exiting`만 유일한 전역 변수(`volatile sig_atomic_t`)로 남겨 둔 POSIX 규격 이유는 무엇인가?
 
 다음 [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기](09_build_python_cli_and_verification_gates.md)에서는 데몬 출력을 해석·시각화·검증하는 Python 제어 평면과 스크립트·테스트 전체를 따라칩니다.
