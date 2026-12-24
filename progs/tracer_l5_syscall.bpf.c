@@ -267,45 +267,7 @@ int kprobe__tcp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
     if (!tctx)
         return 0;
 
-    tctx->handoff_unconfirmed = 0;
-    tctx->in_target_sendmsg   = 1;
-
-    struct flow_key_t egress_key = {0};
-    populate_sock_flow_key(sk, &egress_key, IPPROTO_TCP, 1);
-
-    const u64 dur_ns = kray_safe_delta_ns(now, tctx->last_stage_ts);
-    const u16 pkt16  = (size > 0xFFFFUL) ? 0xFFFFU : (u16)size;
-    tctx->last_stage_ts = now;
-    tctx->send_enter_ts = now;
-    tctx->saddr         = egress_key.saddr;
-    tctx->daddr         = egress_key.daddr;
-    tctx->sport         = egress_key.sport;
-    tctx->dport         = egress_key.dport;
-    tctx->flow_proto    = IPPROTO_TCP;
-    tctx->flow_family   = egress_key.family;
-    tctx->copied_bytes  = pkt16;
-    tctx->send_bytes    = (u64)size;
-
-    {
-        struct flow_state_t estate = {
-            .req_id = tctx->req_id, .sendmsg_ts = now,
-            .pid = tgid, .tid = tid, .pkt_len = pkt16,
-            .flow_proto = IPPROTO_TCP, .flow_family = egress_key.family,
-        };
-        egress_flow_map.update(&egress_key, &estate);
-    }
-    record_sock_req(sk, tctx->req_id, now, tgid, tid, tctx->parent_tid, tctx->origin_tid, IPPROTO_TCP, egress_key.family);
-    record_meta_maps(tctx->req_id, egress_key.saddr, egress_key.daddr, egress_key.sport, egress_key.dport, egress_key.family, IPPROTO_TCP);
-    emit_kray_event(
-        tctx->req_id, (u64)size, now, dur_ns,
-        tgid, tid, tctx->parent_tid,
-        egress_key.saddr, egress_key.daddr, egress_key.sport, egress_key.dport,
-        LAYER_USER_EXIT, 0, OSI_L4_SOCKET, tctx->flags);
-    kray_maybe_capture_user_stack(ctx, tctx->req_id, tgid, tid, OSI_L4_SOCKET, dur_ns, tctx->flags);
-    emit_msghdr_user_sample_if_enabled(
-        tctx->req_id, now, egress_key.saddr, egress_key.daddr,
-        egress_key.sport, egress_key.dport,
-        KRAY_PKT_DIR_EGRESS, egress_key.family, IPPROTO_TCP, msg, size);
+    record_tcp_sendmsg_egress(ctx, sk, msg, size, tctx, tgid, tid, now);
     return 0;
 }
 
@@ -321,26 +283,7 @@ int kretprobe__tcp_sendmsg(struct pt_regs *ctx)
     if (!tctx || tctx->in_target_sendmsg != 1)
         return 0;
 
-    const u64 now = bpf_ktime_get_ns();
-    if (tctx->call_depth > 0 && (tctx->deferred_uprobe_mask & 1U) && tctx->fn_entry_ip[0] != 0) {
-        tctx->deferred_uprobe_mask &= ~1U;
-        emit_kray_event(
-            tctx->req_id, tctx->fn_entry_ip[0],
-            tctx->fn_entry_ts[0] ? tctx->fn_entry_ts[0] : now, 0ULL,
-            tgid, tid, tctx->parent_tid,
-            tctx->saddr, tctx->daddr, tctx->sport, tctx->dport,
-            LAYER_USER_FUNC, 0, 0, tctx->flags);
-    }
-    const u64 base_send_ts = tctx->send_enter_ts ? tctx->send_enter_ts : tctx->last_stage_ts;
-    const u64 send_wait_ns = kray_safe_delta_ns(now, base_send_ts);
-    if (send_wait_ns >= 50000ULL) {
-        const u64 stall_bytes = tctx->send_bytes ? tctx->send_bytes : (u64)tctx->copied_bytes;
-        emit_kray_event(
-            tctx->req_id, stall_bytes, now, send_wait_ns,
-            tgid, tid, tctx->parent_tid,
-            tctx->saddr, tctx->daddr, tctx->sport, tctx->dport,
-            LAYER_USER_EXIT, 1, OSI_L4_SOCKET, tctx->flags);
-    }
+    emit_tcp_sendmsg_completion_events(tctx, tgid, tid, bpf_ktime_get_ns());
     cleanup_completed_tcp_sendmsg(tctx, tgid, tid);
     return 0;
 }

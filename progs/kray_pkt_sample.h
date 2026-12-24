@@ -4,8 +4,9 @@
  * progs/kray_pkt_sample.h — Opt-In 200B Wire & Payload Packet Preview Helpers
  * ==============================================================================
  * Modern C17 kernel helper header (forward-declared top-down layout).
- * Emits 200-byte struct kray_pkt_sample_t RingBuffer records ONLY when runtime
- * filter_flags carries KRAY_FILTER_CAPTURE_PACKETS (-P / --packets).
+ * Emits 200-byte struct kray_pkt_sample_t records onto the dedicated pkt_events
+ * BPF_MAP_TYPE_RINGBUF ONLY when filter_flags carries KRAY_FILTER_CAPTURE_PACKETS
+ * (-P / --packets), keeping the primary 64-byte events ringbuf strictly isolated.
  * ==============================================================================
  */
 #ifndef PROGS_KRAY_PKT_SAMPLE_H
@@ -41,7 +42,7 @@ static __always_inline void emit_kray_pkt_sample_xdp(
 {
     if (!is_packet_capture_enabled() || orig_len == 0)
         return;
-    struct kray_pkt_sample_t *pkt = events.ringbuf_reserve(sizeof(*pkt));
+    struct kray_pkt_sample_t *pkt = pkt_events.ringbuf_reserve(sizeof(*pkt));
     if (!pkt)
         return;
     u32 cap = 0;
@@ -75,7 +76,7 @@ xdp_sample_done:
     fill_pkt_sample_hdr(
         pkt, req_id, now, saddr, daddr, sport, dport,
         KRAY_PKT_DIR_INGRESS, KRAY_PKT_ENCAP_ETH, family, proto, orig_len, (u16)cap);
-    events.ringbuf_submit(pkt, 0);
+    pkt_events.ringbuf_submit(pkt, 0);
 }
 
 static __always_inline void emit_kray_pkt_sample_skb(
@@ -134,7 +135,7 @@ static __always_inline void emit_kray_pkt_sample_kernel(
     if (copy_len == 0 || copy_len > KRAY_PKT_SAMPLE_MAX_BYTES)
         copy_len = KRAY_PKT_SAMPLE_MAX_BYTES;
 
-    struct kray_pkt_sample_t *pkt = events.ringbuf_reserve(sizeof(*pkt));
+    struct kray_pkt_sample_t *pkt = pkt_events.ringbuf_reserve(sizeof(*pkt));
     if (!pkt)
         return;
     const u16 orig16 = (orig_len > 0xFFFFU) ? 0xFFFFU : (u16)orig_len;
@@ -143,7 +144,7 @@ static __always_inline void emit_kray_pkt_sample_kernel(
         direction, encap, family, proto, orig16, (u16)copy_len);
     if (bpf_probe_read_kernel(pkt->data, copy_len, src_ptr) != 0)
         pkt->cap_len = 0;
-    events.ringbuf_submit(pkt, 0);
+    pkt_events.ringbuf_submit(pkt, 0);
 }
 
 static __always_inline void emit_kray_pkt_sample_user(
@@ -160,7 +161,7 @@ static __always_inline void emit_kray_pkt_sample_user(
     if (copy_len == 0 || copy_len > KRAY_PKT_SAMPLE_MAX_BYTES)
         copy_len = KRAY_PKT_SAMPLE_MAX_BYTES;
 
-    struct kray_pkt_sample_t *pkt = events.ringbuf_reserve(sizeof(*pkt));
+    struct kray_pkt_sample_t *pkt = pkt_events.ringbuf_reserve(sizeof(*pkt));
     if (!pkt)
         return;
     const u16 orig16 = (orig_len > 0xFFFFU) ? 0xFFFFU : (u16)orig_len;
@@ -169,7 +170,7 @@ static __always_inline void emit_kray_pkt_sample_user(
         direction, KRAY_PKT_ENCAP_RAW_L7, family, proto, orig16, (u16)copy_len);
     if (bpf_probe_read_user(pkt->data, copy_len, user_ptr) != 0)
         pkt->cap_len = 0;
-    events.ringbuf_submit(pkt, 0);
+    pkt_events.ringbuf_submit(pkt, 0);
 }
 
 static __always_inline void emit_msghdr_user_sample_if_enabled(

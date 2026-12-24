@@ -1,17 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * daemon/daemon_aarch64_ret.h — AArch64 Unwind-Safe RET & Tail-Call Scanner
+ * daemon/daemon_aarch64_ret.c — AArch64 Unwind-Safe RET & Tail-Call Scanner
  * ==============================================================================
- * Modern C17 module (forward-declared top-down layout):
+ * Modern C17 translation unit (forward-declared top-down layout):
  *   Public entrypoint first (collect_elf_func_ret_offsets), followed by
  *   function-bound lookup and AArch64 instruction classification helpers.
  * ==============================================================================
  */
-#ifndef KRAY_DAEMON_AARCH64_RET_H
-#define KRAY_DAEMON_AARCH64_RET_H
-
-#include "daemon_dwarf_ehframe.h"
+#include "daemon/daemon_elf_ehframe.h"
 
 #ifdef __linux__
 enum {
@@ -59,7 +56,7 @@ static bool is_aarch64_oob_branch(
 static bool is_aarch64_epilogue_br_tail_call(uint32_t insn, const uint32_t prev_insns[3]);
 #endif
 
-static bool collect_elf_func_ret_offsets(
+bool collect_elf_func_ret_offsets(
     const char *path,
     uint64_t func_file_off,
     uint64_t *ret_offs,
@@ -167,7 +164,8 @@ static void elf_scan_symbols_for_func_bounds(
     while ((section = elf_nextscn(elf_handle, section)) != NULL) {
         if (gelf_getshdr(section, &shdr) == NULL)
             continue;
-        const char *sec_name = (shstrndx != 0) ? elf_strptr(elf_handle, shstrndx, shdr.sh_name) : NULL;
+        const char *sec_name =
+            (shstrndx != 0) ? elf_strptr(elf_handle, shstrndx, shdr.sh_name) : NULL;
         if (sec_name && strcmp(sec_name, ".gcc_except_table") == 0)
             has_cpp_eh = true;
 
@@ -185,7 +183,8 @@ static void elf_scan_symbols_for_func_bounds(
             if (is_cpp_eh_runtime_symbol(elf_strptr(elf_handle, shdr.sh_link, sym.st_name)))
                 has_cpp_eh = true;
             if (!found_bounds &&
-                elf_sym_matches_func_offset(elf_handle, &sym, func_file_off, &func_size, &sec_end_off)) {
+                elf_sym_matches_func_offset(
+                    elf_handle, &sym, func_file_off, &func_size, &sec_end_off)) {
                 found_bounds = true;
             }
         }
@@ -216,10 +215,10 @@ static bool elf_sym_matches_func_offset(
     if (target_shdr.sh_type != SHT_PROGBITS || (target_shdr.sh_flags & SHF_EXECINSTR) == 0)
         return false;
 
-    const uint64_t f_off = (symbol->st_value >= target_shdr.sh_addr)
-                               ? (symbol->st_value - target_shdr.sh_addr + target_shdr.sh_offset)
-                               : symbol->st_value;
-    if (f_off != func_file_off)
+    const uint64_t file_off = (symbol->st_value >= target_shdr.sh_addr)
+                                  ? (symbol->st_value - target_shdr.sh_addr + target_shdr.sh_offset)
+                                  : symbol->st_value;
+    if (file_off != func_file_off)
         return false;
 
     *out_func_size = symbol->st_size;
@@ -326,11 +325,11 @@ static bool is_aarch64_epilogue_br_tail_call(uint32_t insn, const uint32_t prev_
 {
     if ((insn & 0xfffffc1fU) != 0xd61f0000U)
         return false;
-    const uint32_t rn = (insn >> 5) & 0x1fU;
-    if (rn == 16U || rn == 17U)
+    const uint32_t reg_idx = (insn >> 5) & 0x1fU;
+    if (reg_idx == 16U || reg_idx == 17U)
         return true;
-    for (int pi = 0; pi < 3; pi++) {
-        const uint32_t prev = prev_insns[pi];
+    for (int prev_idx = 0; prev_idx < 3; prev_idx++) {
+        const uint32_t prev = prev_insns[prev_idx];
         if ((prev & 0xfe407fffU) == 0xa8407bfdU || /* LDP X29, X30, [SP, ...] */
             (prev & 0xffc003ffU) == 0xf94003feU || /* LDR X30, [SP, #imm] */
             (prev & 0xffe00fffU) == 0xf84007feU || /* LDR X30, [SP], #imm */
@@ -342,5 +341,3 @@ static bool is_aarch64_epilogue_br_tail_call(uint32_t insn, const uint32_t prev_
     return false;
 }
 #endif
-
-#endif /* KRAY_DAEMON_AARCH64_RET_H */

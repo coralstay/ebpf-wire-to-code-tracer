@@ -72,4 +72,11 @@ jobs:
             -pthread tests/native/mock_server.cpp -ldl -o /tmp/mock_server_san
           clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
             -fPIC -shared tests/native/libcrypto_mock.cpp -o /tmp/libcrypto_mock_san.so
-          rm -f /tmp/mock_server_san /tmp/libcrypto_mock_san.so
+          clang -std=gnu17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -I. -fPIC -shared daemon/daemon_perfmap_parse.c daemon/daemon_perfmap.c daemon/daemon_perfmap_lru.c \
+            -o /tmp/libkray_perfmap_san.so
+          clang -std=gnu17 -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -I. -fPIC -shared tests/native/kernel_sim_harness.c \
+            daemon/daemon_perfmap_parse.c daemon/daemon_perfmap.c daemon/daemon_perfmap_lru.c \
+            -o /tmp/libtracer_kernel_sim_san.so
+          rm -f /tmp/mock_server_san /tmp/libcrypto_mock_san.so /tmp/libkray_perfmap_san.so /tmp/libtracer_kernel_sim_san.so

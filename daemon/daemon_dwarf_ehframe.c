@@ -1,18 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * daemon/daemon_dwarf_ehframe.h — DWARF .eh_frame CIE/FDE Bounds Parser
+ * daemon/daemon_dwarf_ehframe.c — DWARF .eh_frame CIE/FDE Bounds Parser
  * ==============================================================================
- * Modern C17 module (forward-declared top-down layout):
+ * Modern C17 translation unit (forward-declared top-down layout):
  *   Recovers exact [pc_begin, pc_begin + pc_range) function bounds for stripped
  *   binaries directly from .eh_frame FDE records without needing .symtab.
  * ==============================================================================
  */
-#ifndef KRAY_DAEMON_DWARF_EHFRAME_H
-#define KRAY_DAEMON_DWARF_EHFRAME_H
-
-#include "daemon_elf_symbols.h"
-#include "daemon_dwarf_decode.h"
+#include "daemon/daemon_elf_ehframe.h"
 
 #ifdef __linux__
 enum { KRAY_EH_MAX_FUNC_RANGE_BYTES = 256U * 1024U };
@@ -36,7 +32,7 @@ static bool eh_vaddr_to_file_off(
 static bool eh_vaddr_to_file_off_phdr(
     Elf *elf_handle, uint64_t vaddr, uint64_t *out_file_off, uint64_t *out_seg_end);
 
-static bool eh_find_func_bounds_from_eh_frame(
+bool eh_find_func_bounds_from_eh_frame(
     Elf *elf_handle,
     size_t shstrndx,
     uint64_t func_file_off,
@@ -61,18 +57,19 @@ static bool eh_find_func_bounds_from_eh_frame(
     size_t pos = 0, rec_start = 0, next_pos = 0;
     while (eh_read_record_header(eh_buf, eh_len, pos, &rec_start, &next_pos)) {
         uint64_t pc_begin = 0, pc_range = 0;
-        uint64_t f_off = 0, seg_end = 0;
+        uint64_t file_off = 0, seg_end = 0;
         if (eh_decode_fde_pc_range(eh_buf, eh_len, rec_start, next_pos,
                                    eh_shdr.sh_addr, &pc_begin, &pc_range) &&
-            eh_vaddr_to_file_off(elf_handle, pc_begin, &f_off, &seg_end)) {
-            if (f_off == func_file_off) {
+            eh_vaddr_to_file_off(elf_handle, pc_begin, &file_off, &seg_end)) {
+            if (file_off == func_file_off) {
                 *out_func_size = pc_range;
                 *out_sec_end = seg_end;
                 return true;
             }
-            if (!found_containing && func_file_off > f_off && func_file_off < f_off + pc_range) {
+            if (!found_containing && func_file_off > file_off &&
+                func_file_off < file_off + pc_range) {
                 found_containing = true;
-                best_size = (f_off + pc_range) - func_file_off;
+                best_size = (file_off + pc_range) - func_file_off;
                 best_end = seg_end;
             }
         }
@@ -94,7 +91,8 @@ static Elf_Scn *eh_find_eh_frame_section(Elf *elf_handle, size_t shstrndx, GElf_
     while ((section = elf_nextscn(elf_handle, section)) != NULL) {
         if (gelf_getshdr(section, &shdr) == NULL)
             continue;
-        const char *sec_name = (shstrndx != 0) ? elf_strptr(elf_handle, shstrndx, shdr.sh_name) : NULL;
+        const char *sec_name =
+            (shstrndx != 0) ? elf_strptr(elf_handle, shstrndx, shdr.sh_name) : NULL;
         if (sec_name && strcmp(sec_name, ".eh_frame") == 0) {
             *out_shdr = shdr;
             return section;
@@ -143,13 +141,13 @@ static bool eh_decode_fde_pc_range(
     if (fde_enc == KRAY_DW_EH_PE_OMIT || (fde_enc & KRAY_DW_EH_PE_INDIRECT) != 0)
         return false;
 
-    size_t fp = rec_start + 4;
+    size_t fde_pos = rec_start + 4;
     uint64_t pc_begin = 0, pc_range = 0;
-    if (!eh_read_encoded(eh_buf, next_pos, &fp, fde_enc,
-                         sec_vaddr + fp, sec_vaddr, true, &pc_begin)) {
+    if (!eh_read_encoded(eh_buf, next_pos, &fde_pos, fde_enc,
+                         sec_vaddr + fde_pos, sec_vaddr, true, &pc_begin)) {
         return false;
     }
-    if (!eh_read_encoded(eh_buf, next_pos, &fp, (uint8_t)(fde_enc & 0x07U),
+    if (!eh_read_encoded(eh_buf, next_pos, &fde_pos, (uint8_t)(fde_enc & 0x07U),
                          0, 0, false, &pc_range)) {
         return false;
     }
@@ -217,17 +215,19 @@ static bool eh_parse_cie_augmentation_encoding(
         return false;
 
     const size_t aug_end = (aug_len <= cie_end - *pos) ? (*pos + (size_t)aug_len) : cie_end;
-    for (const char *ap = aug + 1; *ap != '\0' && *pos < aug_end; ap++) {
-        if (*ap == 'R') {
+    for (const char *aug_ptr = aug + 1; *aug_ptr != '\0' && *pos < aug_end; aug_ptr++) {
+        if (*aug_ptr == 'R') {
             fde_enc = buf[(*pos)++];
-        } else if (*ap == 'L') {
+        } else if (*aug_ptr == 'L') {
             (*pos)++;
-        } else if (*ap == 'P') {
+        } else if (*aug_ptr == 'P') {
             const uint8_t penc = buf[(*pos)++];
             uint64_t pval = 0;
-            if (!eh_read_encoded(buf, aug_end, pos, penc, sec_vaddr + *pos, sec_vaddr, true, &pval))
+            if (!eh_read_encoded(buf, aug_end, pos, penc,
+                                 sec_vaddr + *pos, sec_vaddr, true, &pval)) {
                 break;
-        } else if (*ap != 'S' && *ap != 'B' && *ap != 'G') {
+            }
+        } else if (*aug_ptr != 'S' && *aug_ptr != 'B' && *aug_ptr != 'G') {
             break;
         }
     }
@@ -246,8 +246,11 @@ static bool eh_vaddr_to_file_off(
     while ((section = elf_nextscn(elf_handle, section)) != NULL) {
         if (gelf_getshdr(section, &shdr) == NULL)
             continue;
-        if (shdr.sh_type != SHT_PROGBITS || (shdr.sh_flags & SHF_EXECINSTR) == 0 || shdr.sh_size == 0)
+        if (shdr.sh_type != SHT_PROGBITS ||
+            (shdr.sh_flags & SHF_EXECINSTR) == 0 ||
+            shdr.sh_size == 0) {
             continue;
+        }
         if (vaddr >= shdr.sh_addr && vaddr < shdr.sh_addr + shdr.sh_size) {
             *out_file_off = (vaddr - shdr.sh_addr) + shdr.sh_offset;
             *out_seg_end = shdr.sh_offset + shdr.sh_size;
@@ -278,5 +281,3 @@ static bool eh_vaddr_to_file_off_phdr(
     return false;
 }
 #endif
-
-#endif /* KRAY_DAEMON_DWARF_EHFRAME_H */

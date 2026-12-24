@@ -86,6 +86,7 @@ static int verify_shared_map_ids(
 {
     static const char *const kL2ToL7SharedMaps[] = {
         "__bpf_rb_events",
+        "__bpf_rb_pkt_events",
         "__bpf_map_layer_hist_map",
         "__bpf_map_always_on_cfg_map",
         "__bpf_map_req_exemplar_map",
@@ -506,13 +507,20 @@ static int verify_phase1_async_and_stack_maps(struct tracer_kernel_bpf *skel)
     int inf_fd   = bpf_map__fd(skel->maps.__bpf_map_tid_inflight_map);
     int ameta_fd = bpf_map__fd(skel->maps.__bpf_map_req_async_meta_map);
     int stack_fd = bpf_map__fd(skel->maps.__bpf_map_user_stack_map);
-    if (inf_fd < 0 || ameta_fd < 0 || stack_fd < 0)
+    int pkt_rb   = bpf_map__fd(skel->maps.__bpf_rb_pkt_events);
+    if (inf_fd < 0 || ameta_fd < 0 || stack_fd < 0 || pkt_rb < 0)
         return 0;
     struct bpf_map_info stack_info = {};
     uint32_t stack_info_len = sizeof(stack_info);
-    if (bpf_obj_get_info_by_fd(stack_fd, &stack_info, &stack_info_len) != 0)
+    if (bpf_obj_get_info_by_fd(stack_fd, &stack_info, &stack_info_len) != 0 ||
+        stack_info.type != BPF_MAP_TYPE_STACK_TRACE) {
         return 0;
-    return (stack_info.type == BPF_MAP_TYPE_STACK_TRACE) ? 1 : 0;
+    }
+    struct bpf_map_info pkt_rb_info = {};
+    uint32_t pkt_rb_info_len = sizeof(pkt_rb_info);
+    if (bpf_obj_get_info_by_fd(pkt_rb, &pkt_rb_info, &pkt_rb_info_len) != 0)
+        return 0;
+    return (pkt_rb_info.type == BPF_MAP_TYPE_RINGBUF) ? 1 : 0;
 }
 
 static int verify_always_on_maps_abi(struct tracer_kernel_bpf *skel)

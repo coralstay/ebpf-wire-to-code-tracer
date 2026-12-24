@@ -1,17 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * daemon/daemon_elf_symbols.h — ELF .symtab / .dynsym Symbol & Strip Resolver
+ * daemon/daemon_elf_symbols.c — ELF .symtab / .dynsym Symbol & Strip Resolver
  * ==============================================================================
- * Modern C17 module (forward-declared top-down layout):
- *   Public entrypoints first (check_elf_stripped, resolve_elf_symbol_offset),
- *   followed by single-responsibility internal ELF helpers.
+ * Modern C17 translation unit (forward-declared top-down layout):
+ *   Public entrypoints first (check_elf_stripped, resolve_elf_symbol_offset,
+ *   open_readable_elf), followed by internal ELF symbol-scanning helpers.
  * ==============================================================================
  */
-#ifndef KRAY_DAEMON_ELF_SYMBOLS_H
-#define KRAY_DAEMON_ELF_SYMBOLS_H
-
-#include "daemon_types.h"
+#include "daemon/daemon_elf_ehframe.h"
 
 #ifdef __linux__
 struct elf_symbol_match_state {
@@ -24,7 +21,6 @@ struct elf_symbol_match_state {
 };
 
 /* Forward declarations (top-down stepdown order) */
-static Elf *open_readable_elf(const char *path, int *out_fd);
 static void scan_symtab_section_for_symbol(
     Elf *elf_handle,
     Elf_Scn *section,
@@ -42,7 +38,7 @@ static void record_matched_elf_symbol(
 static uint64_t elf_sym_to_file_offset(Elf *elf_handle, const GElf_Sym *symbol);
 #endif
 
-static bool check_elf_stripped(const char *path)
+bool check_elf_stripped(const char *path)
 {
 #ifdef __linux__
     int fd = -1;
@@ -69,7 +65,7 @@ static bool check_elf_stripped(const char *path)
 #endif
 }
 
-static bool resolve_elf_symbol_offset(
+bool resolve_elf_symbol_offset(
     const char *path,
     const char *symbol_name,
     uint64_t *out_offset,
@@ -129,12 +125,12 @@ static bool resolve_elf_symbol_offset(
 }
 
 #ifdef __linux__
-static Elf *open_readable_elf(const char *path, int *out_fd)
+Elf *open_readable_elf(const char *path, int *out_fd)
 {
     if (!path || access(path, R_OK) != 0 || elf_version(EV_CURRENT) == EV_NONE)
         return NULL;
 
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return NULL;
 
@@ -221,5 +217,3 @@ static uint64_t elf_sym_to_file_offset(Elf *elf_handle, const GElf_Sym *symbol)
     return symbol->st_value;
 }
 #endif
-
-#endif /* KRAY_DAEMON_ELF_SYMBOLS_H */

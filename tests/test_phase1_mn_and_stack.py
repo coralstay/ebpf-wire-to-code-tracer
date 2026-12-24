@@ -133,6 +133,39 @@ def _load_sim_lib() -> ctypes.CDLL:
     lib.sim_perfmap_test_lookup.restype = ctypes.c_int
     lib.sim_perfmap_parse_nspid.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32)]
     lib.sim_perfmap_parse_nspid.restype = ctypes.c_int
+    lib.sim_perfmap_lru_alternating_test.argtypes = [
+        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+        ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.sim_perfmap_lru_alternating_test.restype = ctypes.c_int
+    lib.sim_perfmap_lru_eviction_test.argtypes = [
+        ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.sim_perfmap_lru_eviction_test.restype = ctypes.c_int
+    lib.sim_set_packet_capture.argtypes = [ctypes.c_uint8]
+    lib.sim_pending_events_count.argtypes = []
+    lib.sim_pending_events_count.restype = ctypes.c_uint32
+    lib.sim_pending_pkt_samples_count.argtypes = []
+    lib.sim_pending_pkt_samples_count.restype = ctypes.c_uint32
+    lib.sim_get_ringbuf_default_bytes.argtypes = []
+    lib.sim_get_ringbuf_default_bytes.restype = ctypes.c_uint32
+    lib.sim_get_pkt_ringbuf_default_bytes.argtypes = []
+    lib.sim_get_pkt_ringbuf_default_bytes.restype = ctypes.c_uint32
+    lib.sim_events_ringbuf_pkt_leak_count.argtypes = []
+    lib.sim_events_ringbuf_pkt_leak_count.restype = ctypes.c_uint32
+    lib.sim_pkt_ringbuf_telemetry_leak_count.argtypes = []
+    lib.sim_pkt_ringbuf_telemetry_leak_count.restype = ctypes.c_uint32
+    lib.sim_tcp_v4_ingress_pipeline.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint16,
+        ctypes.c_uint8, ctypes.c_uint16,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    ]
+    lib.sim_tcp_v4_ingress_pipeline.restype = ctypes.c_int
     lib.sim_run_mn_interleaved_scenario.argtypes = [
         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16,
         ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
@@ -519,6 +552,86 @@ class TestPhase1Tier1KernelSim(unittest.TestCase):
         self.assertEqual(meta.attribution_mode, 0)
         self.assertEqual(meta.inflight_socks, 1)
         self.assertEqual(self.lib.sim_get_tid_inflight_count(505), 0)
+
+    def test_t1_08_multi_pid_perfmap_lru_no_thrashing_and_eviction(self) -> None:
+        """1-A: 16-slot multi-PID LRU cache avoids reload thrashing on alternating PIDs and bounds memory."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            map_a = Path(tmp_dir) / "perf-1001.map"
+            map_b = Path(tmp_dir) / "perf-1002.map"
+            map_a.write_bytes(b"7f200000 100 service_a::handle_order\n")
+            map_b.write_bytes(b"7f300000 100 service_b::encode_reply\n")
+
+            sym_a = ctypes.create_string_buffer(128)
+            sym_b = ctypes.create_string_buffer(128)
+            reloads = ctypes.c_uint64(0)
+            hits = ctypes.c_uint64(0)
+            evictions = ctypes.c_uint64(0)
+            uid = os.geteuid()
+
+            ok = self.lib.sim_perfmap_lru_alternating_test(
+                str(map_a).encode(), str(map_b).encode(), uid,
+                0x7F200020, 0x7F300040,
+                sym_a, sym_b, len(sym_a),
+                ctypes.byref(reloads), ctypes.byref(hits), ctypes.byref(evictions),
+            )
+            self.assertEqual(ok, 1)
+            self.assertEqual(sym_a.value.decode(), "service_a::handle_order")
+            self.assertEqual(sym_b.value.decode(), "service_b::encode_reply")
+            self.assertEqual(reloads.value, 2)
+            self.assertEqual(hits.value, 18)
+            self.assertEqual(evictions.value, 0)
+
+            ev_reloads = ctypes.c_uint64(0)
+            ev_count = ctypes.c_uint64(0)
+            ev_ok = self.lib.sim_perfmap_lru_eviction_test(
+                str(map_a).encode(), uid, 0x7F200020, 20,
+                ctypes.byref(ev_reloads), ctypes.byref(ev_count),
+            )
+            self.assertEqual(ev_ok, 1)
+            self.assertEqual(ev_reloads.value, 20)
+            self.assertEqual(ev_count.value, 4)
+
+    def test_t1_09_dual_ringbuf_events_and_pkt_events_isolation(self) -> None:
+        """Option 2: 64B telemetry lands in events (4 MiB) and 200B packets land strictly in pkt_events (1 MiB)."""
+        self.assertEqual(self.lib.sim_get_ringbuf_default_bytes(), 4 * 1024 * 1024)
+        self.assertEqual(self.lib.sim_get_pkt_ringbuf_default_bytes(), 1 * 1024 * 1024)
+
+        self.lib.sim_configure_runtime(2006, 8080, 1, 1)
+        self.lib.sim_set_packet_capture(1)
+        rc = self.lib.sim_tcp_v4_ingress_pipeline(
+            0x0100007F, 0x0100007F, 55001, 8080, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1,
+        )
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(self.lib.sim_pending_events_count(), 3)
+        self.assertGreaterEqual(self.lib.sim_pending_pkt_samples_count(), 1)
+        self.assertEqual(self.lib.sim_events_ringbuf_pkt_leak_count(), 0)
+        self.assertEqual(self.lib.sim_pkt_ringbuf_telemetry_leak_count(), 0)
+
+    def test_t1_10_daemon_multi_tu_zero_mutable_globals_contract(self) -> None:
+        """1-B & 2: daemon/ has zero mutable static globals and zero size-based ringbuf demux."""
+        daemon_dir = REPO_ROOT / "daemon"
+        c_files = sorted(daemon_dir.glob("*.c"))
+        self.assertGreaterEqual(len(c_files), 18)
+
+        mutable_static_vars: list[str] = []
+        for path in [*sorted(daemon_dir.glob("*.h")), *c_files]:
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if not line.startswith("static "):
+                    continue
+                if "(" in line or line.startswith(("static const ", "static inline ")):
+                    continue
+                if line.rstrip().endswith(";"):
+                    mutable_static_vars.append(f"{path.name}:{lineno}: {line}")
+        self.assertEqual(mutable_static_vars, [])
+
+        event_c = (daemon_dir / "daemon_fmt_event.c").read_text(encoding="utf-8")
+        self.assertNotIn("sizeof(struct kray_pkt_sample_t)", event_c)
+        self.assertIn("handle_telemetry_event", event_c)
+
+        daemon_main = (daemon_dir / "tracer_daemon.c").read_text(encoding="utf-8")
+        self.assertIn("ring_buffer__new(", daemon_main)
+        self.assertIn("ring_buffer__add(", daemon_main)
+        self.assertIn("volatile sig_atomic_t g_kray_exiting = 0;", daemon_main)
 
 
 if __name__ == "__main__":

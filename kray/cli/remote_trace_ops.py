@@ -81,10 +81,11 @@ def _ensure_remote_binaries(json_mode: bool) -> None:
     clamp_future_mtimes()
     daemon_bin = Path("./tracer_daemon")
     src_deps = [
-        Path("daemon/tracer_daemon.c"),
         Path("progs/kray_common.h"),
         Path("progs/kray_bpf_core_compat.h"),
+        *Path("daemon").glob("*.c"),
         *Path("daemon").glob("*.h"),
+        *Path("progs").glob("*.h"),
         *Path("progs").glob("*.bpf.c"),
     ]
     needs_build = (not daemon_bin.exists()) or any(

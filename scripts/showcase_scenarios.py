@@ -116,7 +116,7 @@ SCENARIO_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "category": "proto-cli",
         "category_label": "셀프테스트 · 프로토콜",
         "title": "네이티브 C 7계층 BPF 검증기 셀프테스트 (7/7 PASS) 및 오프라인 프로토콜 해부",
-        "summary": "Rocky Linux 9.8 커널에서 54개 BPF 프로그램과 27개 맵의 실제 검증기·맵 공유를 점검하는 test_progs all(7/7)과, 커널 없이 동작하는 22종 핵심(30종 카탈로그) 프로토콜 JSON 파이프를 함께 실증합니다.",
+        "summary": "Rocky Linux 9.8 커널에서 54개 BPF 프로그램과 28개 맵의 실제 검증기·맵 공유를 점검하는 test_progs all(7/7)과, 커널 없이 동작하는 22종 핵심(30종 카탈로그) 프로토콜 JSON 파이프를 함께 실증합니다.",
         "tools": ["sudo ./test_progs all", "kray proto list --json", "kray proto inspect http2"],
         "command": "ssh -o LogLevel=ERROR ebpf-wire-to-code-tracer 'cd ~/ebpf-wire-to-code-tracer && sudo ./test_progs all' | tail -n 14",
         "followup_command": "kray proto list --json | jq '{tool, verdict, total: .summary.total, sample: [.items[:3][] | {id, name, osi}]}' && kray proto inspect http2 | head -n 10",

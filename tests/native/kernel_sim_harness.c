@@ -30,6 +30,9 @@ void sim_reset_all(void)
     memset(__sim_store_sock_req_map, 0, sizeof(__sim_store_sock_req_map));
     memset(__sim_store_sock_role_map, 0, sizeof(__sim_store_sock_role_map));
     memset(__sim_rb_buf_events, 0, sizeof(__sim_rb_buf_events));
+    memset(__sim_rb_pkt_buf_events, 0, sizeof(__sim_rb_pkt_buf_events));
+    memset(__sim_rb_buf_pkt_events, 0, sizeof(__sim_rb_buf_pkt_events));
+    memset(__sim_rb_pkt_buf_pkt_events, 0, sizeof(__sim_rb_pkt_buf_pkt_events));
     memset(__sim_arr_drop_cnt_map, 0, sizeof(__sim_arr_drop_cnt_map));
     memset(__sim_arr_uprobe_rate_limit_map, 0, sizeof(__sim_arr_uprobe_rate_limit_map));
     memset(__sim_percpu_arr_kprobe_recursion_guard, 0, sizeof(__sim_percpu_arr_kprobe_recursion_guard));
@@ -77,10 +80,14 @@ void sim_reset_all(void)
     __sim_is_lru_tid_inflight_map    = 1;
     __sim_is_lru_req_async_meta_map  = 1;
 
-    __sim_rb_write_events     = 0;
-    __sim_rb_read_events      = 0;
-    __sim_rb_pkt_write_events = 0;
-    __sim_rb_pkt_read_events  = 0;
+    __sim_rb_write_events         = 0;
+    __sim_rb_read_events          = 0;
+    __sim_rb_pkt_write_events     = 0;
+    __sim_rb_pkt_read_events      = 0;
+    __sim_rb_write_pkt_events     = 0;
+    __sim_rb_read_pkt_events      = 0;
+    __sim_rb_pkt_write_pkt_events = 0;
+    __sim_rb_pkt_read_pkt_events  = 0;
     g_sim_clock_ns        = 1000000000ULL;
     g_sim_clock_step_ns   = 1000;
     g_sim_attach_cookie   = 0ULL;
@@ -148,22 +155,37 @@ u32 sim_pending_events_count(void)
 
 u32 sim_pending_pkt_samples_count(void)
 {
-    return __sim_rb_pkt_write_events - __sim_rb_pkt_read_events;
+    return __sim_rb_pkt_write_pkt_events - __sim_rb_pkt_read_pkt_events;
 }
 
 int sim_pop_pkt_sample(struct kray_pkt_sample_t *out)
 {
-    if (!out || __sim_rb_pkt_read_events == __sim_rb_pkt_write_events)
+    if (!out || __sim_rb_pkt_read_pkt_events == __sim_rb_pkt_write_pkt_events)
         return 0;
-    u32 idx = __sim_rb_pkt_read_events % 256;
-    memcpy(out, __sim_rb_pkt_buf_events[idx], sizeof(*out));
-    __sim_rb_pkt_read_events++;
+    u32 idx = __sim_rb_pkt_read_pkt_events % 256;
+    memcpy(out, __sim_rb_pkt_buf_pkt_events[idx], sizeof(*out));
+    __sim_rb_pkt_read_pkt_events++;
     return 1;
 }
 
 u32 sim_get_ringbuf_default_bytes(void)
 {
     return __sim_rb_default_bytes_events;
+}
+
+u32 sim_get_pkt_ringbuf_default_bytes(void)
+{
+    return __sim_rb_default_bytes_pkt_events;
+}
+
+u32 sim_events_ringbuf_pkt_leak_count(void)
+{
+    return __sim_rb_pkt_write_events - __sim_rb_pkt_read_events;
+}
+
+u32 sim_pkt_ringbuf_telemetry_leak_count(void)
+{
+    return __sim_rb_write_pkt_events - __sim_rb_read_pkt_events;
 }
 
 int sim_pop_event(struct kray_event_t *out_ev)
@@ -1417,6 +1439,55 @@ int sim_perfmap_parse_nspid(const char *status_text, u32 *out_ns_pid)
     if (out_ns_pid)
         *out_ns_pid = ns_pid;
     return 1;
+}
+
+int sim_perfmap_lru_alternating_test(
+    const char *path_a, const char *path_b, u32 uid, u64 ip_a, u64 ip_b,
+    char *out_sym_a, char *out_sym_b, size_t out_sz,
+    u64 *out_reloads, u64 *out_hits, u64 *out_evictions)
+{
+    struct kray_perfmap_lru_t lru;
+    kray_perfmap_lru_init(&lru);
+    int all_ok = 1;
+    for (int iter = 0; iter < 10; iter++) {
+        if (!kray_perfmap_lru_load_path(&lru, 1001U, path_a, uid, 0) ||
+            !kray_perfmap_lru_lookup(&lru, 1001U, ip_a, out_sym_a, out_sz)) {
+            all_ok = 0;
+            break;
+        }
+        if (!kray_perfmap_lru_load_path(&lru, 1002U, path_b, uid, 0) ||
+            !kray_perfmap_lru_lookup(&lru, 1002U, ip_b, out_sym_b, out_sz)) {
+            all_ok = 0;
+            break;
+        }
+    }
+    if (out_reloads)   *out_reloads   = lru.reload_count;
+    if (out_hits)      *out_hits      = lru.cache_hit_count;
+    if (out_evictions) *out_evictions = lru.eviction_count;
+    kray_perfmap_lru_destroy(&lru);
+    return all_ok;
+}
+
+int sim_perfmap_lru_eviction_test(
+    const char *path_a, u32 uid, u64 ip_a, u32 total_pids,
+    u64 *out_reloads, u64 *out_evictions)
+{
+    struct kray_perfmap_lru_t lru;
+    kray_perfmap_lru_init(&lru);
+    int all_ok = 1;
+    char sym_buf[KRAY_PERFMAP_SYM_MAX] = {0};
+    for (u32 idx = 0; idx < total_pids; idx++) {
+        const u32 pid = 2000U + idx;
+        if (!kray_perfmap_lru_load_path(&lru, pid, path_a, uid, 0) ||
+            !kray_perfmap_lru_lookup(&lru, pid, ip_a, sym_buf, sizeof(sym_buf))) {
+            all_ok = 0;
+            break;
+        }
+    }
+    if (out_reloads)   *out_reloads   = lru.reload_count;
+    if (out_evictions) *out_evictions = lru.eviction_count;
+    kray_perfmap_lru_destroy(&lru);
+    return all_ok;
 }
 
 static void sim_init_tcp_sock(

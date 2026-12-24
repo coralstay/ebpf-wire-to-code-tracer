@@ -2,7 +2,7 @@
 
 > **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 최상단 실행 환경 및 `M:N` 미지원 한계 명시, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · 네이티브 C · Python · `100`개 시나리오 · `7`계층 셀프테스트), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`개 시나리오(모의 서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 탐색기, 3단계(`이론 → 사용하기 → 제작하기`) 학습 문서 뷰어를 제공합니다.
 >
-> **정본 코드 기준 (`v2.0.4` · `GPL-2.0-only`)**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` `6`개 커널 마이크로 모듈(`54`개 프로그램) · `27`개 커널 맵(`ADR-02 Phase 1` `tid_inflight_map`·`req_async_meta_map`·`user_stack_map` 포함) · `GNU C Library (glibc 2.34+)` C 데몬 · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `DRAFT-4` `kray snapshot`(`R_net`·`R_tail`·`R_verdict`) · `100`개 검증 시나리오 · `6`단계 비모의 미니 서버 종단 간 게이트 · 전수 검증 근거 허브([`references/README.md`](../references/README.md)) · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
+> **정본 코드 기준 (`v2.0.4` · `GPL-2.0-only`)**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` `6`개 커널 마이크로 모듈(`54`개 프로그램) · `28`개 커널 맵(이중 링버퍼 `events` 4MiB + `pkt_events` 1MiB · `ADR-02 Phase 1` `tid_inflight_map`·`req_async_meta_map`·`user_stack_map` 포함) · `GNU C Library (glibc 2.34+)` 멀티 번역 단위 C 데몬(`19` `.c` + `11` `.h`, 가변 정적 전역 `0`개) · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `DRAFT-4` `kray snapshot`(`R_net`·`R_tail`·`R_verdict`) · `100`개 검증 시나리오 · `6`단계 비모의 미니 서버 종단 간 게이트 · 전수 검증 근거 허브([`references/README.md`](../references/README.md)) · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
 
 ---
 
@@ -14,8 +14,8 @@
 
 | 장 | 문서 | 핵심 내용 |
 | :-: | :--- | :--- |
-| **01** | [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 210개 파일 전체 지도](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 출발점, 패킷 8구간 계측 여정, `210`개 실행·테스트 파일(`progs/` 29 · `daemon/` 21 · `kray/` 96 + `bin/kray`), 적용 경계 |
-| **02** | [[이론 02] 패킷 입구(L2)부터 출구(Egress)까지의 문맥 인계와 바이너리 정본 규격](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `27`맵, `L2 -> Egress` 문맥 인계(`60초` TTL · `M:N` 소켓 귀속 · 꼬리 스택), `64 B`·`200 B` 정본 규격 |
+| **01** | [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 219개 파일 전체 지도](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 출발점, 패킷 8구간 계측 여정, `219`개 실행·테스트 파일(`progs/` 29 · `daemon/` 30 · `kray/` 96 + `bin/kray`), 적용 경계 |
+| **02** | [[이론 02] 패킷 입구(L2)부터 출구(Egress)까지의 문맥 인계와 바이너리 정본 규격](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `28`맵(이중 링버퍼 `events` + `pkt_events`), `L2 -> Egress` 문맥 인계(`60초` TTL · `M:N` 소켓 귀속 · 꼬리 스택), `64 B`·`200 B` 정본 규격 |
 | **03** | [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](learning/03_theory_always_on_arm64_and_postmortems.md) | `7×32` `log2` 히스토그램, 전역 약결합(`weak`) 서브프로그램과 정렬 쓰기, `GNU C Library (glibc 2.34+)`, `r2048`·ARM64 `.eh_frame`·`cgroup v2`, 5대 결함 교훈 |
 
 ### Stage 2 · 사용하기 (`04` ➔ `06`)
@@ -30,9 +30,9 @@
 
 | 장 | 문서 | 핵심 제작 실습 |
 | :-: | :--- | :--- |
-| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + 공통 헤더 10개 + 패킷 경로(`L2 -> L7`) `progs/` 29개 C17 파일(`6,461`줄, 파일당 `<= 399`줄 · 전방 선언 · CC `<= 18`), `progs/Makefile` |
-| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 데몬 21개 파일과 하네스 따라치기](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 21개 C17 파일(`4,960`줄, 파일당 `<= 393`줄 · `main()` 최상단 전방 선언 · perf-map · CC `<= 15`), `glibc 2.34+` 빌드, `tests/native/` 5파일 |
-| **09** | [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 210개 파일) 따라치기](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 96 `.py` + `bin/kray`(`97`파일 · `27,307`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 11개 + `playground/` 5개 + `tests/` 16개(`FF-10 <= 400`줄 포함) |
+| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + 공통 헤더 10개 + 패킷 경로(`L2 -> L7`) `progs/` 29개 C17 파일(`6,483`줄, 파일당 `<= 379`줄 · 28맵 · 전방 선언 · CC `<= 18`), `progs/Makefile` |
+| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 30개 C17 파일(`11` 헤더 + `19` `.c`, `5,649`줄, 파일당 `<= 386`줄 · `kray_daemon_ctx` · 16슬롯 LRU perf-map · 이중 링버퍼 `ring_buffer__add`), `glibc 2.34+` 빌드, `tests/native/` 5파일 |
+| **09** | [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 96 `.py` + `bin/kray`(`97`파일 · `27,323`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 11개 + `playground/` 5개 + `tests/` 16개(`FF-10 <= 400`줄 포함) |
 
 ---
 

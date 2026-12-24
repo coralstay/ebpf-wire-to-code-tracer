@@ -1,19 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * daemon/daemon_fmt_summary.h — Diagnostic Verdict, Always-On Histogram & Prometheus
+ * daemon/daemon_fmt_summary.c — Diagnostic Verdict, Always-On Histogram & Prometheus
  * ==============================================================================
- * Modern C17 module (forward-declared top-down layout):
+ * Modern C17 translation unit (forward-declared top-down layout):
  *   Public session-end reporters first (print_production_diagnostic_summary,
  *   print_always_on_kernel_histogram, kray_export_prometheus_metrics), followed
  *   by per-CPU BPF map aggregation and table formatting helpers.
  * ==============================================================================
  */
-#ifndef KRAY_DAEMON_FMT_SUMMARY_H
-#define KRAY_DAEMON_FMT_SUMMARY_H
-
-#include "daemon_fmt_labels.h"
-#include "daemon_hist.h"
+#include "daemon/daemon_formatter.h"
+#include "daemon/daemon_hist.h"
 
 /* Forward declarations (top-down stepdown order) */
 static void kray_read_always_on_stats(
@@ -26,9 +23,10 @@ static void kray_print_always_on_hist_table(
 static void kray_export_prometheus_always_on_section(
     FILE *fp, int hist_map_fd, int stats_map_fd);
 
-static void print_production_diagnostic_summary(void)
+void print_production_diagnostic_summary(const struct kray_daemon_ctx *daemon_ctx)
 {
-    if (config.json_output || s_emitted_event_count == 0)
+    const struct kray_daemon_counters *cnt = &daemon_ctx->counters;
+    if (daemon_ctx->cfg.json_output || cnt->emitted_event_count == 0)
         return;
 
     uint8_t bottleneck_slot = 0;
@@ -38,27 +36,28 @@ static void print_production_diagnostic_summary(void)
     fprintf(stderr, "================================================================================\n");
     fprintf(stderr, " [PRODUCTION DIAGNOSTIC SUMMARY & BOTTLENECK VERDICT]\n");
     fprintf(stderr, " Total Captured Events: %llu | SKB Drops: %llu | TCP Retransmits: %llu | RingBuf Drops: %u\n",
-            (unsigned long long)s_emitted_event_count,
-            (unsigned long long)s_skb_drop_events,
-            (unsigned long long)s_tcp_retrans_events,
-            s_telemetry_drop_counter);
+            (unsigned long long)cnt->emitted_event_count,
+            (unsigned long long)cnt->skb_drop_events,
+            (unsigned long long)cnt->tcp_retrans_events,
+            cnt->telemetry_drop_counter);
     fprintf(stderr, "--------------------------------------------------------------------------------\n");
     fprintf(stderr, " %-36s | %8s | %12s | %12s\n", "OSI Layer Stage", "Events", "Avg (us)", "Max (us)");
     fprintf(stderr, "--------------------------------------------------------------------------------\n");
 
     for (uint8_t slot = 2; slot <= KRAY_STAT_SLOT_APP_GAP; slot++) {
-        if (s_layer_stats[slot].count == 0)
+        const struct kray_layer_stats *slot_stats = &daemon_ctx->layer_stats[slot];
+        if (slot_stats->count == 0)
             continue;
-        const double avg_us = ((double)s_layer_stats[slot].sum_ns / (double)s_layer_stats[slot].count) / 1000.0;
-        const double max_us = (double)s_layer_stats[slot].max_ns / 1000.0;
+        const double avg_us = ((double)slot_stats->sum_ns / (double)slot_stats->count) / 1000.0;
+        const double max_us = (double)slot_stats->max_ns / 1000.0;
         fprintf(stderr, " %-36s | %8llu | %12.2f | %12.2f\n",
                 osi_layer_title(slot),
-                (unsigned long long)s_layer_stats[slot].count,
+                (unsigned long long)slot_stats->count,
                 avg_us, max_us);
-        if (bottleneck_slot == 0 || s_layer_stats[slot].max_ns > bottleneck_max_ns) {
-            bottleneck_max_ns = s_layer_stats[slot].max_ns;
+        if (bottleneck_slot == 0 || slot_stats->max_ns > bottleneck_max_ns) {
+            bottleneck_max_ns = slot_stats->max_ns;
             bottleneck_slot = slot;
-            bottleneck_req_id = s_layer_stats[slot].max_req_id;
+            bottleneck_req_id = slot_stats->max_req_id;
         }
     }
 
@@ -72,9 +71,10 @@ static void print_production_diagnostic_summary(void)
     fprintf(stderr, "================================================================================\n");
 }
 
-static void print_always_on_kernel_histogram(int hist_map_fd, int stats_map_fd)
+void print_always_on_kernel_histogram(
+    const struct kray_daemon_ctx *daemon_ctx, int hist_map_fd, int stats_map_fd)
 {
-    if (!config.always_on || hist_map_fd < 0)
+    if (!daemon_ctx->cfg.always_on || hist_map_fd < 0)
         return;
 
     const int ncpus = libbpf_num_possible_cpus();
@@ -96,10 +96,10 @@ static void print_always_on_kernel_histogram(int hist_map_fd, int stats_map_fd)
     }
     free(percpu_h);
 
-    if (config.json_output) {
+    if (daemon_ctx->cfg.json_output) {
         char json_line[4096] = {0};
         const int written = kray_hist_format_json_line(
-            json_line, sizeof(json_line), config.min_latency_ns, &tot_stats, agg);
+            json_line, sizeof(json_line), daemon_ctx->cfg.min_latency_ns, &tot_stats, agg);
         if (written > 0) {
             fputs(json_line, stdout);
             fputc('\n', stdout);
@@ -108,11 +108,14 @@ static void print_always_on_kernel_histogram(int hist_map_fd, int stats_map_fd)
         return;
     }
 
-    kray_print_always_on_hist_table(stderr, config.min_latency_ns, &tot_stats, agg);
+    kray_print_always_on_hist_table(stderr, daemon_ctx->cfg.min_latency_ns, &tot_stats, agg);
 }
 
-static void kray_export_prometheus_metrics(
-    const char *metrics_path, int hist_map_fd, int stats_map_fd)
+void kray_export_prometheus_metrics(
+    const struct kray_daemon_ctx *daemon_ctx,
+    const char *metrics_path,
+    int hist_map_fd,
+    int stats_map_fd)
 {
     if (!metrics_path || metrics_path[0] == '\0')
         return;
@@ -132,20 +135,21 @@ static void kray_export_prometheus_metrics(
         return;
     }
 
+    const struct kray_daemon_counters *cnt = &daemon_ctx->counters;
     fprintf(fp, "# HELP kray_telemetry_events_total Total telemetry events emitted by tracer_daemon\n");
     fprintf(fp, "# TYPE kray_telemetry_events_total counter\n");
-    fprintf(fp, "kray_telemetry_events_total %llu\n", (unsigned long long)s_emitted_event_count);
+    fprintf(fp, "kray_telemetry_events_total %llu\n", (unsigned long long)cnt->emitted_event_count);
     fprintf(fp, "# HELP kray_ringbuf_drops_total Total BPF ringbuffer drops observed\n");
     fprintf(fp, "# TYPE kray_ringbuf_drops_total counter\n");
-    fprintf(fp, "kray_ringbuf_drops_total %u\n", s_telemetry_drop_counter);
+    fprintf(fp, "kray_ringbuf_drops_total %u\n", cnt->telemetry_drop_counter);
     fprintf(fp, "# HELP kray_skb_drops_total Total kernel SKB drop events observed\n");
     fprintf(fp, "# TYPE kray_skb_drops_total counter\n");
-    fprintf(fp, "kray_skb_drops_total %llu\n", (unsigned long long)s_skb_drop_events);
+    fprintf(fp, "kray_skb_drops_total %llu\n", (unsigned long long)cnt->skb_drop_events);
     fprintf(fp, "# HELP kray_tcp_retransmits_total Total TCP retransmit events observed\n");
     fprintf(fp, "# TYPE kray_tcp_retransmits_total counter\n");
-    fprintf(fp, "kray_tcp_retransmits_total %llu\n", (unsigned long long)s_tcp_retrans_events);
+    fprintf(fp, "kray_tcp_retransmits_total %llu\n", (unsigned long long)cnt->tcp_retrans_events);
 
-    if (config.always_on && hist_map_fd >= 0)
+    if (daemon_ctx->cfg.always_on && hist_map_fd >= 0)
         kray_export_prometheus_always_on_section(fp, hist_map_fd, stats_map_fd);
 
     const int close_rc = fclose(fp);
@@ -169,8 +173,8 @@ static void kray_read_always_on_stats(
     uint32_t zero = 0;
     if (bpf_map_lookup_elem(stats_map_fd, &zero, percpu_st) == 0) {
         for (int cpu = 0; cpu < ncpus; cpu++) {
-            tot_stats->total_observed    += percpu_st[cpu].total_observed;
-            tot_stats->suppressed_events += percpu_st[cpu].suppressed_events;
+            tot_stats->total_observed       += percpu_st[cpu].total_observed;
+            tot_stats->suppressed_events    += percpu_st[cpu].suppressed_events;
             tot_stats->exemplar_emitted     += percpu_st[cpu].exemplar_emitted;
             tot_stats->anomaly_emitted      += percpu_st[cpu].anomaly_emitted;
             tot_stats->stack_capture_errors += percpu_st[cpu].stack_capture_errors;
@@ -186,7 +190,8 @@ static void kray_print_always_on_hist_table(
     const struct kray_layer_hist_t agg[KRAY_HIST_LAYERS])
 {
     const double sup_pct = (tot_stats->total_observed > 0)
-                               ? (100.0 * (double)tot_stats->suppressed_events / (double)tot_stats->total_observed)
+                               ? (100.0 * (double)tot_stats->suppressed_events /
+                                  (double)tot_stats->total_observed)
                                : 0.0;
 
     fprintf(out, "================================================================================\n");
@@ -229,7 +234,8 @@ static void kray_export_prometheus_always_on_section(
     fprintf(fp, "kray_always_on_observed_total %llu\n", (unsigned long long)tot_stats.total_observed);
     fprintf(fp, "# HELP kray_always_on_suppressed_total Total fast events suppressed in-kernel\n");
     fprintf(fp, "# TYPE kray_always_on_suppressed_total counter\n");
-    fprintf(fp, "kray_always_on_suppressed_total %llu\n", (unsigned long long)tot_stats.suppressed_events);
+    fprintf(fp, "kray_always_on_suppressed_total %llu\n",
+            (unsigned long long)tot_stats.suppressed_events);
 
     struct kray_layer_hist_t *percpu_h = calloc((size_t)ncpus, sizeof(*percpu_h));
     if (!percpu_h)
@@ -252,5 +258,3 @@ static void kray_export_prometheus_always_on_section(
     }
     free(percpu_h);
 }
-
-#endif /* KRAY_DAEMON_FMT_SUMMARY_H */

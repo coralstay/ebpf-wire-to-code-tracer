@@ -162,9 +162,16 @@ def remote_build() -> int:
         "-Wl,-z,noexecstack",
         "-Wl,-z,relro,-z,now",
     ]
-    subprocess.run(["gcc", "-std=gnu11", "-O2", "-Wall", "-Werror", "-I.", "-fPIC", "-shared", "tests/native/kernel_sim_harness.c", "-o", "libtracer_kernel_sim.so"], check=True)
-    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", "tests/native/test_progs.c", "-lbpf", "-lelf", "-lz", "-o", "test_progs"], check=True)
-    subprocess.run(["gcc", "-O2", "-g", "-Wall", "-Werror", "-I.", *hardening_flags, "daemon/tracer_daemon.c", "-lbpf", "-lelf", "-lz", "-o", "tracer_daemon"], check=True)
+    daemon_c_files = sorted(str(p) for p in Path("daemon").glob("*.c"))
+    sim_c_files = [
+        "tests/native/kernel_sim_harness.c",
+        "daemon/daemon_perfmap_parse.c",
+        "daemon/daemon_perfmap.c",
+        "daemon/daemon_perfmap_lru.c",
+    ]
+    subprocess.run(["gcc", "-std=gnu17", "-O2", "-Wall", "-Werror", "-I.", "-fPIC", "-shared", *sim_c_files, "-o", "libtracer_kernel_sim.so"], check=True)
+    subprocess.run(["gcc", "-std=gnu17", "-O2", "-g", "-Wall", "-Werror", "-I.", "tests/native/test_progs.c", "-lbpf", "-lelf", "-lz", "-o", "test_progs"], check=True)
+    subprocess.run(["gcc", "-std=gnu17", "-O2", "-g", "-Wall", "-Werror", "-I.", *hardening_flags, *daemon_c_files, "-lbpf", "-lelf", "-lz", "-o", "tracer_daemon"], check=True)
     subprocess.run(["g++", "-std=c++17", "-O0", "-g", "-Wall", "-Werror", "-fno-inline", "-fno-omit-frame-pointer", "-fPIC", "-shared", "tests/native/libcrypto_mock.cpp", "-o", "libcrypto_mock.so"], check=True)
     subprocess.run(["strip", "-x", "libcrypto_mock.so"], check=True)
     subprocess.run(["g++", "-std=c++17", "-O0", "-g", "-Wall", "-Werror", "-fno-inline", "-fno-omit-frame-pointer", "-pthread", "tests/native/mock_server.cpp", "-ldl", "-o", "mock_server"], check=True)

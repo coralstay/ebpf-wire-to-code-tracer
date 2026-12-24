@@ -51,7 +51,7 @@ _MEMLOCK_TARGET_MIB = 256.0
 _DEFAULT_ANCHOR_PATHS: dict[str, str] = {
     "daemon_rb": "daemon/tracer_daemon.c",
     "daemon_attach": "daemon/tracer_daemon.c",
-    "sweeper_kret": "daemon/daemon_sweeper.h",
+    "sweeper_kret": "daemon/daemon_sweeper.c",
     "common_rb": "progs/kray_common.h",
     "common_drop": "progs/kray_common.h",
     "bench_p1": "kray/sla/pillars.py",

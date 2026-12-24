@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * progs/kray_maps.h — 27 Shared BPF Map Declarations & Core Guard Helpers
+ * progs/kray_maps.h — 28 Shared BPF Map Declarations & Core Guard Helpers
  * ==============================================================================
  * Kernel / KRAY_USER_SIM only (omitted when KRAY_USER_DAEMON is defined).
- * Declares all 27 BPF maps in one Single Source of Truth, plus recursion and
+ * Declares all 28 BPF maps in one Single Source of Truth, plus recursion and
  * runtime pause/packet-capture/stack-capture flag checks, then includes:
  *   - progs/kray_pkt_sample.h   : Opt-in 200B wire/payload packet previews
  *   - progs/kray_sock_handoff.h : Filters, socket 4-tuple & 64-slot handoff ring
@@ -34,7 +34,8 @@ BPF_LRU_HASH(req_meta_map, u64, struct kray_flow_meta_t, 8192);
 BPF_LRU_HASH(flow_meta_map, struct kray_flow_tuple_t, struct kray_flow_meta_t, 8192);
 BPF_LRU_HASH(sock_req_map, u64, struct sock_req_state_t, 8192);
 BPF_LRU_HASH(sock_role_map, u64, u8, 8192);
-BPF_RINGBUF_OUTPUT(events, 1 << 10); /* 4 MiB default (1024 * 4096 B); override via --ringbuf-mb */
+BPF_RINGBUF_OUTPUT(events, 1 << 10); /* 4 MiB default (1024 * 4096 B) for 64B kray_event_t; override via --ringbuf-mb */
+BPF_RINGBUF_OUTPUT(pkt_events, 1 << 8); /* 1 MiB default (256 * 4096 B) for opt-in 200B kray_pkt_sample_t (-P) */
 BPF_ARRAY(drop_cnt_map, u64, 1);
 BPF_ARRAY(uprobe_rate_limit_map, struct uprobe_rate_limiter_t, 1);
 BPF_PERCPU_ARRAY(kprobe_recursion_guard, u32, 1);

@@ -47,6 +47,13 @@ def reset_cached_harness_lib() -> None:
         _C_HARNESS_LIB = None
 
 
+_PERFMAP_SIM_SOURCES: tuple[str, ...] = (
+    "daemon/daemon_perfmap_parse.c",
+    "daemon/daemon_perfmap.c",
+    "daemon/daemon_perfmap_lru.c",
+)
+
+
 def _needs_rebuild(lib_path: Path, harness_src: Path, kernel_src: Path) -> bool:
     if not lib_path.exists():
         return True
@@ -54,9 +61,8 @@ def _needs_rebuild(lib_path: Path, harness_src: Path, kernel_src: Path) -> bool:
         return False
     try:
         lib_mtime = lib_path.stat().st_mtime
-        if harness_src.stat().st_mtime > lib_mtime:
-            return True
-        return kernel_src.exists() and kernel_src.stat().st_mtime > lib_mtime
+        tracked_sources = [harness_src, kernel_src, *(ROOT_DIR / rel for rel in _PERFMAP_SIM_SOURCES)]
+        return any(src.exists() and src.stat().st_mtime > lib_mtime for src in tracked_sources)
     except OSError:
         return False
 
@@ -68,14 +74,16 @@ def _compile_harness_atomically(harness_src: Path, lib_path: Path) -> bool:
     temp_path = lib_path.parent / (
         f".{lib_path.stem}.tmp.{os.getpid()}.{threading.get_ident()}{suffix}"
     )
+    perfmap_sources = [str(ROOT_DIR / rel) for rel in _PERFMAP_SIM_SOURCES]
     build_cmd = [
         compiler_bin,
-        "-std=gnu11",
+        "-std=gnu17",
         "-O2",
         f"-I{ROOT_DIR}",
         "-fPIC",
         "-dynamiclib" if sys.platform == "darwin" else "-shared",
         str(harness_src),
+        *perfmap_sources,
         "-o",
         str(temp_path),
     ]
