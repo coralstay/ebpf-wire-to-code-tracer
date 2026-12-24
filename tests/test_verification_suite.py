@@ -119,19 +119,24 @@ def _import_tracer_agent():
     return tracer_agent
 
 
+def _collect_local_progs_source(path: Path, seen: set[Path], chunks: list[str]) -> None:
+    resolved = path.resolve()
+    if resolved in seen or not resolved.is_file():
+        return
+    seen.add(resolved)
+    text = resolved.read_text(encoding="utf-8")
+    chunks.append(text)
+    for match in re.finditer(r'^\s*#include\s+"([^"]+)"', text, re.MULTILINE):
+        inc_rel = match.group(1)
+        candidate = (ROOT_DIR / inc_rel) if inc_rel.startswith("progs/") else (resolved.parent / inc_rel)
+        if candidate.resolve().parent == (ROOT_DIR / "progs").resolve():
+            _collect_local_progs_source(candidate, seen, chunks)
+
+
 def _read_kernel_c_full_source() -> str:
-    """Read progs/tracer_kernel.c and expand #include \"progs/...\" and sibling progs/*.h headers."""
-    raw = KERNEL_C_PATH.read_text(encoding="utf-8")
-    chunks = [raw]
-    for m in re.finditer(r'^\s*#include\s+"(progs/[^"]+)"', raw, re.MULTILINE):
-        inc_p = ROOT_DIR / m.group(1)
-        if inc_p.exists():
-            sub_txt = inc_p.read_text(encoding="utf-8")
-            chunks.append(sub_txt)
-            for sm in re.finditer(r'^\s*#include\s+"(kray_[^"]+\.h)"', sub_txt, re.MULTILINE):
-                sub_h = inc_p.parent / sm.group(1)
-                if sub_h.exists():
-                    chunks.append(sub_h.read_text(encoding="utf-8"))
+    """Read progs/tracer_kernel.c and recursively expand sibling progs/*.h and progs/*.bpf.c files."""
+    chunks: list[str] = []
+    _collect_local_progs_source(KERNEL_C_PATH, set(), chunks)
     return "\n".join(chunks)
 
 

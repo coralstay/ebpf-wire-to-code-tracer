@@ -21,7 +21,7 @@ VMLINUX_DIR := $(ROOT_DIR)
 endif
 VMLINUX_H := $(VMLINUX_DIR)/vmlinux.h
 
-BPF_CFLAGS := -target bpf -mcpu=v3 $(TARGET_ARCH) -DKRAY_BPF_CORE -O2 -g \
+BPF_CFLAGS := -target bpf -std=gnu17 -mcpu=v3 $(TARGET_ARCH) -DKRAY_BPF_CORE -O2 -g \
               -I$(ROOT_DIR) -I$(VMLINUX_DIR) $(BPF_EXTRA_CFLAGS) -Wframe-larger-than=320 -Wall -Werror
 
 SRCS := tracer_l2_xdp.bpf.c tracer_l3_ip.bpf.c tracer_l4_tcp.bpf.c tracer_l5_syscall.bpf.c tracer_l6_sched.bpf.c tracer_l7_uprobe.bpf.c
@@ -52,7 +52,7 @@ tracer_modular_combined.bpf.o: $(OBJS)
 		$(BPFTOOL) gen object $@ $(OBJS) && echo "Linked combined modular BPF object: $@"; \
 	fi
 
-HEADERS := kray_common.h kray_abi.h kray_maps.h kray_always_on.h kray_bpf_core_compat.h
+HEADERS := $(filter-out %.skel.h,$(wildcard *.h))
 
 %.bpf.o: %.bpf.c $(HEADERS) $(VMLINUX_H)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
