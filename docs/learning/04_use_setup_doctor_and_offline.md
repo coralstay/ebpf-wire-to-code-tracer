@@ -87,4 +87,6 @@ kray trace -p 8080 --proto tcp
 echo "exit_code=$?"
 ```
 
+- **4장 자가 점검 질문**: (1) `kray doctor`가 `Status: READY`를 출력해도 본문에서 별도로 확인해야 하는 경고 항목 3가지는 무엇인가? (2) `kray proto inspect`와 `kray trace -P`의 실행 대상 차이는 무엇인가? (3) `kray trace -p 8080 --proto tcp`가 종료 코드 `64`(`EX_USAGE`)로 즉시 종료되어야 하는 이유는 무엇인가?
+
 다음 [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](05_use_live_runtimes_node_jvm_py_c.md)에서는 모의 서버 없이 직접 띄운 4개 언어 서버에 패킷을 흘려보내고 커널 지연과 입출력 와이어 바이트를 직접 읽습니다.
