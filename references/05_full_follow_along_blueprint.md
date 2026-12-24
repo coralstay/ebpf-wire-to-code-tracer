@@ -195,7 +195,7 @@ updated_date: '2026-12-24'
 | 149 | [`kray/__main__.py`](../kray/__main__.py) | 25 | `python3 -m kray` 모듈 실행 진입점 | `kray_main.py` | `python3 -B -m kray --version` |
 | 150 | [`bin/kray`](../bin/kray) | 40 | sys.dont_write_bytecode=True를 설정해 kray.cli.kray_main을 호출하는 진입점 | `kray_main.py` | `python3 -B bin/kray --version` |
 
-## Phase 5 · 스크립트·웹 자산·VHS 녹화·원전 동기화·지속적 통합 및 릴리스 (`scripts/` 9개 · `docs/` 웹 · `tapes/` · `ref/sync_ref.py` · `.github/workflows/`) (30파일 · 10,495줄)
+## Phase 5 · 스크립트·웹 자산·VHS 녹화·원전 동기화·지속적 통합 및 릴리스 (`scripts/` 9개 · `docs/` 웹 · `tapes/` · `ref/sync_ref.py` · `.github/workflows/`) (30파일 · 10,504줄)
 
 학습서 9장 Stage 9 대응. 정적 웹 자산과 `tapes/_common.tape` -> `tapes/01..08*.tape`를 `scripts/build_site.py`보다 먼저 배치했으며, 실커널 9종 패킷 검증기 `scripts/verify_live_kernel_packets.py`와 지속적 통합 워크플로 `.github/workflows/ci.yml`을 포함합니다.
 
@@ -227,7 +227,7 @@ updated_date: '2026-12-24'
 | 174 | [`ref/sync_ref.py`](../ref/sync_ref.py) | 729 | 116건 외부 공식 원전(ref/sources.tsv) 오프라인 동기화·검색·점검 CLI | 없음 (리프) | `python3 -B ref/sync_ref.py status` |
 | 175 | [`install.sh`](../install.sh) | 673 | 불변 태그 고정 SHA-256 검증 원격/로컬 설치·제거 부트스트랩 셸 스크립트 | 없음 (리프) | `sh -n install.sh` (Phase 7 `test_cli_installable.py`) |
 | 176 | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | 431 | Rocky Linux 9 glibc 멀티 아키텍처 빌드·배포판 매트릭스·SLSA 릴리스 워크플로 | 없음 (리프) | `test -s .github/workflows/release.yml` (Phase 7 `test_cli_installable.py`) |
-| 177 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | 66 | 오프라인 단위·변이·적합성(FF-01..10)·Ruff·ShellCheck·정적 쇼케이스 지속적 통합 워크플로 | 없음 (리프) | `test -s .github/workflows/ci.yml` |
+| 177 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | 75 | 오프라인 단위·변이·적합성(FF-01..10)·Ruff·ShellCheck·정적 쇼케이스 지속적 통합 워크플로 | 없음 (리프) | `test -s .github/workflows/ci.yml` |
 | 178 | [`.source-header.json`](../.source-header.json) | 29 | 저장소 소스·문서 4절 주석 형식(source-header lint) 규칙 설정 | 없음 (리프) | `python3 -B -m json.tool .source-header.json >/dev/null` |
 | 179 | [`.tool-versions`](../.tool-versions) | 4 | asdf/mise 런타임 버전 고정 설정 파일 | 없음 (리프) | `test -s .tool-versions` |
 | 180 | [`tests/e2e_tapes/real_usage_ebpf.tape`](../tests/e2e_tapes/real_usage_ebpf.tape) | 28 | 비모의 6단계 실사용 종단 간 검증 VHS 녹화 선언 스크립트 | 없음 (리프) | `test -s tests/e2e_tapes/real_usage_ebpf.tape` (`verify_real_usage_e2e.py --record-vhs` 템플릿) |
@@ -268,4 +268,4 @@ updated_date: '2026-12-24'
 
 ---
 
-**전체 합계**: `200`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `71,971`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건).
+**전체 합계**: `200`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `71,980`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건).
