@@ -1,17 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * daemon/daemon_fmt_packet.h — Opt-In 200-Byte Live Packet Sample Formatter
+ * daemon/daemon_fmt_packet.c — Dedicated pkt_events 200B RingBuf Consumer
  * ==============================================================================
- * Modern C17 module (forward-declared top-down layout):
- *   Public entrypoint first (handle_pkt_sample), followed by hex/ASCII and
- *   encapsulation/protocol string helpers.
+ * Modern C17 translation unit (forward-declared top-down layout):
+ *   Registered via ring_buffer__add() on __bpf_rb_pkt_events so 200-byte packet
+ *   samples are dispatched directly without size-based demux on the primary
+ *   64-byte events ring buffer.
  * ==============================================================================
  */
-#ifndef KRAY_DAEMON_FMT_PACKET_H
-#define KRAY_DAEMON_FMT_PACKET_H
-
-#include "daemon_fmt_labels.h"
+#include "daemon/daemon_formatter.h"
 
 /* Forward declarations (top-down stepdown order) */
 static void emit_pkt_sample_text(
@@ -27,9 +25,24 @@ static void encode_hex_bytes(const uint8_t *src, uint16_t len, char *out_hex);
 static const char *pkt_encap_name(uint8_t encap);
 static const char *pkt_proto_name(uint8_t family, uint8_t proto);
 
-static void handle_pkt_sample(const struct kray_pkt_sample_t *pkt)
+int handle_packet_sample_event(void *ctx, void *data, size_t data_sz)
 {
-    if (!config.capture_packets)
+    struct kray_daemon_ctx *daemon_ctx = (struct kray_daemon_ctx *)ctx;
+    if (!daemon_ctx || data_sz < sizeof(struct kray_pkt_sample_t))
+        return 0;
+
+    /* ARM64 acquire fence before reading kernel-produced packet sample record */
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    const struct kray_pkt_sample_t *pkt = (const struct kray_pkt_sample_t *)data;
+    if (pkt->magic == KRAY_PKT_SAMPLE_MAGIC)
+        handle_pkt_sample(daemon_ctx, pkt);
+    return 0;
+}
+
+void handle_pkt_sample(
+    struct kray_daemon_ctx *daemon_ctx, const struct kray_pkt_sample_t *pkt)
+{
+    if (!daemon_ctx->cfg.capture_packets)
         return;
 
     uint16_t cap = pkt->cap_len;
@@ -38,11 +51,11 @@ static void handle_pkt_sample(const struct kray_pkt_sample_t *pkt)
     if (cap == 0)
         return;
 
-    s_captured_pkt_samples++;
+    daemon_ctx->counters.captured_pkt_samples++;
     char src_ip_str[INET6_ADDRSTRLEN] = "0.0.0.0";
     char dst_ip_str[INET6_ADDRSTRLEN] = "0.0.0.0";
-    format_kray_ip(pkt->src_ip, pkt->family, src_ip_str, sizeof(src_ip_str));
-    format_kray_ip(pkt->dst_ip, pkt->family, dst_ip_str, sizeof(dst_ip_str));
+    format_kray_ip(daemon_ctx, pkt->src_ip, pkt->family, src_ip_str, sizeof(src_ip_str));
+    format_kray_ip(daemon_ctx, pkt->dst_ip, pkt->family, dst_ip_str, sizeof(dst_ip_str));
 
     const char *dir_str   = (pkt->direction == KRAY_PKT_DIR_EGRESS) ? "OUT" : "IN";
     const char *encap_str = pkt_encap_name(pkt->encap);
@@ -51,7 +64,7 @@ static void handle_pkt_sample(const struct kray_pkt_sample_t *pkt)
     char hex_buf[KRAY_PKT_SAMPLE_MAX_BYTES * 2 + 1] = {0};
     encode_hex_bytes(pkt->data, cap, hex_buf);
 
-    if (config.json_output) {
+    if (daemon_ctx->cfg.json_output) {
         printf("{\"type\":\"packet_sample\",\"req_id\":\"0x%llx\",\"ts\":%llu,"
                "\"dir\":\"%s\",\"encap\":\"%s\",\"proto\":\"%s\",\"family\":%u,"
                "\"src_ip\":\"%s\",\"dst_ip\":\"%s\",\"src_port\":%u,\"dst_port\":%u,"
@@ -62,10 +75,11 @@ static void handle_pkt_sample(const struct kray_pkt_sample_t *pkt)
                src_ip_str, dst_ip_str, (unsigned int)pkt->src_port, (unsigned int)pkt->dst_port,
                (unsigned int)pkt->orig_len, (unsigned int)cap, hex_buf);
     } else {
-        emit_pkt_sample_text(pkt, cap, dir_str, encap_str, proto_str, src_ip_str, dst_ip_str, hex_buf);
+        emit_pkt_sample_text(
+            pkt, cap, dir_str, encap_str, proto_str, src_ip_str, dst_ip_str, hex_buf);
     }
     if (fflush(stdout) == EOF || ferror(stdout))
-        exiting = 1;
+        g_kray_exiting = 1;
 }
 
 static void emit_pkt_sample_text(
@@ -130,5 +144,3 @@ static const char *pkt_proto_name(uint8_t family, uint8_t proto)
     if (proto == PROTO_UNIX_TAG || family == KRAY_AF_UNIX) return "UNIX";
     return "TCP";
 }
-
-#endif /* KRAY_DAEMON_FMT_PACKET_H */

@@ -1,25 +1,25 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * daemon/daemon_fmt_labels.h — OSI Labels, Flow Metadata, IP & Color Helpers
+ * daemon/daemon_fmt_labels.c — OSI Labels, Flow Metadata, IP & Color Helpers
  * ==============================================================================
- * Modern C17 module (forward-declared top-down layout):
+ * Modern C17 translation unit (forward-declared top-down layout):
  *   Stream-aware ANSI color helpers, OSI layer/title/protocol formatters, and
- *   BPF map-backed IPv4/IPv6/AF_UNIX metadata resolvers.
+ *   BPF map-backed IPv4/IPv6/AF_UNIX metadata resolvers using daemon_ctx->map_fds.
  * ==============================================================================
  */
-#ifndef KRAY_DAEMON_FMT_LABELS_H
-#define KRAY_DAEMON_FMT_LABELS_H
-
-#include "daemon_types.h"
+#include "daemon/daemon_formatter.h"
 
 /* Forward declarations (top-down stepdown order) */
 static void lookup_flow_meta_by_tuple(
-    const struct kray_event_t *ev, uint8_t *family_out, uint8_t *proto_out);
+    const struct kray_daemon_ctx *daemon_ctx,
+    const struct kray_event_t *ev,
+    uint8_t *family_out,
+    uint8_t *proto_out);
 static uint8_t infer_default_flow_family(const struct kray_event_t *ev);
 static uint8_t infer_default_flow_proto(const struct kray_event_t *ev);
 
-static bool kray_stream_use_color(int fd)
+bool kray_stream_use_color(int fd)
 {
     const char *no_color = getenv("NO_COLOR");
     if (no_color && no_color[0] != '\0')
@@ -33,7 +33,7 @@ static bool kray_stream_use_color(int fd)
     return isatty(fd) != 0;
 }
 
-static const char *kray_layer_color_code(uint8_t layer_type, bool use_color)
+const char *kray_layer_color_code(uint8_t layer_type, bool use_color)
 {
     static const char *const layer_colors[] = {
         [0] = "\033[0m",
@@ -51,7 +51,7 @@ static const char *kray_layer_color_code(uint8_t layer_type, bool use_color)
     return "\033[0m";
 }
 
-static uint8_t event_osi_layer(uint8_t layer, uint8_t osi_sublayer)
+uint8_t event_osi_layer(uint8_t layer, uint8_t osi_sublayer)
 {
     switch (layer) {
     case 1: return 2;
@@ -73,7 +73,7 @@ static uint8_t event_osi_layer(uint8_t layer, uint8_t osi_sublayer)
     }
 }
 
-static const char *layer_name(uint8_t layer, uint8_t osi_sublayer, uint8_t is_return)
+const char *layer_name(uint8_t layer, uint8_t osi_sublayer, uint8_t is_return)
 {
     switch (layer) {
     case 1: return "L2:NIC_INGRESS";
@@ -98,7 +98,7 @@ static const char *layer_name(uint8_t layer, uint8_t osi_sublayer, uint8_t is_re
     }
 }
 
-static const char *osi_layer_title(uint8_t osi)
+const char *osi_layer_title(uint8_t osi)
 {
     switch (osi) {
     case 2: return "L2 (NIC XDP / Driver / Qdisc)";
@@ -112,32 +112,40 @@ static const char *osi_layer_title(uint8_t osi)
     }
 }
 
-static void resolve_flow_meta(
-    const struct kray_event_t *ev, uint8_t *out_family, uint8_t *out_proto)
+void resolve_flow_meta(
+    const struct kray_daemon_ctx *daemon_ctx,
+    const struct kray_event_t *ev,
+    uint8_t *out_family,
+    uint8_t *out_proto)
 {
-    uint8_t fam = 0;
+    uint8_t family = 0;
     uint8_t proto = 0;
 
-    if (ev->req_id != 0 && s_req_meta_map_fd >= 0) {
+    if (ev->req_id != 0 && daemon_ctx->map_fds.req_meta_map_fd >= 0) {
         struct kray_flow_meta_t meta = {0};
         uint64_t req_id = ev->req_id;
-        if (bpf_map_lookup_elem(s_req_meta_map_fd, &req_id, &meta) == 0) {
-            fam = meta.family;
+        if (bpf_map_lookup_elem(daemon_ctx->map_fds.req_meta_map_fd, &req_id, &meta) == 0) {
+            family = meta.family;
             proto = meta.proto;
         }
     }
-    if (fam == 0 || proto == 0)
-        lookup_flow_meta_by_tuple(ev, &fam, &proto);
-    if (fam == 0)
-        fam = infer_default_flow_family(ev);
+    if (family == 0 || proto == 0)
+        lookup_flow_meta_by_tuple(daemon_ctx, ev, &family, &proto);
+    if (family == 0)
+        family = infer_default_flow_family(ev);
     if (proto == 0)
         proto = infer_default_flow_proto(ev);
 
-    *out_family = fam;
+    *out_family = family;
     *out_proto  = proto;
 }
 
-static void format_kray_ip(uint32_t raw_ip, uint8_t family, char *out, size_t out_sz)
+void format_kray_ip(
+    const struct kray_daemon_ctx *daemon_ctx,
+    uint32_t raw_ip,
+    uint8_t family,
+    char *out,
+    size_t out_sz)
 {
     if (family == KRAY_AF_UNIX) {
         if (raw_ip == 0)
@@ -151,9 +159,9 @@ static void format_kray_ip(uint32_t raw_ip, uint8_t family, char *out, size_t ou
             snprintf(out, out_sz, "::");
             return;
         }
-        if (s_ipv6_addr_map_fd >= 0) {
+        if (daemon_ctx->map_fds.ipv6_addr_map_fd >= 0) {
             struct kray_ipv6_addr_t v6 = {0};
-            if (bpf_map_lookup_elem(s_ipv6_addr_map_fd, &raw_ip, &v6) == 0 &&
+            if (bpf_map_lookup_elem(daemon_ctx->map_fds.ipv6_addr_map_fd, &raw_ip, &v6) == 0 &&
                 inet_ntop(AF_INET6, v6.addr, out, (socklen_t)out_sz) != NULL) {
                 return;
             }
@@ -166,7 +174,7 @@ static void format_kray_ip(uint32_t raw_ip, uint8_t family, char *out, size_t ou
         snprintf(out, out_sz, "0.0.0.0");
 }
 
-static const char *format_kray_proto(
+const char *format_kray_proto(
     const struct kray_event_t *ev, uint8_t family, uint8_t proto, bool is_conn_lifecycle)
 {
     if (proto == 0xFEU) return "ARP";
@@ -188,14 +196,18 @@ static const char *format_kray_proto(
 }
 
 static void lookup_flow_meta_by_tuple(
-    const struct kray_event_t *ev, uint8_t *family_out, uint8_t *proto_out)
+    const struct kray_daemon_ctx *daemon_ctx,
+    const struct kray_event_t *ev,
+    uint8_t *family_out,
+    uint8_t *proto_out)
 {
     const bool has_tuple = (ev->src_ip != 0 || ev->dst_ip != 0 ||
                             ev->src_port != 0 || ev->dst_port != 0);
-    if (s_flow_meta_map_fd < 0 || !has_tuple)
+    const int flow_meta_fd = daemon_ctx->map_fds.flow_meta_map_fd;
+    if (flow_meta_fd < 0 || !has_tuple)
         return;
 
-    struct kray_flow_tuple_t fkey = {
+    struct kray_flow_tuple_t flow_key = {
         .src_ip = ev->src_ip,
         .dst_ip = ev->dst_ip,
         .src_port = ev->src_port,
@@ -203,15 +215,15 @@ static void lookup_flow_meta_by_tuple(
         .pad = 0,
     };
     struct kray_flow_meta_t meta = {0};
-    if (bpf_map_lookup_elem(s_flow_meta_map_fd, &fkey, &meta) != 0) {
-        fkey = (struct kray_flow_tuple_t){
+    if (bpf_map_lookup_elem(flow_meta_fd, &flow_key, &meta) != 0) {
+        flow_key = (struct kray_flow_tuple_t){
             .src_ip = ev->dst_ip,
             .dst_ip = ev->src_ip,
             .src_port = ev->dst_port,
             .dst_port = ev->src_port,
             .pad = 0,
         };
-        if (bpf_map_lookup_elem(s_flow_meta_map_fd, &fkey, &meta) != 0)
+        if (bpf_map_lookup_elem(flow_meta_fd, &flow_key, &meta) != 0)
             return;
     }
     if (*family_out == 0) *family_out = meta.family;
@@ -244,4 +256,58 @@ static uint8_t infer_default_flow_proto(const struct kray_event_t *ev)
     return IPPROTO_TCP;
 }
 
-#endif /* KRAY_DAEMON_FMT_LABELS_H */
+void emit_event_tcp_flag_tags(const struct kray_event_t *ev)
+{
+    if (ev->duration_ns == 0 && ev->layer_type != LAYER_USER_FUNC) printf(" [point-in-time]");
+    if (ev->flags & FLAG_TCP_SYN) printf(" [SYN]");
+    if (ev->flags & FLAG_TCP_ACK) printf(" [ACK]");
+    if (ev->flags & FLAG_TCP_PSH) printf(" [PSH]");
+    if (ev->flags & FLAG_TCP_FIN) printf(" [FIN]");
+    if (ev->flags & FLAG_THREAD_HANDOFF) printf(" [HANDOFF waker:%u]", ev->parent_tid);
+    if (ev->flags & FLAG_SKB_DROP) printf(" [DROP reason:%llu]", (unsigned long long)ev->ip);
+}
+
+void emit_event_anomaly_tags(const struct kray_event_t *ev)
+{
+    const bool is_net_layer = (ev->layer_type == LAYER_INGRESS_NIC ||
+                               ev->layer_type == LAYER_KERNEL_NET ||
+                               ev->layer_type == LAYER_EGRESS_NIC);
+    if ((ev->flags & FLAG_TCP_RST) && is_net_layer)
+        printf(" [RST]");
+    if ((ev->flags & FLAG_STRIPPED_SYMBOL) && ev->layer_type == LAYER_USER_FUNC)
+        printf(" [STRIPPED]");
+    if (ev->layer_type == LAYER_KERNEL_NET && ev->call_depth == OSI_L4_TCP &&
+        ((ev->ip >> 32) & 0xffffU) != 0) {
+        printf(" [TCP_STATE %u->%u]",
+               (unsigned int)((ev->ip >> 40) & 0xffU),
+               (unsigned int)((ev->ip >> 32) & 0xffU));
+    }
+    if (ev->flags & FLAG_TCP_RETRANSMIT)
+        printf(" [RETRANS count:%llu]", (unsigned long long)ev->ip);
+}
+
+void emit_event_payload_and_stage_tags(
+    const struct kray_event_t *ev, uint32_t traffic_bytes, const char *proto_str)
+{
+    if (traffic_bytes > 0) {
+        if (strcmp(proto_str, "HTTP") == 0 && (ev->dst_port == 8080 || ev->dst_port == 80))
+            printf(" [HTTP Req: %u B]", traffic_bytes);
+        else if (strcmp(proto_str, "HTTP") == 0 && (ev->src_port == 8080 || ev->src_port == 80))
+            printf(" [HTTP Resp: %u B]", traffic_bytes);
+        else
+            printf(" [%s %u B]", proto_str, traffic_bytes);
+    }
+
+    if (ev->layer_type == LAYER_USER_ENTRY && ev->call_depth == OSI_L5_SYSCALL_MEM) {
+        printf(" [copied:%uB pf:%u]", (uint32_t)(ev->ip & 0xffffffffU), (uint32_t)(ev->ip >> 32));
+    } else if (ev->layer_type == LAYER_USER_ENTRY && ev->call_depth == OSI_L6_PRE_COMPUTE) {
+        const uint64_t lock_wait_ns = ev->ip >> 16;
+        const uint8_t prev_cpu = (uint8_t)((ev->ip >> 8) & 0xffU);
+        const uint8_t target_cpu = (uint8_t)(ev->ip & 0xffU);
+        printf(" [futex:%.1fus cpu:%u->%u%s]",
+               (double)lock_wait_ns / 1000.0, prev_cpu, target_cpu,
+               (prev_cpu != target_cpu) ? " MIGRATED" : "");
+    } else if (ev->layer_type == LAYER_USER_FUNC) {
+        printf(" [depth:%u fn:0x%llx]", ev->call_depth, (unsigned long long)ev->ip);
+    }
+}

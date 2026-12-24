@@ -35,7 +35,7 @@ def print_kray_version() -> int:
     """Print standardized `kray --version` output to stdout."""
     print(f"kray {VERSION} (eBPF Wire-to-Code Tracer)")
     print("License: GPL-2.0-only (BPF kernel programs: GPL-2.0)")
-    print("Runtime: Python 3.9+ stdlib CLI + CO-RE eBPF Always-On Engine (27 BPF maps)")
+    print("Runtime: Python 3.9+ stdlib CLI + CO-RE eBPF Always-On Engine (28 BPF maps)")
     return EX_OK
 
 

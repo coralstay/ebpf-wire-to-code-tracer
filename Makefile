@@ -57,6 +57,12 @@ COMPDIR_BASH := $(DESTDIR)$(PREFIX)/share/bash-completion/completions
 COMPDIR_FISH := $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d
 
 PROGS_SRCS := $(wildcard progs/*.h) $(wildcard progs/*.bpf.c)
+DAEMON_SRCS := $(sort $(wildcard daemon/*.c))
+DAEMON_OBJS := $(DAEMON_SRCS:.c=.o)
+DAEMON_HDRS := $(wildcard daemon/*.h)
+DAEMON_COMPILE_FLAGS := $(filter-out -pie -Wl%,$(KRAY_DAEMON_CFLAGS))
+DAEMON_LINK_FLAGS := $(filter -pie -Wl%,$(KRAY_DAEMON_CFLAGS))
+SIM_SRCS := tests/native/kernel_sim_harness.c daemon/daemon_perfmap_parse.c daemon/daemon_perfmap.c daemon/daemon_perfmap_lru.c
 
 all: bpf mock-binaries sim-lib $(LINUX_BINS)
 
@@ -105,8 +111,11 @@ tracer_kernel.skel.h: tracer_kernel_bpf.o
 progs-skeletons:
 	$(MAKE) -C progs all
 
-tracer_daemon: daemon/tracer_daemon.c tracer_kernel.skel.h $(wildcard daemon/*.h) $(PROGS_SRCS)
-	$(CC) -std=gnu17 -O2 -g -Wall -Werror -DKRAY_DAEMON_VERSION=\"$(KRAY_DAEMON_VERSION)\" -I$(ROOT_DIR) $(KRAY_DAEMON_CFLAGS) $< $(LIBBPF_LDFLAGS) -o $@
+daemon/%.o: daemon/%.c tracer_kernel.skel.h $(DAEMON_HDRS) $(PROGS_SRCS)
+	$(CC) -std=gnu17 -O2 -g -Wall -Werror -DKRAY_DAEMON_VERSION=\"$(KRAY_DAEMON_VERSION)\" -I$(ROOT_DIR) $(DAEMON_COMPILE_FLAGS) -c $< -o $@
+
+tracer_daemon: $(DAEMON_OBJS)
+	$(CC) $(DAEMON_LINK_FLAGS) $(DAEMON_OBJS) $(LIBBPF_LDFLAGS) -o $@
 
 test_progs: tests/native/test_progs.c tracer_kernel.skel.h progs-skeletons
 	$(CC) -std=gnu17 -O2 -g -Wall -Werror -I$(ROOT_DIR) $< $(LIBBPF_LDFLAGS) -lpthread -o $@
@@ -122,8 +131,8 @@ mock_server: tests/native/mock_server.cpp
 
 sim-lib: libtracer_kernel_sim.$(DYLIB_EXT)
 
-libtracer_kernel_sim.$(DYLIB_EXT): tests/native/kernel_sim_harness.c progs/tracer_kernel.c tests/native/mock_bpf_runtime.h daemon/daemon_hist.h daemon/daemon_perfmap.h daemon/daemon_perfmap_parse.h $(PROGS_SRCS)
-	$(CC) -std=gnu17 -O2 -Wall -Werror -I$(ROOT_DIR) -fPIC $(SHLIB_FLAGS) $< -o $@
+libtracer_kernel_sim.$(DYLIB_EXT): $(SIM_SRCS) progs/tracer_kernel.c tests/native/mock_bpf_runtime.h daemon/daemon_hist.h daemon/daemon_perfmap.h daemon/daemon_perfmap_parse.h $(PROGS_SRCS)
+	$(CC) -std=gnu17 -O2 -Wall -Werror -I$(ROOT_DIR) -fPIC $(SHLIB_FLAGS) $(SIM_SRCS) -o $@
 
 test-offline: sim-lib mock-binaries
 	PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest \
@@ -207,5 +216,5 @@ clean:
 	rm -f tracer_kernel_bpf.o tracer_kernel.skel.h vmlinux.h vmlinux.h.tmp
 	rm -f libcrypto_mock.so mock_server
 	rm -f libtracer_kernel_sim.dylib libtracer_kernel_sim.so
-	rm -f test_progs tracer_daemon progs/*.skel.h progs/*.o
+	rm -f test_progs tracer_daemon daemon/*.o progs/*.skel.h progs/*.o
 	rm -rf *.dSYM .pytest_cache __pycache__ 2>/dev/null || sudo -n rm -rf *.dSYM .pytest_cache __pycache__ 2>/dev/null || true
