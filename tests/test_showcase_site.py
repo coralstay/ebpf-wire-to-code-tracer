@@ -98,7 +98,7 @@ class TestShowcaseSite(unittest.TestCase):
         counts, per_mod = collect_codebase_counts(ROOT_DIR)
         self.assertEqual(counts["bpf_modules"], 6)
         self.assertEqual(counts["bpf_programs"], 54)
-        self.assertEqual(counts["bpf_maps"], 24)
+        self.assertEqual(counts["bpf_maps"], 27)
         self.assertGreaterEqual(counts["ref_sources"], 110)
         self.assertEqual(sum(per_mod.values()), 54)
 

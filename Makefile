@@ -122,7 +122,7 @@ mock_server: tests/native/mock_server.cpp
 
 sim-lib: libtracer_kernel_sim.$(DYLIB_EXT)
 
-libtracer_kernel_sim.$(DYLIB_EXT): tests/native/kernel_sim_harness.c progs/tracer_kernel.c tests/native/mock_bpf_runtime.h daemon/daemon_hist.h $(PROGS_SRCS)
+libtracer_kernel_sim.$(DYLIB_EXT): tests/native/kernel_sim_harness.c progs/tracer_kernel.c tests/native/mock_bpf_runtime.h daemon/daemon_hist.h daemon/daemon_perfmap.h daemon/daemon_perfmap_parse.h $(PROGS_SRCS)
 	$(CC) -std=gnu17 -O2 -Wall -Werror -I$(ROOT_DIR) -fPIC $(SHLIB_FLAGS) $< -o $@
 
 test-offline: sim-lib mock-binaries
@@ -134,6 +134,7 @@ test-offline: sim-lib mock-binaries
 		tests/test_property_and_regression.py \
 		tests/test_cli_installable.py \
 		tests/test_showcase_site.py \
+		tests/test_phase1_mn_and_stack.py \
 		tests/test_advanced_quality.py \
 		tests/test_failure_conditions.py \
 		tests/test_audit_remediations.py -v
