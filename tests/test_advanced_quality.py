@@ -1678,10 +1678,26 @@ def _collect_c_cc_violations(directory: Path, max_cc: int) -> list[str]:
     for src_file in sorted(directory.rglob("*")):
         if src_file.suffix not in (".c", ".cpp", ".h") or src_file.name.endswith(".bak"):
             continue
+        if src_file.name.endswith(".skel.h") or src_file.name == "vmlinux.h":
+            continue
         rel = src_file.relative_to(ROOT_DIR)
         for fn_name, cc in _extract_c_function_ccs(src_file.read_text(encoding="utf-8", errors="replace")):
             if cc > max_cc:
                 violations.append(f"{rel}:{fn_name}(cc={cc} > {max_cc})")
+    return violations
+
+
+def _collect_c_file_line_violations(directory: Path, max_lines: int) -> list[str]:
+    violations: list[str] = []
+    for src_file in sorted(directory.rglob("*")):
+        if src_file.suffix not in (".c", ".h") or src_file.name.endswith(".bak"):
+            continue
+        if src_file.name.endswith(".skel.h") or src_file.name == "vmlinux.h":
+            continue
+        line_count = len(src_file.read_text(encoding="utf-8", errors="replace").splitlines())
+        if line_count > max_lines:
+            rel = src_file.relative_to(ROOT_DIR)
+            violations.append(f"{rel}(lines={line_count} > {max_lines})")
     return violations
 
 
@@ -1824,8 +1840,10 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
             ROOT_DIR / "kray" / "proto" / "catalog.py",
             ROOT_DIR / "kray" / "proto" / "detector.py",
             ROOT_DIR / "kray" / "proto" / "dissectors_l2_l4.py",
+            ROOT_DIR / "kray" / "proto" / "dissectors_l3_l4.py",
             ROOT_DIR / "kray" / "proto" / "dissectors_l7_web.py",
             ROOT_DIR / "kray" / "proto" / "dissectors_l7_data.py",
+            ROOT_DIR / "kray" / "proto" / "dissectors_l7_db_mq.py",
             ROOT_DIR / "kray" / "proto" / "dissectors_l7_storage.py",
         ]
         for pure_path in pure_modules:
@@ -1871,7 +1889,7 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
         self.assertEqual(_compute_true_nesting_depth(fn_node), 5)
 
     def test_ff10_cross_language_complexity_budgets(self) -> None:
-        """FF-10: Enforce layer-specific extended McCabe CC budgets across progs, daemon, playground, scripts, and native tests."""
+        """FF-10: Enforce layer-specific CC budgets and C17 file-size budgets (<= 400 lines) across progs and daemon."""
         # Positive self-check so the C scanner cannot silently pass with zero findings.
         sample_c = "static int demo(int a, int b) { if (a && b) { for (int i=0; i<2; i++) return a ? 1 : 0; } return 0; }"
         self.assertEqual(_extract_c_function_ccs(sample_c), [("demo", 5)])
@@ -1880,9 +1898,11 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
         violations.extend(_collect_c_cc_violations(ROOT_DIR / "progs", max_cc=18))
         violations.extend(_collect_c_cc_violations(ROOT_DIR / "daemon", max_cc=15))
         violations.extend(_collect_c_cc_violations(ROOT_DIR / "tests" / "native", max_cc=15))
+        violations.extend(_collect_c_file_line_violations(ROOT_DIR / "progs", max_lines=400))
+        violations.extend(_collect_c_file_line_violations(ROOT_DIR / "daemon", max_lines=400))
         violations.extend(_collect_py_cc_violations(ROOT_DIR / "playground", max_cc=12))
         violations.extend(_collect_py_cc_violations(ROOT_DIR / "scripts", max_cc=12))
-        self.assertEqual(violations, [], f"Cross-language complexity budget violations: {violations}")
+        self.assertEqual(violations, [], f"Cross-language complexity/size budget violations: {violations}")
 
 
 # ==============================================================================
