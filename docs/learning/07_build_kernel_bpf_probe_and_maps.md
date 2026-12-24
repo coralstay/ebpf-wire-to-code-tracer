@@ -1,14 +1,14 @@
 # [제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기
 
-> 학습 단계: Stage 3 · 제작하기 (1/3장 · 전체 7/9장) — 0단계 최소 실행 1훅 파이프부터 시작해 패킷의 커널 물리 경로(L2 -> L3 -> L4 -> L5 -> L6 -> L7 -> Egress)와 #include 의존성 위상 순서에 맞춰 모든 파일이 400줄 이하인 Modern C17(-std=gnu17) 전방 선언 커널 모듈 29개(6,461줄 · 54개 프로그램 · 27개 맵)와 progs/Makefile을 따라치고 빌드합니다.
+> 학습 단계: Stage 3 · 제작하기 (1/3장 · 전체 7/9장) — 0단계 최소 실행 1훅 파이프부터 시작해 패킷의 커널 물리 경로(L2 -> L3 -> L4 -> L5 -> L6 -> L7 -> Egress)와 #include 의존성 위상 순서에 맞춰 모든 파일이 379줄 이하인 Modern C17(-std=gnu17) 전방 선언 커널 모듈 29개(6,483줄 · 54개 프로그램 · 28개 맵)와 progs/Makefile을 따라치고 빌드합니다.
 
-**이전 장**: [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](06_use_verify_100_selftest_and_e2e.md) · **다음 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 데몬 21개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md)
+**이전 장**: [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](06_use_verify_100_selftest_and_e2e.md) · **다음 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md)
 
 ---
 
 ## 1. Modern C17 전방 선언과 29개 소형 고응집 모듈의 설계 원칙
 
-`progs/`의 모든 커널 소스는 `ISO/IEC 9899:2018 (-std=gnu17)` 기준으로 파일당 `400`줄 이하(`최대 399줄`), 함수당 확장 순환 복잡도 `<= 18` 상한(`FF-10`)을 지키는 29개 소형 모듈로 분해되어 있습니다. 각 파일은 맨 위에 `static` 전방 선언(Forward Declarations)을 모으고 핵심 훅 진입점(`SEC("xdp")`, `kprobe__*`, `TRACEPOINT_PROBE`)을 먼저 배치한 뒤 세부 `static __always_inline` 헬퍼를 아래에 두는 탑다운 읽기 순서를 따릅니다. 공통 바닥 헤더 10개를 먼저 쌓은 뒤 `L2 -> L7` 헬퍼와 훅 모듈 18개 순서로 작성하면 매 단계 `-std=gnu17 -Wframe-larger-than=320 -Wall -Werror` 빌드가 통과합니다.
+`progs/`의 모든 커널 소스는 `ISO/IEC 9899:2018 (-std=gnu17)` 기준으로 파일당 `400`줄 이하(`최대 379줄`), 함수당 확장 순환 복잡도 `<= 18` 상한(`FF-10`)을 지키는 29개 소형 모듈로 분해되어 있습니다. 각 파일은 맨 위에 `static` 전방 선언(Forward Declarations)을 모으고 핵심 훅 진입점(`SEC("xdp")`, `kprobe__*`, `TRACEPOINT_PROBE`)을 먼저 배치한 뒤 세부 `static __always_inline` 헬퍼를 아래에 두는 탑다운 읽기 순서를 따릅니다. 공통 바닥 헤더 10개를 먼저 쌓은 뒤 `L2 -> L7` 헬퍼와 훅 모듈 18개 순서로 작성하면 매 단계 `-std=gnu17 -Wframe-larger-than=320 -Wall -Werror` 빌드가 통과합니다.
 
 ---
 
@@ -52,17 +52,17 @@ rm -f /tmp/min_vmlinux.h /tmp/min_read_probe.bpf.c /tmp/min_read_probe.bpf.o /tm
 
 ## 3. 패킷이 밟을 바닥 깔기 — 공통 기반 헤더 10개 (`Step 1` ~ `Step 10`)
 
-6개 계층 모듈이 공통으로 의존하는 바닥 헤더 10개는 역할별로 잘게 분리되어 각각 `35`~`379`줄에 불과합니다. `kray_bpf_core_compat.h`로 호환 매크로와 `BPF_STACK_TRACE`를 세운 뒤 `kray_abi_always_on.h`와 `kray_abi.h`에서 16B 설정·64B 이벤트·200B 패킷·32B 비동기 메타와 `_Static_assert` 크기 검증을 확정합니다. 이어 `kray_pkt_sample.h`·`kray_sock_handoff.h`·`kray_async_meta.h`·`kray_maps.h`로 `27`개 맵과 `M:N` 동시성·꼬리 스택 헬퍼를 구성하고, `kray_always_on_backfill.h`·`kray_always_on.h`·`kray_common.h`로 상시 집계와 64바이트 정렬 쓰기를 완결합니다.
+6개 계층 모듈이 공통으로 의존하는 바닥 헤더 10개는 역할별로 잘게 분리되어 각각 `35`~`379`줄에 불과합니다. `kray_bpf_core_compat.h`로 호환 매크로와 `BPF_STACK_TRACE`를 세운 뒤 `kray_abi_always_on.h`와 `kray_abi.h`에서 16B 설정·64B 이벤트·200B 패킷·32B 비동기 메타와 `_Static_assert` 크기 검증을 확정합니다. 이어 `kray_pkt_sample.h`·`kray_sock_handoff.h`·`kray_async_meta.h`·`kray_maps.h`로 이중 링버퍼(`events` 4MiB + `pkt_events` 1MiB) 포함 `28`개 맵과 `M:N`·꼬리 스택 헬퍼를 구성하고, `kray_always_on_backfill.h`·`kray_always_on.h`·`kray_common.h`로 상시 집계를 완결합니다.
 
 | 순서 | 파일 | 줄 수 | 핵심 심볼과 따라칠 때 확인할 불변식 |
 | :-: | :--- | :-: | :--- |
 | **Step 1** | [`progs/kray_bpf_core_compat.h`](../../progs/kray_bpf_core_compat.h) | 188 | `TRACEPOINT_PROBE`, `BPF_LRU_HASH`, `BPF_STACK_TRACE`, `block_rq_completion/complete` CO-RE 분기 |
 | **Step 2** | [`progs/kray_abi_always_on.h`](../../progs/kray_abi_always_on.h) | 112 | Always-On `32`버킷 히스토그램, `tid_inflight_t`(32B), `kray_async_meta_t`(32B), `KRAY_SOCK_REQ_TTL_NS`(60초) |
 | **Step 3** | [`progs/kray_abi.h`](../../progs/kray_abi.h) | 379 | [`kray_runtime_cfg_t`](../../progs/kray_abi.h#L173), [`kray_event_t`](../../progs/kray_abi.h#L182), [`kray_pkt_sample_t`](../../progs/kray_abi.h#L202), [`sock_req_state_t`](../../progs/kray_abi.h#L323)(`inflight_counted`) |
-| **Step 4** | [`progs/kray_pkt_sample.h`](../../progs/kray_pkt_sample.h) | 263 | [`emit_kray_pkt_sample_xdp`](../../progs/kray_pkt_sample.h#L17), [`emit_kray_pkt_sample_skb`](../../progs/kray_pkt_sample.h#L20) 200B 라이브 패킷 캡처 헬퍼 |
+| **Step 4** | [`progs/kray_pkt_sample.h`](../../progs/kray_pkt_sample.h) | 264 | [`emit_kray_pkt_sample_xdp`](../../progs/kray_pkt_sample.h#L17), [`emit_kray_pkt_sample_skb`](../../progs/kray_pkt_sample.h#L20) 전용 `pkt_events` 200B 패킷 캡처 헬퍼 |
 | **Step 5** | [`progs/kray_sock_handoff.h`](../../progs/kray_sock_handoff.h) | 319 | [`populate_sock_flow_key`](../../progs/kray_sock_handoff.h#L26), [`record_sock_req`](../../progs/kray_sock_handoff.h#L28), [`publish_handoff_slot_ex`](../../progs/kray_sock_handoff.h#L31), [`claim_handoff_slot`](../../progs/kray_sock_handoff.h#L35) |
 | **Step 6** | [`progs/kray_async_meta.h`](../../progs/kray_async_meta.h) | 266 | [`kray_async_track_recv`](../../progs/kray_async_meta.h#L19), [`kray_async_track_send_complete`](../../progs/kray_async_meta.h#L20), [`kray_async_track_close`](../../progs/kray_async_meta.h#L22), [`kray_maybe_capture_user_stack`](../../progs/kray_async_meta.h#L23) |
-| **Step 7** | [`progs/kray_maps.h`](../../progs/kray_maps.h) | 124 | `27`개 BPF 맵 선언(`tid_inflight_map`·`req_async_meta_map`·`user_stack_map` 포함), [`kprobe_enter_guard`](../../progs/kray_maps.h#L60) |
+| **Step 7** | [`progs/kray_maps.h`](../../progs/kray_maps.h) | 123 | `28`개 BPF 맵 선언(`events` 4MiB + `pkt_events` 1MiB 이중 링버퍼·`tid_inflight_map`·`req_async_meta_map`·`user_stack_map`), [`kprobe_enter_guard`](../../progs/kray_maps.h#L61) |
 | **Step 8** | [`progs/kray_always_on_backfill.h`](../../progs/kray_always_on_backfill.h) | 254 | [`kray_log2_u64`](../../progs/kray_always_on_backfill.h#L65), [`kray_latency_bucket`](../../progs/kray_always_on_backfill.h#L64), [`kray_emit_backfill_stage`](../../progs/kray_always_on_backfill.h#L61) |
 | **Step 9** | [`progs/kray_always_on.h`](../../progs/kray_always_on.h) | 243 | [`kray_hist_layer_idx`](../../progs/kray_always_on.h#L101), [`kray_ringbuf_emit_raw`](../../progs/kray_always_on.h#L231), [`kray_always_on_handle`](../../progs/kray_always_on.h#L21), [`emit_kray_event`](../../progs/kray_always_on.h#L42) |
 | **Step 10** | [`progs/kray_common.h`](../../progs/kray_common.h) | 35 | Step 2~9를 한 번에 포함하는 우산 헤더. Step 10 완료 후 6개 계층 모듈 독립 컴파일 가능 |
@@ -77,7 +77,7 @@ rm -f /tmp/min_vmlinux.h /tmp/min_read_probe.bpf.c /tmp/min_read_probe.bpf.o /tm
 
 ## 5. 전송 계층과 프로세스 전환 심장 — `L4` 4파일과 `L5` 5파일 (`Step 15` ~ `Step 23`)
 
-네트워크 계층 다음은 소켓과 서버 스레드 전환을 다루는 `L4` 4파일과 `L5` 5파일입니다. `L4`는 `l4_tcp_helpers.h`(`215`줄), [`is_benign_skb_drop_reason`](../../progs/l4_drop_helpers.h#L32)의 `l4_drop_helpers.h`(`204`줄), `AF_UNIX` `unix_sock->peer` 정규화의 `l4_udp_unix_helpers.h`(`335`줄), 14훅 진입점([`kprobe__tcp_v4_rcv`](../../progs/tracer_l4_tcp.bpf.c#L26), [`kprobe____tcp_transmit_skb`](../../progs/tracer_l4_tcp.bpf.c#L235))의 [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c)(`357`줄)으로 나눕니다. `L5`는 [`consume_tcp_recvmsg_ingress`](../../progs/l5_recv_helpers.h#L34)의 `l5_recv_helpers.h`·`l5_send_helpers.h`·`l5_udp_recv_helpers.h`·`l5_io_epoll_helpers.h` 4헬퍼와 21훅 [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c)(`391`줄)로 완성합니다.
+네트워크 계층 다음은 소켓과 서버 스레드 전환을 다루는 `L4` 4파일과 `L5` 5파일입니다. `L4`는 `l4_tcp_helpers.h`(`217`줄), [`is_benign_skb_drop_reason`](../../progs/l4_drop_helpers.h#L32)의 `l4_drop_helpers.h`(`204`줄), `AF_UNIX` `unix_sock->peer` 정규화의 `l4_udp_unix_helpers.h`(`335`줄), 14훅 진입점([`kprobe__tcp_v4_rcv`](../../progs/tracer_l4_tcp.bpf.c#L26), [`kprobe____tcp_transmit_skb`](../../progs/tracer_l4_tcp.bpf.c#L235))의 [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c)(`357`줄)으로 나눕니다. `L5`는 [`consume_tcp_recvmsg_ingress`](../../progs/l5_recv_helpers.h#L34)의 `l5_recv_helpers.h`·`l5_send_helpers.h`(`228`줄)·`l5_udp_recv_helpers.h`·`l5_io_epoll_helpers.h` 4헬퍼와 21훅 [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c)(`342`줄)로 완성합니다.
 
 ---
 
@@ -91,4 +91,4 @@ make -C progs clean && make -C progs all
 ls -lh progs/*.bpf.o progs/tracer_modular_combined.bpf.o progs/*.skel.h
 ```
 
-다음 [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 데몬 21개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md)에서는 생성한 `tracer_kernel.skel.h`를 커널에 올리고 링버퍼를 소비하는 `daemon/` 21개 Modern C17 파일과 `tests/native/` 5개 파일을 따라칩니다.
+다음 [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md)에서는 생성한 `tracer_kernel.skel.h`를 커널에 올리고 이중 링버퍼를 소비하는 `daemon/` 30개 Modern C17 파일과 `tests/native/` 5개 파일을 따라칩니다.

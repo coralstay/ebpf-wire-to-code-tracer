@@ -1,8 +1,8 @@
-# [제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 210개 파일) 따라치기
+# [제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기
 
-> 학습 단계: Stage 3 · 제작하기 (3/3장 · 전체 커리큘럼 완결 · 전체 9/9장) — 데몬 출력을 해석·표시·진단·검증하는 외부 패키지 0개 Python 3.9+ 제어 평면(kray/ 96개 .py + bin/kray = 97개 파일 · 27,307줄), 스크립트(scripts/ 11개), 플레이그라운드(playground/ 5개), 테스트 스위트(tests/ 16개)를 순환 의존성 0건 순서로 따라치고 검증합니다.
+> 학습 단계: Stage 3 · 제작하기 (3/3장 · 전체 커리큘럼 완결 · 전체 9/9장) — 데몬 출력을 해석·표시·진단·검증하는 외부 패키지 0개 Python 3.9+ 제어 평면(kray/ 96개 .py + bin/kray = 97개 파일 · 27,323줄), 스크립트(scripts/ 11개), 플레이그라운드(playground/ 5개), 테스트 스위트(tests/ 16개)를 순환 의존성 0건 순서로 따라치고 검증합니다.
 
-**이전 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 데몬 21개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md) · **전체 청사진**: [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)
+**이전 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md) · **전체 청사진**: [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)
 
 ---
 
@@ -59,7 +59,7 @@
 
 ## 6. 16개 테스트 스위트, `FF-10` 복잡도 적합성 게이트 및 전체 무캐시 검증 (`Stage 9B`)
 
-마지막 단계에서는 [`tests/_agent_compat.py`](../../tests/_agent_compat.py)부터 단위·보안·감사·설치·쇼케이스·Phase 1(`test_phase1_mn_and_stack.py`) 테스트, 실제 소켓·통합·실패 조건·속성·고급 품질·명령줄·시나리오 테스트까지 총 `16`개 Python 테스트 파일을 따라칩니다. 특히 [`tests/test_advanced_quality.py`](../../tests/test_advanced_quality.py)에는 추상 구문 트리 변이 테스트(`>= 85%`)와 교차 언어 복잡도·파일 크기 게이트 `FF-10`(`progs`/`daemon` `<= 400`줄, CC `progs <= 18` · `daemon <= 15` · `playground/scripts <= 12`)이 포함되어 있어 아래 무캐시 검증 통과 시 전체 `210`개 파일 따라치기가 완결됩니다.
+마지막 단계에서는 [`tests/_agent_compat.py`](../../tests/_agent_compat.py)부터 단위·보안·감사·설치·쇼케이스·Phase 1(`test_phase1_mn_and_stack.py`) 테스트, 실제 소켓·통합·실패 조건·속성·고급 품질·명령줄·시나리오 테스트까지 총 `16`개 Python 테스트 파일을 따라칩니다. 특히 [`tests/test_advanced_quality.py`](../../tests/test_advanced_quality.py)에는 추상 구문 트리 변이 테스트(`>= 85%`)와 교차 언어 복잡도·파일 크기 게이트 `FF-10`(`progs`/`daemon` `<= 400`줄, CC `progs <= 18` · `daemon <= 15` · `playground/scripts <= 12`)이 포함되어 있어 아래 무캐시 검증 통과 시 전체 `219`개 파일 따라치기가 완결됩니다.
 
 ```bash
 find . -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
@@ -70,4 +70,4 @@ make test-offline
 PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/build_site.py --check --strict --json
 ```
 
-> 참고: 전체 `210`개 파일의 1:1 체크리스트는 [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)에서, 40회 무맥락·무캐시 감사 이력은 [`references/audit_rounds/40_rounds_audit_log.md`](../../references/audit_rounds/40_rounds_audit_log.md)에서 확인할 수 있습니다.
+> 참고: 전체 `219`개 파일의 1:1 체크리스트는 [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)에서, 40회 무맥락·무캐시 감사 이력은 [`references/audit_rounds/40_rounds_audit_log.md`](../../references/audit_rounds/40_rounds_audit_log.md)에서 확인할 수 있습니다.

@@ -32,7 +32,7 @@
 
 ## 5. `kretprobe` `r2048`, ARM64 `.eh_frame`, `cgroup v2` 저메모리 보호
 
-실전 리눅스 커널에서 누락과 크래시를 막기 위해 사용자 공간 데몬은 세 가지 안전 장치를 적재 단계에 강제합니다. 첫째, 리눅스 `5.14` 기본 `kretprobe` 인스턴스 풀(`4`코어 기준 `10`개)은 동시 블로킹 소켓에서 반환 훅을 무음 누락시키므로 [`daemon/daemon_sweeper.h`](../../daemon/daemon_sweeper.h#L266-L287)가 `tracefs`에 `r2048:`을 명시 등록합니다. 둘째, `AArch64` C++ 예외 스택 풀기 중 `uretprobe` 트램펄린 크래시를 막기 위해 [`daemon/daemon_aarch64_ret.h`](../../daemon/daemon_aarch64_ret.h#L245-L279)가 `.eh_frame`으로 함수 범위를 찾고 `RET` 명령 오프셋에 일반 `uprobe`를 부착합니다. 셋째, [`daemon/daemon_preflight.h`](../../daemon/daemon_preflight.h#L154-L205)와 [`daemon/tracer_daemon.c`](../../daemon/tracer_daemon.c#L179-L240)는 컨테이너 여유 메모리가 `64 MiB` 미만이거나 상한이 `128 MiB` 이하일 때 링버퍼와 LRU 맵을 자동 축소해 `ENOMEM` 실패를 예방합니다.
+실전 리눅스 커널에서 누락과 크래시를 막기 위해 사용자 공간 데몬은 세 가지 안전 장치를 적재 단계에 강제합니다. 첫째, 리눅스 `5.14` 기본 `kretprobe` 인스턴스 풀(`4`코어 기준 `10`개)은 동시 블로킹 소켓에서 반환 훅을 무음 누락시키므로 [`daemon/daemon_sweeper.c`](../../daemon/daemon_sweeper.c#L264-L285)가 `tracefs`에 `r2048:`을 명시 등록합니다. 둘째, `AArch64` C++ 예외 스택 풀기 중 `uretprobe` 트램펄린 크래시를 막기 위해 [`daemon/daemon_aarch64_ret.c`](../../daemon/daemon_aarch64_ret.c#L244-L278)가 `.eh_frame`으로 함수 범위를 찾고 `RET` 명령 오프셋에 일반 `uprobe`를 부착합니다. 셋째, [`daemon/daemon_preflight.c`](../../daemon/daemon_preflight.c#L121-L201)와 [`daemon/tracer_daemon.c`](../../daemon/tracer_daemon.c#L179-L240)는 컨테이너 여유 메모리가 `64 MiB` 미만이거나 상한이 `128 MiB` 이하일 때 링버퍼와 LRU 맵을 자동 축소해 `ENOMEM` 실패를 예방합니다.
 
 ---
 

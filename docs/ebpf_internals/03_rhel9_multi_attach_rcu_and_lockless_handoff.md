@@ -16,7 +16,7 @@ When `kray-daemon` (`tracer_daemon`) attaches `54` individual `kprobe`, `kretpro
 
 1. **Use `bpf_program__set_autoload(prog, false)` BEFORE `tracer_kernel_bpf__load(skel)` When Layer Filters Are Set**:
    - Skipping `attach()` *after* `load()` still pays BPF verifier time for all 54 programs.
-   - **Implemented in `kray v2.0.4` ([`apply_bpf_autoload_filters`](../../daemon/tracer_daemon.c#L188-L190))**: Calling `bpf_program__set_autoload(prog, false)` before `load()` skips:
+   - **Implemented in `kray v2.0.4` ([`apply_bpf_autoload_filters`](../../daemon/tracer_daemon.c#L264-L266))**: Calling `bpf_program__set_autoload(prog, false)` before `load()` skips:
      - `xdp` when `-i <iface>` is omitted, and `uprobe`/`uretprobe` when `-b` with `-s`/`-o` is omitted;
      - L6 `sched/` + `futex` hooks when `-L` is set to a non-6 layer (`filter_layer != 6`);
      - `block/` + `handle_mm_fault` + `epoll` hooks when `2 <= filter_layer <= 4`.

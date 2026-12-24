@@ -68,7 +68,7 @@ struct __attribute__((packed)) kray_event_t {
 
 ### 3.1 사용자 공간 요약 슬롯 분리 (`L5` vs `L7 App Processing Gap`)
 - Always-On 커널 내 히스토그램([`progs/kray_always_on.h`](../../progs/kray_always_on.h#L41), [`daemon/daemon_hist.h`](../../daemon/daemon_hist.h#L29-L35))은 `7`계층(`L2_DATALINK`, `L3_IP`, `L4_TRANSPORT`, `L4.5_SOCKET`, `L5_SYSCALL`, `L6_SCHED`, `L7_APP`)을 분리하며, `LAYER_USER_EXIT` (`is_return == 0`, `recv→send` 앱 처리 구간)는 `L7_APP` 슬롯(`6U`)에 기록합니다.
-- 사용자 공간 포매터([`daemon/daemon_types.h`](../../daemon/daemon_types.h#L97), [`daemon/daemon_fmt_event.h`](../../daemon/daemon_fmt_event.h#L180))는 슬롯 `8` (`KRAY_STAT_SLOT_APP_GAP`)을 **`L7 (App Processing Gap: recv->send)`** 전용으로 분리해, Uprobe 미부착 시 애플리케이션 처리 지연이 `L5 (Socket sk_rcvbuf Dwell & Copy)`로 오귀속되지 않게 합니다.
+- 사용자 공간 포매터([`daemon/daemon_types.h`](../../daemon/daemon_types.h#L97), [`daemon/daemon_fmt_event.c`](../../daemon/daemon_fmt_event.c#L195))는 슬롯 `8` (`KRAY_STAT_SLOT_APP_GAP`)을 **`L7 (App Processing Gap: recv->send)`** 전용으로 분리해, Uprobe 미부착 시 애플리케이션 처리 지연이 `L5 (Socket sk_rcvbuf Dwell & Copy)`로 오귀속되지 않게 합니다.
 
 ---
 

@@ -1,8 +1,8 @@
 # [이론 02] 패킷 입구(L2)부터 출구(Egress)까지의 문맥 인계와 바이너리 정본 규격
 
-> 학습 단계: Stage 1 · 이론 (2/3장 · 전체 2/9장) — 패킷 한 장이 네트워크 카드 수신(L2)부터 커널 스택(L3~L6), 사용자 공간(L7), 송신(Egress)까지 통과할 때 6개 모듈(54개 훅)과 27개 맵이 어떻게 문맥을 인계하고 64바이트 이벤트와 200바이트 패킷 샘플·비동기 메타를 기록하는지 정리합니다.
+> 학습 단계: Stage 1 · 이론 (2/3장 · 전체 2/9장) — 패킷 한 장이 네트워크 카드 수신(L2)부터 커널 스택(L3~L6), 사용자 공간(L7), 송신(Egress)까지 통과할 때 6개 모듈(54개 훅)과 28개 맵(이중 링버퍼 events + pkt_events 포함)이 어떻게 문맥을 인계하고 64바이트 이벤트와 200바이트 패킷 샘플·비동기 메타를 기록하는지 정리합니다.
 
-**이전 장**: [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 210개 파일 전체 지도](01_theory_ebpf_and_phantom_latency.md) · **다음 장**: [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](03_theory_always_on_arm64_and_postmortems.md)
+**이전 장**: [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 219개 파일 전체 지도](01_theory_ebpf_and_phantom_latency.md) · **다음 장**: [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](03_theory_always_on_arm64_and_postmortems.md)
 
 ---
 
@@ -58,9 +58,9 @@
 
 ---
 
-## 6. 64바이트 이벤트와 200바이트 패킷 샘플 바이너리 정본 규격
+## 6. 64바이트 이벤트와 200바이트 패킷 샘플 이중 링버퍼 정본 규격
 
-커널 27개 맵([`progs/kray_maps.h`](../../progs/kray_maps.h)) 중 단일 링버퍼(`events`)로 사용자 공간에 전달되는 레코드는 두 가지 고정 크기 구조체로 유지되며, `ADR-02 Phase 1`의 동시성 메타(`req_async_meta_map`)와 꼬리 사용자 스택(`user_stack_map`)은 사이드카 맵으로 분리해 기존 64바이트 정본 규격을 깨지 않습니다([`progs/kray_abi.h`](../../progs/kray_abi.h), [`kray/abi/events.py`](../../kray/abi/events.py)). 기본 레코드 `kray_event_t`는 암묵적 패딩 0바이트 자연 정렬 `64`바이트이고, `-P`/`--packets` 선택 시 방출되는 `kray_pkt_sample_t`는 매직 값(`0x4B525054`)과 최대 `160`바이트 실제 패킷을 담은 `200`바이트 레코드입니다.
+커널 28개 맵([`progs/kray_maps.h`](../../progs/kray_maps.h))은 64바이트 텔레메트리 전용 `events`(`4 MiB`)와 `-P`/`--packets` 선택 시에만 쓰이는 200바이트 패킷 샘플 전용 `pkt_events`(`1 MiB`) 두 개의 독립 링버퍼로 분리되며, 데몬은 `ring_buffer__new()`와 `ring_buffer__add()`로 단일 `epoll` 루프에서 크기 분기 없이 각 콜백을 실행합니다([`progs/kray_abi.h`](../../progs/kray_abi.h), [`kray/abi/events.py`](../../kray/abi/events.py)). `ADR-02 Phase 1`의 동시성 메타(`req_async_meta_map`)와 꼬리 사용자 스택(`user_stack_map`)도 사이드카 맵으로 분리해 64바이트 자연 정렬 정본 규격을 보존합니다.
 
 | 구조체 | 크기 | 방출 조건 | 핵심 필드 구성 |
 | :--- | :-: | :--- | :--- |

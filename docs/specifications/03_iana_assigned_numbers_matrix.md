@@ -18,7 +18,7 @@
 [TCP/UDP Header]  -> Port Hint (80=HTTP, 443=TLS, 3306=MySQL, 5432=PostgreSQL, 6379=Redis)
 ```
 
-> **주의**: 포트 `8080`이나 `80`이라고 해서 항상 HTTP/1.1 평문은 아닙니다(HTTP/2, gRPC, WebSocket, 커스텀 이진 프로토콜 공존). 오프라인 [`kray/proto/detector.py`](../../kray/proto/detector.py)는 포트 힌트보다 실제 페이로드 매직 바이트(`PRI * HTTP/2.0`, TLS Record `0x16 0x03`, RESP `+`/`*`/`$` 등)를 우선 판별합니다. 반면 라이브 커널 `kray-daemon`([`daemon/daemon_fmt_labels.h`](../../daemon/daemon_fmt_labels.h#L181))은 커널에서 L7 페이로드를 복호화하지 않으므로 포트 `80`/`8080`만 휴리스틱 `HTTP`로 표기합니다.
+> **주의**: 포트 `8080`이나 `80`이라고 해서 항상 HTTP/1.1 평문은 아닙니다(HTTP/2, gRPC, WebSocket, 커스텀 이진 프로토콜 공존). 오프라인 [`kray/proto/detector.py`](../../kray/proto/detector.py)는 포트 힌트보다 실제 페이로드 매직 바이트(`PRI * HTTP/2.0`, TLS Record `0x16 0x03`, RESP `+`/`*`/`$` 등)를 우선 판별합니다. 반면 라이브 커널 `kray-daemon`([`daemon/daemon_fmt_labels.c`](../../daemon/daemon_fmt_labels.c#L189))은 커널에서 L7 페이로드를 복호화하지 않으므로 포트 `80`/`8080`만 휴리스틱 `HTTP`로 표기합니다.
 
 ---
 
@@ -29,7 +29,7 @@
 | `1` | ICMP | RFC 792 | [`progs/tracer_l3_ip.bpf.c`](../../progs/tracer_l3_ip.bpf.c) (`kprobe/icmp_rcv`) |
 | `6` | TCP | RFC 9293 | [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c) + [`tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c) |
 | `17` | UDP | RFC 768 | [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c) (`udp_rcv`/`udpv6_rcv`/`udp_sendmsg`/`udpv6_sendmsg`) + [`progs/tracer_l5_syscall.bpf.c`](../../progs/tracer_l5_syscall.bpf.c) (`udp_recvmsg`/`udpv6_recvmsg`) |
-| `58` | ICMPv6 | RFC 4443 | ABI·포매터 정의([`progs/kray_abi.h`](../../progs/kray_abi.h#L110), [`daemon/daemon_fmt_labels.h`](../../daemon/daemon_fmt_labels.h#L174)); `kprobe__ipv6_rcv`는 현재 TCP/UDP만 통과시키며 별도 `icmpv6_rcv` 커널 훅은 미부착 |
+| `58` | ICMPv6 | RFC 4443 | ABI·포매터 정의([`progs/kray_abi.h`](../../progs/kray_abi.h#L110), [`daemon/daemon_fmt_labels.c`](../../daemon/daemon_fmt_labels.c#L182)); `kprobe__ipv6_rcv`는 현재 TCP/UDP만 통과시키며 별도 `icmpv6_rcv` 커널 훅은 미부착 |
 | `-` | ARP (`0x0806`) / AF_UNIX | RFC 826 / `unix(7)` | `kprobe/arp_rcv` (`L3`), `unix_stream_recvmsg`/`sendmsg` (`L4`) |
 
 ---
