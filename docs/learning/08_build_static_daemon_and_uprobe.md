@@ -1,6 +1,6 @@
 # [제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기
 
-> 학습 단계: Stage 3 · 제작하기 (2/3장 · 전체 8/9장 · M1 핵심 완결) — 7장에서 생성한 커널 스켈레톤(tracer_kernel.skel.h)을 적재해 이중 링버퍼(64B events + 200B pkt_events)와 16슬롯 멀티 PID LRU perf-map 캐시를 명시적 kray_daemon_ctx로 구동하는 daemon/ 30개 Modern C17 파일(5,649줄)과 tests/native/ 5개 하네스를 파일별 즉시 .o 컴파일과 파괴 실험으로 따라치고 M1을 완결합니다.
+> 학습 단계: Stage 3 · 제작하기 (2/3장 · 전체 8/9장 · 1관문 핵심 뼈대 완결) — 7장에서 생성한 커널 스켈레톤(tracer_kernel.skel.h)을 적재해 이중 링버퍼(64B events + 200B pkt_events)와 16슬롯 멀티 PID LRU perf-map 캐시를 명시적 kray_daemon_ctx로 구동하는 daemon/ 30개 Modern C17 파일(5,649줄)과 tests/native/ 5개 하네스를 파일별 즉시 .o 컴파일과 파괴 실험으로 따라치고 1관문을 완결합니다.
 
 **이전 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md) · **다음 장**: [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기](09_build_python_cli_and_verification_gates.md)
 
@@ -56,12 +56,12 @@
 
 ---
 
-## 5. `GNU C Library (glibc 2.34+)` 파일별 `.o` 빌드와 `M1` 1차 완주 판정
+## 5. `GNU C Library (glibc 2.34+)` 파일별 `.o` 빌드와 `1관문` 완주 판정
 
-루트 [`Makefile`](../../Makefile)(`220`줄)에는 `daemon/%.o: daemon/%.c` 규칙이 정의되어 있으므로 `daemon/`의 19개 `.c` 번역 단위는 전체를 기다리지 말고 한 파일을 칠 때마다 즉시 `make daemon/<이름>.o`로 `-std=gnu17 -Wall -Werror` 컴파일을 통과시켜야 합니다. 19개 `.o`를 링크해 `tracer_daemon`과 `verify_release_gate.py elf`를 확인한 뒤 Phase 3의 `tests/native/` 5개 파일([`mock_bpf_runtime.h`](../../tests/native/mock_bpf_runtime.h) -> [`kernel_sim_harness.c`](../../tests/native/kernel_sim_harness.c) -> [`libcrypto_mock.cpp`](../../tests/native/libcrypto_mock.cpp) -> [`mock_server.cpp`](../../tests/native/mock_server.cpp) -> [`test_progs.c`](../../tests/native/test_progs.c))까지 마치면 `M1 핵심 수직 슬라이스`(`66`파일) 1차 완주가 완료됩니다.
+루트 [`Makefile`](../../Makefile)(`220`줄)에는 `daemon/%.o: daemon/%.c` 규칙이 정의되어 있으므로 `daemon/`의 19개 `.c` 번역 단위는 전체를 기다리지 말고 한 파일을 칠 때마다 즉시 `make daemon/<이름>.o`로 `-std=gnu17 -Wall -Werror` 컴파일을 통과시켜야 합니다. 19개 `.o`를 링크해 `tracer_daemon`과 `verify_release_gate.py elf`를 확인한 뒤 Phase 3의 `tests/native/` 5개 파일([`mock_bpf_runtime.h`](../../tests/native/mock_bpf_runtime.h) -> [`kernel_sim_harness.c`](../../tests/native/kernel_sim_harness.c) -> [`libcrypto_mock.cpp`](../../tests/native/libcrypto_mock.cpp) -> [`mock_server.cpp`](../../tests/native/mock_server.cpp) -> [`test_progs.c`](../../tests/native/test_progs.c))까지 마치면 `1관문 핵심 뼈대`(`66`파일) 완주가 완료됩니다.
 
 ```bash
-# 번역 단위 1개 완성 직후 즉시 컴파일 예시 -> 전체 링크 및 M1 핵심 게이트 통과 확인
+# 번역 단위 1개 완성 직후 즉시 컴파일 예시 -> 전체 링크 및 1관문 핵심 뼈대 통과 확인
 make daemon/daemon_cli.o && make daemon/daemon_fmt_packet.o && make tracer_daemon
 ls -1 daemon/*.o | wc -l
 python3 -B scripts/verify_release_gate.py elf ./tracer_daemon --allow-system-libs
