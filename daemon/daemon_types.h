@@ -1,7 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * daemon/daemon_types.h — Daemon Configuration, Atomic State & Signal Handling
+ * daemon/daemon_types.h — Daemon Context Structs, Constants & Signal Declaration
+ * ==============================================================================
+ * Modern C17 shared types header (zero mutable static global definitions):
+ *   All runtime configuration, BPF map file descriptors, telemetry counters,
+ *   per-layer statistics, and the 16-slot multi-PID perf-map LRU cache live
+ *   explicitly inside struct kray_daemon_ctx passed across translation units.
+ *   Only g_kray_exiting (volatile sig_atomic_t) remains process-global for
+ *   POSIX async-signal-safe termination (ISO C17 section 7.14.1.1).
  * ==============================================================================
  */
 #ifndef KRAY_DAEMON_TYPES_H
@@ -10,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <limits.h>
 #include <string.h>
 #include <strings.h>
@@ -69,42 +77,18 @@
 #endif
 
 #define KRAY_USER_DAEMON
-#include "../progs/kray_common.h"
-#include "../tracer_kernel.skel.h"
+#include "progs/kray_common.h"
+#include "tracer_kernel.skel.h"
+#include "daemon/daemon_perfmap.h"
 
-static volatile sig_atomic_t exiting = 0;
-static bool s_cgroup_low_headroom = false;
-static uint64_t s_telemetry_seq_counter = 0;
-static uint64_t s_emitted_event_count = 0;
-static uint32_t s_telemetry_drop_counter = 0;
-static time_t s_last_drop_alert_ts = 0;
-static uint64_t s_uprobe_rate_window_ns = 0;
-static uint32_t s_uprobe_rate_calls = 0;
-static time_t s_uprobe_rate_alert_ts = 0;
-static uint64_t s_skb_drop_events = 0;
-static uint64_t s_tcp_retrans_events = 0;
-static uint64_t s_captured_pkt_samples = 0;
-static int s_ipv6_addr_map_fd = -1;
-static int s_req_meta_map_fd  = -1;
-static int s_flow_meta_map_fd = -1;
-static int s_req_async_meta_map_fd = -1;
-static int s_user_stack_map_fd     = -1;
-
-struct layer_stats_t {
-    uint64_t count;
-    uint64_t sum_ns;
-    uint64_t max_ns;
-    uint64_t max_req_id;
-};
-
-#define KRAY_STAT_SLOT_APP_GAP 8U
-static struct layer_stats_t s_layer_stats[9];
-
-#define KRAY_RINGBUF_DEFAULT_MB          4U
-#define KRAY_RINGBUF_LOW_HEADROOM_MB     1U
-#define KRAY_RINGBUF_LOW_HEADROOM_CAP_MB 2U
-#define KRAY_RINGBUF_MAX_MB              256U
-#define KRAY_ALWAYS_ON_DEFAULT_THRESH_NS 10000000ULL /* 10 ms (10,000 us) default tail threshold */
+#define KRAY_STAT_SLOT_APP_GAP            8U
+#define KRAY_LAYER_STAT_SLOTS             9U
+#define KRAY_RINGBUF_DEFAULT_MB           4U
+#define KRAY_RINGBUF_LOW_HEADROOM_MB      1U
+#define KRAY_RINGBUF_LOW_HEADROOM_CAP_MB  2U
+#define KRAY_RINGBUF_MAX_MB               256U
+#define KRAY_PKT_RINGBUF_LOW_HEADROOM_BYTES (256U * 1024U)
+#define KRAY_ALWAYS_ON_DEFAULT_THRESH_NS  10000000ULL /* 10 ms default tail threshold */
 
 #ifndef KRAY_DAEMON_VERSION
 #define KRAY_DAEMON_VERSION "2.0.4"
@@ -118,7 +102,14 @@ static struct layer_stats_t s_layer_stats[9];
 #define KRAY_BUILD_ARCH "unknown"
 #endif
 
-struct daemon_cfg {
+struct kray_layer_stats {
+    uint64_t count;
+    uint64_t sum_ns;
+    uint64_t max_ns;
+    uint64_t max_req_id;
+};
+
+struct kray_daemon_cfg {
     uint32_t target_pid;
     uint16_t target_port;
     const char *iface;
@@ -142,32 +133,41 @@ struct daemon_cfg {
     bool capture_stack;
 };
 
-static struct daemon_cfg config = {
-    .target_pid = 0,
-    .target_port = 8080,
-    .iface = NULL,
-    .binary_path = NULL,
-    .symbol_name = NULL,
-    .uprobe_offset = 0,
-    .uprobe_offsets = {0},
-    .uprobe_offset_cnt = 0,
-    .min_latency_ns = 0,
-    .duration_sec = 0,
-    .max_events = 0,
-    .ringbuf_mb = 0,
-    .filter_layer = 0,
-    .json_output = false,
-    .verbose = false,
-    .always_on = false,
-    .min_latency_set = false,
-    .capture_packets = false,
-    .capture_stack = false,
+struct kray_daemon_map_fds {
+    int ipv6_addr_map_fd;
+    int req_meta_map_fd;
+    int flow_meta_map_fd;
+    int req_async_meta_map_fd;
+    int user_stack_map_fd;
 };
 
-static void sig_handler(int sig)
-{
-    (void)sig;
-    exiting = 1;
-}
+struct kray_daemon_counters {
+    uint64_t telemetry_seq_counter;
+    uint64_t emitted_event_count;
+    uint32_t telemetry_drop_counter;
+    time_t last_drop_alert_ts;
+    uint64_t uprobe_rate_window_ns;
+    uint32_t uprobe_rate_calls;
+    time_t uprobe_rate_alert_ts;
+    uint64_t skb_drop_events;
+    uint64_t tcp_retrans_events;
+    uint64_t captured_pkt_samples;
+};
+
+struct kray_daemon_ctx {
+    struct kray_daemon_cfg cfg;
+    struct kray_daemon_map_fds map_fds;
+    struct kray_daemon_counters counters;
+    struct kray_layer_stats layer_stats[KRAY_LAYER_STAT_SLOTS];
+    struct kray_perfmap_lru_t perfmap_lru;
+    bool cgroup_low_headroom;
+};
+
+/* Single POSIX async-signal-safe termination flag defined in daemon/tracer_daemon.c */
+extern volatile sig_atomic_t g_kray_exiting;
+
+void kray_daemon_ctx_init(struct kray_daemon_ctx *daemon_ctx);
+void kray_daemon_ctx_destroy(struct kray_daemon_ctx *daemon_ctx);
+void kray_sig_handler(int sig);
 
 #endif /* KRAY_DAEMON_TYPES_H */
