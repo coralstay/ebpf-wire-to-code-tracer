@@ -583,6 +583,26 @@ def _load_sla_metrics(repo_root: Path) -> dict[str, Any]:
     return metrics
 
 
+def _strip_yaml_frontmatter(raw_text: str) -> str:
+    if not raw_text.startswith("---\n"):
+        return raw_text
+    closing_index = raw_text.find("\n---\n", 4)
+    if closing_index == -1:
+        return raw_text
+    return raw_text[closing_index + 5 :].lstrip()
+
+
+def _build_reference_pillar(repo_root: Path, pillar: Mapping[str, Any]) -> dict[str, Any]:
+    entry = {k: v for k, v in pillar.items() if k != "embed_markdown"}
+    entry["github_url"] = f"{BLOB_BASE}/{pillar['path']}"
+    if pillar.get("embed_markdown"):
+        source_path = repo_root / str(pillar["path"])
+        if source_path.is_file():
+            raw_markdown = sanitize_public_text(source_path.read_text(encoding="utf-8"))
+            entry["markdown"] = _strip_yaml_frontmatter(raw_markdown).strip()
+    return entry
+
+
 def build_showcase_dataset(
     repo_root: Path,
     *,
@@ -642,10 +662,7 @@ def build_showcase_dataset(
         }
         for definition in SCENARIO_DEFINITIONS
     ]
-    pillars = [
-        {**pillar, "github_url": f"{BLOB_BASE}/{pillar['path']}"}
-        for pillar in REFERENCE_PILLARS
-    ]
+    pillars = [_build_reference_pillar(repo_root, pillar) for pillar in REFERENCE_PILLARS]
     counts = {
         **code_counts,
         "core_protocols": sum(1 for item in protocols if item["tier"] == "core"),

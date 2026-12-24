@@ -18,13 +18,13 @@ updated_date: '2026-12-24'
 - **무캐시 확인 원칙**: 모든 Python 확인 명령은 `PYTHONDONTWRITEBYTECODE=1 python3 -B`로 실행해 바이트코드 캐시 오염을 차단합니다.
 ## 학습 완주를 위한 3단계 마일스톤 (`M1 -> M2 -> M3`)
 
-전체 `219`개 파일(`76,848`줄)을 한 번에 평면 진행하기보다 아래 3단계 체크포인트로 끊어 검증하면 핵심 커널·데몬 계측 원리를 먼저 완주할 수 있습니다.
+전체 `219`개 파일(`76,930`줄)을 한 번에 평면 진행하기보다 아래 3단계 체크포인트로 끊어 검증하면 핵심 커널·데몬 계측 원리를 먼저 완주할 수 있습니다.
 
 | 마일스톤 | 대상 범위 | 파일 / 줄 수 | 완주 판정 기준 |
 | :---: | :--- | :---: | :--- |
-| **M1 · 핵심 수직 슬라이스** | Phase 1(`progs/` 29 + `progs/Makefile` + `Makefile`) + Phase 2(`daemon/` 30) + Phase 3(`tests/native/` 5) | `66`파일 · `15,894`줄 (`20.7%`) | `make all` · `verify_release_gate.py elf` · `sudo ./test_progs all`(`7/7`, `28`맵) · `tracer_daemon` 단독 실커널 추적 |
+| **M1 · 핵심 수직 슬라이스** | Phase 1(`progs/` 29 + `progs/Makefile` + `Makefile`) + Phase 2(`daemon/` 30) + Phase 3(`tests/native/` 5) | `66`파일 · `15,896`줄 (`20.7%`) | `make all` · `verify_release_gate.py elf` · `sudo ./test_progs all`(`7/7`, `28`맵) · `tracer_daemon` 단독 실커널 추적 |
 | **M2 · 제어 평면 · 핵심 검증** | Phase 3 패키징 3 + Phase 4(`kray/` + `bin/kray` 97) + Phase 5 실커널 검증기(`verify_*.py` 4) + Phase 7(`tests/*.py` 16) | `120`파일 · `49,440`줄 (`64.3%`) | `make test-offline`(`210/210`) · `test_live_packets`(`23/23`) · `test_verification_suite`(`24/24`) · `verify_phase1_live_e2e`(`8/8`) · `verify_live_kernel_packets`(`9/9`) |
-| **M3 · 확장 카탈로그 · 웹 · 녹화 · CI** | Phase 5 잔여(웹 자산·VHS 테이프·릴리스/CI·`install.sh` 28) + Phase 6(`playground/` 5) | `33`파일 · `11,514`줄 (`15.0%`) | `build_site.py --check --strict --json` (`PASS`) · `test_scen_105` · `playground` 실행 · `sh -n install.sh` |
+| **M3 · 확장 카탈로그 · 웹 · 녹화 · CI** | Phase 5 잔여(웹 자산·VHS 테이프·릴리스/CI·`install.sh` 28) + Phase 6(`playground/` 5) | `33`파일 · `11,594`줄 (`15.1%`) | `build_site.py --check --strict --json` (`PASS`) · `test_scen_105` · `playground` 실행 · `sh -n install.sh` |
 
 ## Phase 1 · 커널 확장 버클리 패킷 필터 Modern C17 모듈 및 빌드 규칙 (`progs/` 29 C·헤더 + `progs/Makefile` + 루트 `Makefile`) (31파일 · 6,773줄)
 
@@ -101,14 +101,14 @@ updated_date: '2026-12-24'
 | 60 | [`daemon/daemon_fmt_summary.c`](../daemon/daemon_fmt_summary.c) | 260 | 종료 시 7×32 커널 히스토그램 분위수, 병목 판정(`[VERDICT]`) 및 Prometheus 텍스트파일 출력 번역 단위 | `daemon_formatter.h`, `daemon_hist.h` | `make daemon/daemon_fmt_summary.o` (Linux 번역 단위 단독 즉시 컴파일) |
 | 61 | [`daemon/tracer_daemon.c`](../daemon/tracer_daemon.c) | 386 | `main()` 최상단 배치, `kray_daemon_ctx` 수명 주기, `ring_buffer__new` + `ring_buffer__add` 이중 링버퍼 폴링 루프 | 위 공개 헤더 6종 + 19 `.o` 링크 | `make tracer_daemon && python3 -B scripts/verify_release_gate.py elf ./tracer_daemon --allow-system-libs` |
 
-## Phase 3 · 네이티브 C 하네스·목업 및 컨테이너·패키징 설정 (`tests/native/` 5파일 · `Dockerfile` · `.dockerignore` · `pyproject.toml`) (8파일 · 3,577줄)
+## Phase 3 · 네이티브 C 하네스·목업 및 컨테이너·패키징 설정 (`tests/native/` 5파일 · `Dockerfile` · `.dockerignore` · `pyproject.toml`) (8파일 · 3,579줄)
 
 학습서 8장 말미 대응 (**M1 핵심 수직 슬라이스 완결**). `#1`~`#66` 완료 시 `make sim-lib mock-binaries test_progs && sudo ./test_progs all`(`7/7`) 및 실커널 `tracer_daemon` 단독 추적이 동작하는 1차 마일스톤(`M1`)에 도달합니다.
 
 | # | 파일 | 줄 수 | 역할 | 주요 선행 의존 | 확인 명령 |
 | :-: | :--- | :-: | :--- | :--- | :--- |
 | 62 | [`tests/native/mock_bpf_runtime.h`](../tests/native/mock_bpf_runtime.h) | 603 | KRAY_USER_SIM 사용자 공간 BPF 맵·링버퍼·시간 함수 모의 런타임 | 없음 (리프) | `make sim-lib mock-binaries` |
-| 63 | [`tests/native/kernel_sim_harness.c`](../tests/native/kernel_sim_harness.c) | 1699 | progs/tracer_kernel.c를 ctypes 호출용 공유 라이브러리로 노출하는 C 시뮬레이터 | `tracer_kernel.c`, `daemon_hist.h` | `make sim-lib mock-binaries` |
+| 63 | [`tests/native/kernel_sim_harness.c`](../tests/native/kernel_sim_harness.c) | 1701 | progs/tracer_kernel.c를 ctypes 호출용 공유 라이브러리로 노출하는 C 시뮬레이터 | `tracer_kernel.c`, `daemon_hist.h` | `make sim-lib mock-binaries` |
 | 64 | [`tests/native/libcrypto_mock.cpp`](../tests/native/libcrypto_mock.cpp) | 34 | strip -x로 .dynsym만 남긴 스트립 공유 라이브러리 테스트 대상 | 없음 (리프) | `make sim-lib mock-binaries` |
 | 65 | [`tests/native/mock_server.cpp`](../tests/native/mock_server.cpp) | 496 | 10종 커널 워크로드 분기 및 워커 스레드 핸드오프를 구현한 C++ 테스트 서버 | 없음 (리프) | `make sim-lib mock-binaries` |
 | 66 | [`tests/native/test_progs.c`](../tests/native/test_progs.c) | 640 | 6개 마이크로 모듈 및 합본 BPF 스켈레톤 커널 검증기 셀프테스트 | `kray_common.h` | `make test_progs && sudo ./test_progs all` (Linux) |
@@ -220,7 +220,7 @@ updated_date: '2026-12-24'
 | 165 | [`kray/__main__.py`](../kray/__main__.py) | 25 | `python3 -m kray` 모듈 실행 진입점 | `kray_main.py` | `python3 -B -m kray --version` |
 | 166 | [`bin/kray`](../bin/kray) | 40 | sys.dont_write_bytecode=True를 설정해 kray.cli.kray_main을 호출하는 진입점 | `kray_main.py` | `python3 -B bin/kray --version` |
 
-## Phase 5 · 스크립트·웹 자산·VHS 녹화·원전 동기화·지속적 통합 및 릴리스 (`scripts/` 11개 · `docs/` 웹 · `tapes/` · `ref/sync_ref.py` · `.github/workflows/`) (32파일 · 11,375줄)
+## Phase 5 · 스크립트·웹 자산·VHS 녹화·원전 동기화·지속적 통합 및 릴리스 (`scripts/` 11개 · `docs/` 웹 · `tapes/` · `ref/sync_ref.py` · `.github/workflows/`) (32파일 · 11,455줄)
 
 학습서 9장 Stage 9 대응. 정적 웹 자산과 `tapes/_common.tape` -> `tapes/01..08*.tape`를 `scripts/build_site.py`보다 먼저 배치했으며, 실커널 9종 패킷 검증기 `verify_live_kernel_packets.py`, ADR-02 Phase 1 검증기 `verify_phase1_live_e2e.py`, DRAFT-4 스냅샷 검증기 `verify_draft4_snapshot.py`와 지속적 통합 워크플로 `.github/workflows/ci.yml`을 포함합니다.
 
@@ -231,8 +231,8 @@ updated_date: '2026-12-24'
 | 169 | [`docs/.nojekyll`](../docs/.nojekyll) | 0 | GitHub Pages Jekyll 파서 비활성화 마커 파일 | 없음 (리프) | `test -e docs/.nojekyll` (이후 `build_site.py --check --strict --json`) |
 | 170 | [`docs/favicon.svg`](../docs/favicon.svg) | 8 | 정적 웹 쇼케이스 브라우저 탭 SVG 파비콘 | 없음 (리프) | `test -e docs/favicon.svg` (이후 `build_site.py --check --strict --json`) |
 | 171 | [`docs/styles.css`](../docs/styles.css) | 1333 | 정적 쇼케이스 라이트·다크 레이아웃 및 반응형 스타일시트 | 없음 (리프) | `test -e docs/styles.css` (이후 `build_site.py --check --strict --json`) |
-| 172 | [`docs/index.html`](../docs/index.html) | 807 | GitHub Pages 인터랙티브 쇼케이스 정적 HTML 본문 | 없음 (리프) | `test -e docs/index.html` (이후 `build_site.py --check --strict --json`) |
-| 173 | [`docs/app.js`](../docs/app.js) | 1008 | docs/data.json 기반 8종 시나리오·프로토콜·100랩·9장 학습서 렌더러 | 없음 (리프) | `test -e docs/app.js` (이후 `build_site.py --check --strict --json`) |
+| 172 | [`docs/index.html`](../docs/index.html) | 821 | GitHub Pages 인터랙티브 쇼케이스 정적 HTML 본문 | 없음 (리프) | `test -e docs/index.html` (이후 `build_site.py --check --strict --json`) |
+| 173 | [`docs/app.js`](../docs/app.js) | 1040 | docs/data.json 기반 8종 시나리오·프로토콜·100랩·9장 학습서 렌더러 | 없음 (리프) | `test -e docs/app.js` (이후 `build_site.py --check --strict --json`) |
 | 174 | [`tapes/_common.tape`](../tapes/_common.tape) | 12 | 실커널 VHS 터미널 녹화 공통 폰트·테마·창 크기 설정 조각 | 없음 (리프) | `test -s tapes/_common.tape` (공통 설정 조각) |
 | 175 | [`tapes/01-doctor-and-version.tape`](../tapes/01-doctor-and-version.tape) | 27 | VHS 녹화 01: kray --version 및 원격 커널 사전 진단(kray doctor) | `_common.tape` | `test -s tapes/01-doctor-and-version.tape` (VHS 실행 시 `vhs tapes/01-doctor-and-version.tape`) |
 | 176 | [`tapes/02-always-on-node-keepalive.tape`](../tapes/02-always-on-node-keepalive.tape) | 30 | VHS 녹화 02: 비모의 Node.js v24 Keep-Alive Always-On 상시 관측 실커널 추적 | `_common.tape` | `test -s tapes/02-always-on-node-keepalive.tape` (VHS 실행 시 `vhs tapes/02-always-on-node-keepalive.tape`) |
@@ -242,8 +242,8 @@ updated_date: '2026-12-24'
 | 180 | [`tapes/06-verify-live-100-and-always-on.tape`](../tapes/06-verify-live-100-and-always-on.tape) | 29 | VHS 녹화 06: 단일 VM 100개 시나리오 검증 배치 및 Always-On 실행 | `_common.tape` | `test -s tapes/06-verify-live-100-and-always-on.tape` (VHS 실행 시 `vhs tapes/06-verify-live-100-and-always-on.tape`) |
 | 181 | [`tapes/07-selftest-and-proto-pipe.tape`](../tapes/07-selftest-and-proto-pipe.tape) | 29 | VHS 녹화 07: 네이티브 7/7 BPF 셀프테스트 및 오프라인 프로토콜 파이프 해부 | `_common.tape` | `test -s tapes/07-selftest-and-proto-pipe.tape` (VHS 실행 시 `vhs tapes/07-selftest-and-proto-pipe.tape`) |
 | 182 | [`tapes/08-cli-guardrails-and-doctor-json.tape`](../tapes/08-cli-guardrails-and-doctor-json.tape) | 28 | VHS 녹화 08: EX_USAGE(64) 실패 닫힘 가드레일 및 doctor JSON 출력 | `_common.tape` | `test -s tapes/08-cli-guardrails-and-doctor-json.tape` (VHS 실행 시 `vhs tapes/08-cli-guardrails-and-doctor-json.tape`) |
-| 183 | [`scripts/showcase_scenarios.py`](../scripts/showcase_scenarios.py) | 265 | kray GitHub Pages 쇼케이스의 8종 실사용 VHS 시나리오 · 7계층 커널 훅 지도 · 5대 기술 명세 기둥 정적 메타데이터 | 없음 (리프) | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/showcase_scenarios.py').read_text(encoding='utf-8'))"` |
-| 184 | [`scripts/site_data.py`](../scripts/site_data.py) | 1045 | kray GitHub Pages 정적 쇼케이스 데이터 조립 · 경로 살균 · GIF89a 블록 검증 · OWASP ASVS 정적 보안 감사 순수 코어 | `showcase_scenarios.py` | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/site_data.py').read_text(encoding='utf-8'))"` |
+| 183 | [`scripts/showcase_scenarios.py`](../scripts/showcase_scenarios.py) | 282 | kray GitHub Pages 쇼케이스의 8종 실사용 VHS 시나리오 · 7계층 커널 훅 지도 · 5대 기술 명세 기둥 정적 메타데이터 | 없음 (리프) | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/showcase_scenarios.py').read_text(encoding='utf-8'))"` |
+| 184 | [`scripts/site_data.py`](../scripts/site_data.py) | 1062 | kray GitHub Pages 정적 쇼케이스 데이터 조립 · 경로 살균 · GIF89a 블록 검증 · OWASP ASVS 정적 보안 감사 순수 코어 | `showcase_scenarios.py` | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/site_data.py').read_text(encoding='utf-8'))"` |
 | 185 | [`scripts/verify_phase1_live_e2e.py`](../scripts/verify_phase1_live_e2e.py) | 617 | Rocky Linux 9.8 실커널 ADR-02 Phase 1 Tier 3/4 검증기(Python asyncio·Node.js v24·OpenJDK 25·컨테이너 NSpid·Keep-Alive·RST 혼돈) | `kray/runtime/capture_parser.py`, `kray/symbolicator/perf_map.py` | `PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile scripts/verify_phase1_live_e2e.py` |
 | 186 | [`scripts/verify_draft4_snapshot.py`](../scripts/verify_draft4_snapshot.py) | 248 | Rocky Linux 9.8 실커널 DRAFT-4 기준선 대 `tc netem` 손실·지연 주입(`R_net`·`R_tail`·`R_verdict`) 검증기 | `kray/runtime/slo_snapshot.py` | `PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile scripts/verify_draft4_snapshot.py` |
 | 187 | [`scripts/build_site.py`](../scripts/build_site.py) | 383 | kray GitHub Pages 정적 쇼케이스(docs/data.json · data.js) 결정론적 생성·실측 샘플 캡처·엄격 검증 CLI | `site_data.py`, `kray/__init__.py`, `catalog_100.py`, `catalog.py` | `python3 -B scripts/build_site.py && python3 -B scripts/build_site.py --check --strict --json` |
@@ -296,4 +296,4 @@ updated_date: '2026-12-24'
 
 ---
 
-**전체 합계**: `219`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `76,848`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건, 전방 임포트 위반 `0`건).
+**전체 합계**: `219`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `76,930`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건, 전방 임포트 위반 `0`건).
