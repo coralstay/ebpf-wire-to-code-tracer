@@ -2,7 +2,7 @@
 
 > 학습 단계: Stage 2 · 사용하기 (3/3장 · 사용 완결 · 전체 6/9장) — 저장소에 포함된 5대 자동 검증 체계(네이티브 BPF 셀프테스트, 실커널 9종 입출력 패킷 검증, 비모의 6단계 종단 간 게이트, 100개 시나리오, 로컬 실패 조건과 SLA 벤치마크)의 실제 실행 대상과 경계를 투명하게 분해합니다.
 
-**이전 장**: [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](05_use_live_runtimes_node_jvm_py_c.md) · **다음 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 28개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)
+**이전 장**: [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](05_use_live_runtimes_node_jvm_py_c.md) · **다음 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)
 
 ---
 
@@ -39,7 +39,7 @@ sudo python3 scripts/verify_live_kernel_packets.py
 
 ## 4. 커널 서비스 수준 협약(`SLA`) 벤치마크 실행과 `p99.9` 부작용 해석
 
-`kray bench --remote`로 실행하는 벤치마크([`docs/audit_and_verification/bpf_sla_benchmark_report.json`](../../docs/audit_and_verification/bpf_sla_benchmark_report.json))는 커널 프로브 CPU·메모리, `kretprobe` `nmissed == 0`, 개방 루프 `ABABAB` 교차 지연을 함께 계측합니다. 이 리포트를 읽을 때는 4가지 사실을 반드시 함께 확인해야 합니다. `total_bpf_memlock_mib = 21.21 MiB`는 상시 관측 맵 6개 추가 전 `18`개 맵 기준선 실측치이며, `1,000` 초당 요청 수에서 커널 CPU는 `2.209%`였지만 `54`개 전 훅을 켠 서비스 지연 `p99.9`는 `+104.78%`(`2.442 -> 5.000 ms`) 증가했습니다. 또한 `N=3 vs 3` 교차 라운드는 통계적 유의수준(`alpha=0.05`)에 미달하며 지터 지표의 표준 근거는 `IETF RFC 3393`과 `RFC 5481`입니다.
+`kray bench --remote`로 실행하는 벤치마크([`docs/audit_and_verification/bpf_sla_benchmark_report.json`](../../docs/audit_and_verification/bpf_sla_benchmark_report.json))는 커널 프로브 CPU·메모리, `kretprobe` `nmissed == 0`, 개방 루프 `ABABAB` 교차 지연을 계측합니다. 이 리포트를 읽을 때는 4가지 사실을 함께 확인해야 합니다. `total_bpf_memlock_mib = 23.08 MiB`는 `24`맵+`.kconfig`(`25`맵) 기준 실측치이며 이후 추가된 4개 맵 포함 `28`맵(`+ .kconfig = 29`맵) 재실측은 미검증 상태입니다. `1,000` 초당 요청 수에서 커널 CPU는 `2.485%`, 전 훅 서비스 `p99.9`는 `+10.61%`(`p99 +58.67%`, `N=3 vs 3` 표본 한계)이며 지터 근거는 `IETF RFC 3393`과 `RFC 5481`입니다.
 
 ```bash
 kray bench --remote
@@ -57,4 +57,4 @@ make test-offline
 make test-standalone
 ```
 
-다음 [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 28개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)부터는 패킷이 커널에 들어오는 순서와 의존성 위상 순서에 맞춰 저장소의 모든 소스 코드를 직접 작성합니다.
+다음 [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)부터는 패킷이 커널에 들어오는 순서와 의존성 위상 순서에 맞춰 저장소의 모든 소스 코드를 직접 작성합니다.

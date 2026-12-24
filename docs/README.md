@@ -1,6 +1,6 @@
 # 프로젝트 학습 커리큘럼 및 기술 명세 허브 (`docs/`)
 
-> **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 최상단 실행 환경 및 `M:N` 미지원 한계 명시, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · 네이티브 C · Python · `100`개 시나리오 · `7`계층 셀프테스트), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`개 시나리오(모의 서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 탐색기, 3단계(`이론 → 사용하기 → 제작하기`) 학습 문서 뷰어를 제공합니다.
+> **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 최상단 실행 환경 및 `Phase 1` 완료 / `Phase 2·3` 보류 한계·트레이드오프·미검증 경계 명시, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · 네이티브 C · Python · `100`개 시나리오 · `7`계층 셀프테스트), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`개 시나리오(모의 서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 탐색기, 3단계(`이론 → 사용하기 → 제작하기`) 학습 문서 뷰어를 제공합니다.
 >
 > **정본 코드 기준 (`v2.0.4` · `GPL-2.0-only`)**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` `6`개 커널 마이크로 모듈(`54`개 프로그램) · `28`개 커널 맵(이중 링버퍼 `events` 4MiB + `pkt_events` 1MiB · `ADR-02 Phase 1` `tid_inflight_map`·`req_async_meta_map`·`user_stack_map` 포함) · `GNU C Library (glibc 2.34+)` 멀티 번역 단위 C 데몬(`19` `.c` + `11` `.h`, 가변 정적 전역 `0`개) · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `DRAFT-4` `kray snapshot`(`R_net`·`R_tail`·`R_verdict`) · `100`개 검증 시나리오 · `6`단계 비모의 미니 서버 종단 간 게이트 · 전수 검증 근거 허브([`references/README.md`](../references/README.md)) · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
 
@@ -24,7 +24,7 @@
 | :-: | :--- | :--- |
 | **04** | [[사용하기 04] 실행 환경 준비, glibc 빌드, 커널 진단과 오프라인 패킷 바이트 해부](learning/04_use_setup_doctor_and_offline.md) | Track A(리눅스 직접) vs Track B(macOS 원격 제어), `glibc` 로컬 빌드·하드닝 검증, `kray doctor`, 오프라인 `kray proto`, `EX_USAGE(64)` |
 | **05** | [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](learning/05_use_live_runtimes_node_jvm_py_c.md) | 비모의 Node.js `v24`, OpenJDK `25.0.5 LTS`, 즉석 네이티브 C `Uprobe`, `-P`/`--packets` 실시간 패킷 마스킹 디스플레이, Python `agent --mode live` |
-| **06** | [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](learning/06_use_verify_100_selftest_and_e2e.md) | 5대 검증 체계 정직한 경계, 실커널 9종 입출력 패킷 검증(`verify_live_kernel_packets.py`), `mock_server` 10종 분기, `SLA` `p99.9 +104.78%`, `FAIL-01~08` |
+| **06** | [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](learning/06_use_verify_100_selftest_and_e2e.md) | 5대 검증 체계 정직한 경계, 실커널 9종 입출력 패킷 검증(`verify_live_kernel_packets.py`), `mock_server` 10종 분기, `SLA` `p99.9 +10.61%`(`25`맵 `23.08 MiB` 기준 · `29`맵 재실측 미검증), `FAIL-01~08` |
 
 ### Stage 3 · 제작하기 (`07` ➔ `09`)
 
@@ -90,17 +90,18 @@ docs/
 2. **엄격한 3계층 생명주기 분리**: 연결 상태(SYN/FIN), 요청 생명주기(단일 `req_id`), 커널 미세 사건(`64`B `kray_event_t`)을 분리합니다.
 3. **물리 커널 인과 순서 준수**: 송신 경로에서 `net_dev_xmit`은 `tcp_sendmsg` 내부에서 실행되어 항상 `kretprobe__tcp_sendmsg`보다 먼저 발생합니다.
 4. **실행 문맥 안전성**: `SoftIRQ` 수신 경로에서는 `bpf_get_current_pid_tgid()`를 신뢰하지 않고 4-튜플 맵(`ingress_flow_map`)으로 인계한 뒤 `tcp_recvmsg`에서 프로세스 문맥에 바인딩합니다.
-5. **단일 실측 환경 및 명시적 한계 정직 표기 (`Step 0 + Phase 1` 반영)**: 모든 로컬 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu는 로컬 가상 머신 미보유로 로컬 실커널 미검증, Ubuntu 24.04 CI에서 빌드·오프라인 검증 수행), `ADR-02 Step 0`(`C-01..C-05` CO-RE 가드)과 `Phase 1`(`L2–L5` `M:N` 소켓 우선 0교차오염 귀속 · `60초` TTL · `MULTIPLEXED_TID` 태그 · 꼬리 사용자 스택 · `/tmp/perf-<pid>.map`) 및 `DRAFT-4` `kray snapshot`(`R_net`·`R_tail`·`R_verdict`)을 구현·실측했다. 다만 **`Phase 2`(`OTEP 4947` 비소켓 훅 정밀 코루틴 귀속)**, **`Phase 3`(`-fomit-frame-pointer` `.eh_frame`/`.sframe` 언와인딩)**, **HTTP/2 단일 소켓 다중 스트림 인터리빙**, Go/Tokio, 그리고 외부 미기동 `k3s` 서비스 직접 부착은 여전히 보류·미검증 경계로 남긴다.
+5. **단일 실측 환경, 트레이드오프 및 미검증 경계 정직 표기 (`Step 0 + Phase 1 + Option 2` 반영)**: 모든 로컬 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu/Debian/AL2023 로컬 가상 머신 미보유로 실부팅 미검증), `ADR-02 Step 0`(`C-01..C-05` CO-RE 가드)·`Phase 1`(`L2–L5` `M:N` 소켓 우선 0교차오염 · `60초` TTL · `MULTIPLEXED_TID` · 꼬리 사용자 스택 · `16`슬롯 멀티 PID `perf-map` LRU)·이중 링버퍼(`events` + `pkt_events`)·`DRAFT-4` `kray snapshot`(`R_net`·`R_tail`·`R_verdict`)을 구현·실측했다. 다만 **`28`+1=`29`맵 `bpf_sla_benchmark_report.json` 잠금 메모리 재실측(현행 `23.08 MiB`는 `25`맵 기준), `Phase 2`(`OTEP 4947`), `Phase 3`(DWARF/SFrame), HTTP/2 다중 스트림, Go/Tokio, `T3-04`/`T3-06` 심볼, `T2-00` 멀티 BTF, 외부 미기동 `k3s` 직접 부착**은 트레이드오프와 함께 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) 제3·4절에 명시된 미검증·보류 경계로 남긴다.
 
 ---
 
-## 4. 앞으로 할 일 (향후 과제)
+## 4. 앞으로 할 일 (향후 과제 및 잔여 미검증)
 
-현행 `v2.0.4` 마감 범위 밖에 남겨 둔 후속 작업 목록입니다.
+현행 `main` 마감 범위 밖에 남겨 둔 후속 작업 및 미검증 목록입니다.
 
 | 구분 | 앞으로 할 일 | 현재 상태 | 근거 문서 |
 | :--- | :--- | :---: | :--- |
-| **1. 실운영 타겟 연동 (`DRAFT-4`)** | 비침습 프로파일(`spring-postgres`)·`kray snapshot`(`R_net`·`R_tail`·`R_verdict`)·Rocky 9.8 장애 주입 검증(`verify_draft4_snapshot.py`) 구현 완료. 외부 실운영 `react-next-spring-postgresql-terraform-aws` `k3s` 직접 부착은 대상 서비스 기동 시 후속 실행 | **엔진 구현·실측 완료 (외부 `k3s` 미기동으로 미검증)** | [`backlog/drafts/`](../backlog/drafts/) |
-| **2. `M:N` 사용자 공간 다중화 (`ADR-02`)** | **Step 0 + Phase 1 구현·실측 완료** (`L2–L5` 소켓 교차 오염 `0`건 · `MULTIPLEXED_TID` · 꼬리 사용자 스택 · `perf-map` · `verify_phase1_live_e2e.py 8/8`). **남은 과제**: `Phase 2` (`OTEP 4947` 비소켓 정밀 귀속), `Phase 3` (DWARF/SFrame), Go/Tokio(범위 외) | **Phase 1 완료 · Phase 2/3 보류** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |
-| **3. 단일 소켓 다중 스트림 · 라이브 `TLS`** | `HTTP/2` · `gRPC` 단일 TCP 소켓 다중 스트림 분리(`sock_req_map` 1:1 제약 해제) 및 라이브 커널 `Transport Layer Security (TLS)` 평문 경계 연계 검토 | **보류** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md), [`01_protocol_rfcs_and_framing.md`](specifications/01_protocol_rfcs_and_framing.md) |
-| **4. 추가 커널·배포판 실부팅 교차 검증** | `Step 0` CO-RE 가드(`C-01..C-05`)와 `sock_req_map` `60초` TTL 구현 완료. 로컬 Ubuntu/Debian/AL2023 가상 머신 실부팅 교차 실측은 추가 VM 확보 시 수행 | **Step 0 완료 · 로컬 타배포판 VM 미검증** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |
+| **1. `28`+1=`29`맵 SLA 재실측** | `PR #3/#4` 추가 4맵 포함 상태에서 Rocky 9.8 `kray bench --remote` 1회 재실측해 `bpf_sla_benchmark_report.json`과 `docsync` 갱신 | **미검증 (`25`맵 `23.08 MiB` 기준선)** | [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) |
+| **2. 실운영 타겟 연동 (`DRAFT-4`)** | 비침습 프로파일(`spring-postgres`)·`kray snapshot`(`R_net`·`R_tail`·`R_verdict`)·Rocky 9.8 장애 주입 검증(`verify_draft4_snapshot.py`) 구현 완료. 외부 실운영 `react-next-spring-postgresql-terraform-aws` `k3s` 직접 부착은 대상 서비스 기동 시 후속 실행 | **엔진 구현·실측 완료 (외부 `k3s` 미기동으로 미검증)** | [`backlog/drafts/`](../backlog/drafts/) |
+| **3. `M:N` 사용자 공간 다중화 (`ADR-02`)** | **Step 0 + Phase 1 구현·실측 완료** (`L2–L5` 소켓 교차 오염 `0`건 · `MULTIPLEXED_TID` · 꼬리 사용자 스택 · `16`슬롯 LRU `perf-map` · `verify_phase1_live_e2e.py 8/8`). **남은 과제**: `Phase 2` (`OTEP 4947` 비소켓 정밀 귀속), `Phase 3` (DWARF/SFrame), `T3-04`/`T3-06` 심볼 실측, Go/Tokio(범위 외) | **Phase 1 완료 · Phase 2/3 보류** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |
+| **4. 단일 소켓 다중 스트림 · 라이브 `TLS`** | `HTTP/2` · `gRPC` 단일 TCP 소켓 다중 스트림 분리(`sock_req_map` 1:1 제약 해제) 및 라이브 커널 `Transport Layer Security (TLS)` 평문 경계 연계 검토 | **보류** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md), [`01_protocol_rfcs_and_framing.md`](specifications/01_protocol_rfcs_and_framing.md) |
+| **5. 추가 커널·배포판 실부팅 교차 검증** | `Step 0` CO-RE 가드(`C-01..C-05`)와 `sock_req_map` `60초` TTL 구현 완료. 로컬 Ubuntu/Debian/AL2023 가상 머신 실부팅(`T2-03`) 및 `T2-00` 멀티 BTF 매트릭스 검증은 환경 확보 시 수행 | **Step 0 완료 · 타배포판 VM 미검증** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |

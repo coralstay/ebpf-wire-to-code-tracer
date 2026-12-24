@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none';">
   <title>kray — Extended Berkeley Packet Filter (eBPF) Wire-to-Code 커널 관측 쇼케이스 및 학습 허브</title>
-  <meta name="description" content="네트워크 카드 수신(L2 XDP)부터 커널 스택(L3~L6)·사용자 함수(L7 Uprobe)·송신(Egress)까지 단일 req_id로 실측하는 eBPF Wire-to-Code Tracer(kray) 실커널 VHS 쇼케이스, 명확한 한계(M:N 미지원) 및 3단계 학습 커리큘럼">
+  <meta name="description" content="네트워크 카드 수신(L2 XDP)부터 커널 스택(L3~L6)·사용자 함수(L7 Uprobe)·송신(Egress)까지 단일 req_id로 실측하는 eBPF Wire-to-Code Tracer(kray) 실커널 VHS 쇼케이스, 명확한 트레이드오프·미검증 경계 및 3단계 학습 커리큘럼">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -43,7 +43,7 @@
           <strong>애플리케이션 로그와 성능 모니터링 (Application Performance Monitoring, APM)이 놓치는 대표 예시(“클라이언트는 100ms인데 서버 로그는 2ms”)의 물리 원인을 리눅스 커널 내부에서 나노초 단위로 규명합니다.</strong>
           이 페이지는 실제 Rocky Linux 9.8 가상 머신(<code>ebpf-wire-to-code-tracer</code>)에서 구동한
           <strong>Node.js · 자바 가상 머신 (Java Virtual Machine, OpenJDK 25.0.5 LTS) · 네이티브 C · Python</strong> 실커널 녹화(<code>VHS GIF</code> 8종),
-          100개 시나리오(모의서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 증빙, <strong>명확한 적용 한계(<code>M:N</code> 아직 미지원)</strong>, 그리고 <code>v<span id="hero-version">2.0.4</span></code> 코드와 일치하는
+          100개 시나리오(모의서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 증빙, <strong>명확한 트레이드오프 및 미검증 경계(<code>M:N</code> Phase 1 소켓 완료 · Phase 2/3 보류)</strong>, 그리고 <code>v<span id="hero-version">2.0.4</span></code> 코드와 일치하는
           <strong>이론 → 사용하기 → 제작하기</strong> 9장 커리큘럼을 제공합니다.
         </p>
 
@@ -79,7 +79,7 @@
         <div class="hero-cta-row">
           <a class="btn-primary-link" href="#scenarios">실커널 실행 GIF 8종 보기</a>
           <a class="btn-ghost" href="#learning">3단계 학습 (이론 → 사용하기 → 제작하기)</a>
-          <a class="btn-ghost" href="#limits">지원 한계 · M:N 미지원 확인</a>
+          <a class="btn-ghost" href="#limits">트레이드오프 · 미검증 경계 확인</a>
           <a class="btn-ghost" href="#protocols">100개 시나리오 분류 증빙 보기</a>
           <a class="btn-ghost" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">docs/README.md 원문</a>
         </div>
@@ -181,7 +181,7 @@
             </div>
           </div>
           <p class="table-footnote">
-            ※ 단일 <code>req_id</code>의 3가지 정직한 예외: (1) TCP <code>SYN/FIN/ACK</code> 제어 패킷은 <code>0x0</code>으로 분리 · (2) <code>sock_req_map</code>은 <code>5초</code> TTL 적용 · (3) <code>M:N</code> 동시 인터리빙은 동일 <code>tid</code> 덮어쓰기로 아직 미지원(<a class="inline-link" href="#limits">한계 절 참조</a>).
+            ※ 단일 <code>req_id</code>의 3가지 정직한 예외: (1) TCP <code>SYN/FIN/ACK</code> 제어 패킷은 <code>0x0</code>으로 분리 · (2) <code>sock_req_map</code>은 <code>60초</code> TTL 적용 · (3) <code>M:N</code> 동시 인터리빙 시 <code>L2–L5</code> 소켓은 교차 오염 0건 귀속, 비소켓 훅은 <code>MULTIPLEXED_TID</code>로 정직 강등(<a class="inline-link" href="#limits">한계 절 참조</a>).
           </p>
         </div>
 
@@ -478,7 +478,7 @@
     <section id="layers" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <h2>L2~L7 커널 훅 · 24개 BPF 맵 계층별 아키텍처 지도</h2>
+          <h2>L2~L7 커널 훅 · 28개 BPF 맵 계층별 아키텍처 지도</h2>
           <p>
             <code>progs/*.bpf.c</code>와 <code>progs/kray_maps.h</code>에서 자동 집계한 계층별 커널 부착 지점, 맵, 단독 격리 명령 및 적용 경계입니다.
           </p>
@@ -642,9 +642,9 @@
               </tr>
               <tr>
                 <td><strong>환경 · 커널</strong></td>
-                <td><strong>Ubuntu (로컬 VM 미보유)</strong> · 바닐라 <code>Linux 5.8~6.10</code>(<code>rx_sk</code> 부재) · 바닐라 <code>Linux 6.11+</code>(<code>tcp_recvmsg</code> <code>PARM5</code> 제거) · 비특권 컨테이너 · <code>macOS</code> 로컬 커널 적재</td>
-                <td><span class="chip chip-warn">미검증 / 수정 필요</span></td>
-                <td>Ubuntu는 로컬 가상 머신 부재로 결과 제외 · 비수정 원형은 <code>rx_sk</code>(Linux 6.11+ · RHEL 9.5+ 백포트)와 <code>tcp_recvmsg</code> <code>PARM5</code>(&lt;5.19) 조합으로 RHEL/Rocky 9.5–9.8(<code>5.14</code> 백포트) 기준이며 바닐라 Linux 6.11+에는 <code>PARM5</code> 가드 필요</td>
+                <td><strong>Ubuntu/Debian/AL2023 (로컬 VM 미보유)</strong> · <code>T2-00</code> 멀티 BTF 매트릭스 · <code>28</code>+1(<code>29</code>)맵 SLA 재실측 · 외부 <code>k3s</code> 직접 부착 · 비특권 컨테이너 · <code>macOS</code> 로컬 커널 적재</td>
+                <td><span class="chip chip-warn">미검증 / 불가</span></td>
+                <td><code>Step 0</code> CO-RE 가드(<code>C-01..C-05</code>)는 구현·컴파일 완료이나 실부팅 검증은 Rocky 9.8(<code>5.14</code> 백포트) 단일 VM 1대 기준 · <code>T3-04</code>(Python 3.12+ <code>-X perf</code>)·<code>T3-06</code>(Java <code>perf-map-agent</code> 심볼)도 호스트 미보유로 미검증</td>
               </tr>
             </tbody>
           </table>
@@ -652,27 +652,27 @@
 
         <div class="standards-grid limits-grid">
           <article class="std-card std-card-warn">
-            <h3>실행 환경 · 커널 적재 경계</h3>
+            <h3>실행 환경 · 미검증 경계</h3>
             <ul>
-              <li><strong>Ubuntu 실커널 미검증</strong>: 로컬 UTM에 Ubuntu 가상 머신이 없으므로 모든 실험·녹화·검증은 Rocky Linux 9.8(<code>ebpf-wire-to-code-tracer</code>) 1대만 기준으로 합니다.</li>
-              <li><strong>커널 ABI 결합 경계</strong>: <code>skb:kfree_skb</code>가 <code>args-&gt;rx_sk</code>(업스트림 Linux 6.11+ 커밋 <code>c53795d48ee8</code> · RHEL 9.5+ 백포트)를, <code>tcp_recvmsg</code>가 <code>PT_REGS_PARM5</code>(업스트림 &lt;5.19)를 함께 사용해 비수정 원형은 RHEL/Rocky 9.5–9.8(<code>5.14</code> 백포트) 기준입니다.</li>
+              <li><strong>타 배포판 실부팅 미검증</strong>: <code>Step 0</code> CO-RE 가드(<code>C-01..C-05</code>)는 적용했으나 로컬에 Ubuntu/Debian/AL2023 가상 머신이 없어 실부팅(<code>T2-03</code>) 및 <code>T2-00</code> 멀티 BTF 매트릭스는 미검증입니다.</li>
+              <li><strong>런타임 심볼·외부 클러스터 미검증</strong>: Rocky 9.8 호스트에 Python 3.12+ 및 <code>perf-map-agent</code>가 없어 <code>T3-04</code>·<code>T3-06</code> 심볼 경로는 미검증이며, 외부 <code>k3s</code>(<code>DRAFT-4</code>) 직접 부착도 대상 미기동으로 미검증입니다.</li>
               <li><strong>권한 및 컨테이너 경계</strong>: 호스트 또는 특권 사이드카(<code>CAP_BPF</code> + <code>CAP_PERFMON</code> + <code>CAP_NET_ADMIN</code>)가 필요하며 <code>macOS</code>는 원격 SSH 제어와 오프라인 해부만 지원합니다.</li>
             </ul>
           </article>
 
           <article class="std-card std-card-warn">
-            <h3>L7 · Always-On · 프로토콜 측정 경계</h3>
+            <h3>구조적 트레이드오프 (<code>PR #3</code> · <code>PR #4</code>)</h3>
             <ul>
-              <li><strong>L7 Uprobe 네이티브 ELF 전용</strong>: <code>-b -s</code>는 C/C++/Rust ELF 실행 파일·<code>.so</code> 전용(Java JIT · V8 · Python 함수 직접 부착 불가)이며 초당 <code>10,000</code>건 속도 제한이 작동합니다.</li>
-              <li><strong>라이브 스트림 프로토콜 표기</strong>: 커널 라이브 <code>kray-daemon</code>은 포트 <code>80</code>/<code>8080</code>만 휴리스틱 <code>HTTP</code>로 표기합니다(RFC 바이트 판별은 오프라인 <code>kray proto</code> 전용).</li>
-              <li><strong>히스토그램 · 맵 상한</strong>: <code>log2</code> 버킷 보간 근사, <code>req_exemplar_map</code> <code>8,192</code>(저메모리 <code>2,048</code>) LRU 상한, <code>sock_req_map</code> <code>5초</code> TTL, IPv6 32비트 XOR 폴딩 해시 경계가 존재합니다.</li>
+              <li><strong>전용 <code>pkt_events</code> 링버퍼 대가</strong>: 크기 추측 역다중화와 텔레메트리 드롭 간섭을 없앤 대신 BPF 맵이 <code>28</code>개로 늘었고 <code>-P</code> 미사용 시에도 기본 <code>+1 MiB</code>(저메모리 <code>256 KiB</code>) 커널 메모리를 예약합니다.</li>
+              <li><strong><code>16</code>슬롯 <code>perf-map</code> LRU 상한</strong>: <code>-t 0</code> 다중 PID 스래싱을 차단하되 동시 활성 <code>17</code>개 이상 프로세스에서는 슬롯 축출·재파싱이 발생합니다.</li>
+              <li><strong>프레임 포인터 · 맵 상한</strong>: 꼬리 스택은 <code>-fomit-frame-pointer</code> 스트립 바이너리에서 최상위 주소만 반환하며, <code>sock_req_map</code> <code>60초</code> TTL, <code>req_exemplar_map</code> <code>8,192</code>(저메모리 <code>2,048</code>) LRU, IPv6 32비트 XOR 해시 경계가 존재합니다.</li>
             </ul>
           </article>
 
           <article class="std-card std-card-warn">
             <h3>벤치마크 · 메모리 해석 경계</h3>
             <ul>
-              <li><strong>잠금 메모리 실측치 (2026-12-23 재측정)</strong>: 현행 24개 kray 맵+<code>.kconfig</code>(25맵 <code>22.15 MiB</code>) + 53프로브(<code>0.93 MiB</code>) 합계 <code>23.08 MiB</code>(기본 <code>4 MiB</code> 링버퍼 <code>4.03 MiB</code>, 데몬 <code>VmRSS 12.83 MiB</code>)로 실측되었습니다.</li>
+              <li><strong>잠금 메모리 기준선과 <code>29</code>맵 미검증</strong>: <code>bpf_sla_benchmark_report.json</code>의 <code>23.08 MiB</code>는 <code>2026-12-23</code> <code>25</code>맵(<code>24</code> kray 맵+<code>.kconfig</code>) 실측치이며, <code>PR #3/#4</code> 4맵 추가 후 <code>28</code>+1=<code>29</code>맵 재실측은 <strong>미검증</strong>입니다.</li>
               <li><strong>전수 53훅 ABABAB 꼬리 지연 주의</strong>: 4 vCPU VM 루프백 <code>1,000 RPS</code>에서 BPF CPU는 <code>2.485%</code>(&lt;3%, 7계층 <code>mock_server</code> <code>0.511%</code>)였고 순수 서비스 지연 <code>p99.9</code>는 <code>4.311 → 4.768 ms</code>(<code>+10.61%</code>, <code>p99 +58.67%</code>, <code>N=3 vs 3</code> 표본력·VM C-state 지터 포함)로 측정되었습니다.</li>
               <li>운영에서는 <code>-L</code> 선택 계층 격리와 <code>--always-on</code> 모드로 훅 수와 링버퍼 전송량을 줄이는 사용법을 권장합니다.</li>
             </ul>
@@ -682,13 +682,13 @@
         <div id="roadmap" class="intent-panel" aria-label="앞으로 할 일 (향후 과제)">
           <div class="intent-head">
             <span class="scenario-badge">Future Work · Roadmap</span>
-            <strong>앞으로 할 일 (<code>v2.0.4</code> 이후 후속 과제)</strong>
+            <strong>앞으로 할 일 (남은 실측 및 의도적 보류 과제)</strong>
           </div>
           <p class="intent-lead">
-            <code>v2.0.4</code> 마감 범위에서 의도적으로 경계를 긋거나 미착수로 남겨 둔 4가지 후속 과제입니다.
+            <code>Step 0 + Phase 1 + DRAFT-4 엔진 + Option 2</code> 완료 이후 남은 실측 1건과 의도적 보류 과제입니다.
           </p>
           <div class="table-wrap">
-            <table class="catalog-table" aria-label="kray v2.0.4 이후 앞으로 할 일 목록">
+            <table class="catalog-table" aria-label="kray 이후 앞으로 할 일 목록">
               <thead>
                 <tr>
                   <th scope="col">구분</th>
@@ -699,28 +699,28 @@
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>1. 실운영 타겟 연동 (<code>DRAFT-4</code>)</strong></td>
-                  <td>외부 멀티티어 서비스(<code>react-next-spring-postgresql-terraform-aws</code>: Spring Boot · PostgreSQL 18 · Rocky Linux 가상 머신/<code>k3s</code>)에 타겟 코드 수정 없이 비침습 부착하고, 커널 드롭·재전송률(<code>R_net</code>) · 꼬리 초과율(<code>R_tail</code>) · 장애 판정 빈도(<code>R_verdict</code>)와 <code>L2~L7</code> 분위수를 단일 <code>JSON</code> 스냅샷으로 집계</td>
-                  <td><span class="chip chip-warn">미착수 · DRAFT-4</span></td>
-                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/tree/main/backlog/drafts" target="_blank" rel="noopener noreferrer">backlog/drafts</a> · 무수정 부착, 3대 지표 <code>&gt; 0%</code> 주입 실측, <code>p99</code>·<code>Zero-Drop</code> 회귀 0건</td>
+                  <td><strong>1. <code>28</code>+1=<code>29</code>맵 SLA 재실측</strong></td>
+                  <td><code>PR #3/#4</code> 추가 4맵 반영 상태에서 Rocky 9.8 <code>kray bench --remote</code> 1회 재실행해 <code>bpf_sla_benchmark_report.json</code>과 <code>docsync</code> 갱신</td>
+                  <td><span class="chip chip-warn">미검증 · 25맵 기준선</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/references/01_claim_and_metric_audit.md" target="_blank" rel="noopener noreferrer">감사 원장 U-01</a> · <code>29</code>맵 <code>bytes_memlock</code>, BPF CPU <code>&lt; 3.0%</code>, <code>nmissed == 0</code></td>
                 </tr>
                 <tr>
-                  <td><strong>2. <code>M:N</code> 사용자 공간 다중화 (<code>ADR-02</code> · 범위 외)</strong></td>
-                  <td><strong>1차 대상(<code>ADR-02 Proposed</code>)</strong>: Java 21+ <code>Virtual Thread</code> · Java <code>WebFlux/Netty</code> · Node.js <code>libuv</code> 동시 인터리빙 · Python <code>asyncio/FastAPI/Uvicorn</code> 동시 코루틴(1단계 L2–L5 소켓 경로 교차 오염 차단 + 2단계 <code>OTEP 4947</code>). <strong>별도 장기 보류(<code>ADR-02</code> 범위 외)</strong>: Go <code>goroutine</code> · Rust <code>Tokio</code></td>
-                  <td><span class="chip chip-warn">보류 · ADR-02 Proposed / 범위 외</span></td>
-                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 제안서</a> · 1단계 L2–L5 소켓 교차 오염 0건 검증(<code>Go</code>/<code>Tokio</code>는 1차 제외)</td>
+                  <td><strong>2. 실운영 타겟 연동 (<code>DRAFT-4</code>)</strong></td>
+                  <td><code>kray snapshot --profile spring-postgres</code>(<code>R_net</code>·<code>R_tail</code>·<code>R_verdict</code>) 엔진 및 Rocky 9.8 <code>tc netem</code> 검증(<code>verify_draft4_snapshot.py</code>) 완료. 외부 <code>react-next-spring-postgresql-terraform-aws</code> <code>k3s</code> 직접 부착은 대상 기동 시 실행</td>
+                  <td><span class="chip chip-pass">엔진 완료</span> <span class="chip chip-warn">외부 k3s 미검증</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/tree/main/backlog/drafts" target="_blank" rel="noopener noreferrer">backlog/drafts</a> · 무수정 부착, 3대 지표 <code>&gt; 0%</code> 주입 실측, <code>Zero-Drop</code> 회귀 0건</td>
                 </tr>
                 <tr>
-                  <td><strong>3. 단일 소켓 다중 스트림 · 라이브 <code>TLS</code></strong></td>
-                  <td><code>HTTP/2</code> · <code>gRPC</code> 단일 TCP 소켓 다중 스트림 분리(<code>sock_req_map</code> 1:1 제약 해제) 및 라이브 커널 <code>Transport Layer Security (TLS)</code> 평문 경계 연계 검토</td>
-                  <td><span class="chip chip-warn">보류</span></td>
-                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md" target="_blank" rel="noopener noreferrer">ADR-01 경계</a> · <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/01_protocol_rfcs_and_framing.md" target="_blank" rel="noopener noreferrer">프로토콜 명세</a> · 현재는 오프라인 <code>kray proto inspect http2/tls</code>만 지원</td>
+                  <td><strong>3. <code>M:N</code> 후속 단계 (<code>ADR-02 Phase 2/3</code> · 범위 외)</strong></td>
+                  <td><strong>Step 0 + Phase 1 완료</strong>(<code>verify_phase1_live_e2e.py 8/8</code>). <strong>보류 과제</strong>: <code>Phase 2</code>(<code>OTEP 4947</code> 비소켓 정밀 귀속) · <code>Phase 3</code>(DWARF/SFrame 언와인딩) · <code>T3-04</code>/<code>T3-06</code> 심볼 실측 · Go/Tokio(범위 외)</td>
+                  <td><span class="chip chip-pass">Phase 1 완료</span> <span class="chip chip-warn">Phase 2/3 보류</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 명세</a> · 비소켓 코루틴 귀속 및 프레임 포인터 미포함 바이너리 언와인딩</td>
                 </tr>
                 <tr>
-                  <td><strong>4. 추가 커널·배포판 교차 검증 · 장기 요청</strong></td>
-                  <td><code>Ubuntu</code>(업스트림 <code>Linux 6.11+</code>에서 <code>tcp_recvmsg</code> <code>PARM5</code>·<code>rx_sk</code> CO-RE 이식성 가드 적용 <code>Step 0</code>) 실가상 머신 교차 실측(<code>verify_real_usage_e2e.py</code> · <code>verify all-100 --live</code>) 확대 및 <code>sock_req_map</code> <code>5초 → 60초</code> TTL 확장 정책 검토</td>
-                  <td><span class="chip chip-warn">미착수 · ADR-02 Step 0</span></td>
-                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 Step 0</a> · 현재 전수 실측은 Rocky Linux 9.8 단일 가상 머신(<code>ebpf-wire-to-code-tracer</code>) 1대 기준</td>
+                  <td><strong>4. 단일 소켓 다중 스트림 · 라이브 <code>TLS</code> · 타 배포판 실부팅</strong></td>
+                  <td><code>HTTP/2</code> · <code>gRPC</code> 단일 TCP 소켓 다중 스트림 분리, 라이브 <code>TLS</code> 평문 경계 연계, 그리고 Ubuntu/Debian/AL2023 실커널 부팅(<code>T2-03</code>) 및 <code>T2-00</code> 멀티 BTF 매트릭스</td>
+                  <td><span class="chip chip-warn">보류 · 타 배포판 미검증</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md" target="_blank" rel="noopener noreferrer">ADR-01 경계</a> · <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 4.1절</a></td>
                 </tr>
               </tbody>
             </table>
@@ -733,7 +733,7 @@
       <div class="container">
         <div class="section-head">
           <h2>실커널 검증 근거 (Verify) 및 정적 웹 보안 · 문서 무결성 게이트</h2>
-          <p>모든 정량 수치는 단일 실측 가상 머신(<code>ebpf-wire-to-code-tracer</code>)과 자동화된 무결성 게이트로 검증하며, 미지원·보류 경계는 <a class="inline-link" href="#limits">위 한계 절</a>에 분리 명시했습니다.</p>
+          <p>모든 정량 수치는 단일 실측 가상 머신(<code>ebpf-wire-to-code-tracer</code>)과 자동화된 무결성 게이트로 검증하며, 트레이드오프·미검증 경계는 <a class="inline-link" href="#limits">위 한계 절</a>에 분리 명시했습니다.</p>
         </div>
 
         <div class="standards-grid">
@@ -742,8 +742,8 @@
             <ul>
               <li><strong>유일한 실측 가상 머신 (UTM 1대 고정)</strong>: <code>ebpf-wire-to-code-tracer</code> (Rocky Linux 9.8, <code>5.14.0-687.10.1.el9_8.0.1.aarch64</code>, <code>4 vCPU</code>) — 모든 실험·녹화·검증 결과의 유일한 실행 환경입니다.</li>
               <li><strong>비모의(Non-Mock) 6단계 실사용 E2E</strong>: <code>scripts/verify_real_usage_e2e.py</code> — <code>doctor</code> · <strong>Node.js v24.22.1</strong> · <strong>자바 가상 머신 (OpenJDK 25.0.5 LTS)</strong> · <strong>Python 3.9.25 live agent</strong> · <strong>즉석 컴파일 Native C Uprobe</strong> · CLI 계약 및 누수 0건 (<strong>6/6 PASS</strong>)</li>
-              <li><strong>100대 랩 전수 실행</strong>: <code>kray --host ebpf-wire-to-code-tracer verify all-100 --live</code> <strong>100/100 PASS</strong> (실커널 <code>mock_server</code> 추적 59 · C 셀프테스트 7 · 에이전트 라이브 5 · 호스트 실증 6 · 오프라인 프로토콜 23)</li>
-              <li><strong>서비스 수준 협약 성적표 및 로컬 실패 조건 검증</strong>: 1,000 RPS <code>2.209%</code> BPF CPU (전 훅 서비스 <code>p99.9 +104.78%</code> 주의) · 18맵 기준선 <code>21.21 MiB</code> 잠금 메모리(24맵 재측정 미검증) · <code>kretprobe nmissed == 0</code> · 별도 로컬 단위·C 시뮬레이터 8종 실패 조건(<code>FAIL-01~08</code>, 20회 반복 결정론 확인)</li>
+              <li><strong>100대 랩 및 Phase 1 · 패킷 검증</strong>: <code>verify all-100 --live</code> <strong>100/100 PASS</strong>, <code>verify_live_kernel_packets.py</code> <strong>9/9 PASS</strong>, <code>verify_phase1_live_e2e.py</code> <strong>8/8 PASS</strong>, <code>verify_draft4_snapshot.py</code> <strong>PASS</strong>, <code>test_progs</code> <strong>7/7 PASS</strong>(<code>28</code>맵)</li>
+              <li><strong>서비스 수준 협약 성적표 및 로컬 실패 조건 검증</strong>: 1,000 RPS <code>2.485%</code> BPF CPU (전 훅 서비스 <code>p99.9 +10.61%</code> · <code>p99 +58.67%</code> 주의) · <code>25</code>맵 기준선 <code>23.08 MiB</code> 잠금 메모리(<code>28</code>+1=<code>29</code>맵 재측정 미검증) · <code>kretprobe nmissed == 0</code> · 별도 로컬 단위·C 시뮬레이터 8종 실패 조건(<code>FAIL-01~08</code>, 20회 반복 결정론 확인)</li>
             </ul>
           </article>
 
