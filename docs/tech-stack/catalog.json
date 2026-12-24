@@ -1,0 +1,910 @@
+{
+  "schema_version": 1,
+  "repo": "ebpf-wire-to-code-tracer",
+  "license": "GPL-2.0-only",
+  "created_date": "2026-12-24",
+  "updated_date": "2026-12-24",
+  "overview_title": "ebpf-wire-to-code-tracer (kray) 기술 스택 · 공식 문서 · 표준·오픈소스 추적 허브",
+  "overview_description": "kray의 커널 eBPF·libbpf·CO-RE·glibc C17 데몬·ELF/DWARF·무의존 Python 제어 평면·네트워크 프로토콜 표준·CI/CD 및 공급망 증명 전 기술 스택 추적 지도",
+  "related_docs": [
+    {
+      "label": "전체 문서 및 3단계 학습 허브 (docs/README.md)",
+      "path": "../README.md"
+    },
+    {
+      "label": "외부 공식 원전 116건 동기화 허브 (ref/README.md)",
+      "path": "../../ref/README.md"
+    },
+    {
+      "label": "과대포장 제거 · 수치 감사 원장 (references/README.md)",
+      "path": "../../references/README.md"
+    },
+    {
+      "label": "BPF 프로파일링 · SLA 벤치마크",
+      "path": "../audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md"
+    }
+  ],
+  "domains": [
+    {
+      "id": "01-kernel-ebpf-and-clang",
+      "filename": "01-kernel-ebpf-and-clang.md",
+      "title": "01. 리눅스 커널 eBPF · libbpf · BTF · CO-RE 계측 계층",
+      "summary": "Linux eBPF 검증기(RFC 9669), libbpf CO-RE/BTF, BPF Ring Buffer·Per-CPU 히스토그램, XDP·네트워크 스택(L2~L4), Tracepoint/Kprobe/Uprobe/Stack Trace, LLVM Clang BPF 백엔드와 bpftool 계층"
+    },
+    {
+      "id": "02-userspace-glibc-daemon-and-abi",
+      "filename": "02-userspace-glibc-daemon-and-abi.md",
+      "title": "02. 사용자 공간 glibc C17 데몬 · ELF/DWARF · perf-map 계층",
+      "summary": "Modern C17·glibc 2.34+ 멀티 번역 단위 데몬, ELF·DWARF 5·AArch64 .eh_frame 언와인드 안전 Uprobe, /tmp/perf-<pid>.map JIT 심볼 해석, CFS/futex/cgroup v2, Clang ASan/UBSan 하네스 계층"
+    },
+    {
+      "id": "03-python-control-plane-and-protocols",
+      "filename": "03-python-control-plane-and-protocols.md",
+      "title": "03. 무의존 Python 제어 평면 · 네트워크 프로토콜 표준 · 정적 쇼케이스",
+      "summary": "외부 패키지 0개 Python 3.9+ 제어 평면 및 PEP 517 패키징, RFC 791/8200/9293/9113/8446·IEEE 802.1Q 프로토콜 해부, Graphviz DOT·GitHub Pages 쇼케이스, Charm VHS 녹화, POSIX sh·BSD sysexits(3)"
+    },
+    {
+      "id": "04-ci-release-and-verification",
+      "filename": "04-ci-release-and-verification.md",
+      "title": "04. 지속적 통합(CI) · 릴리스 · 공급망 증명 · 문서 정합성",
+      "summary": "GitHub Actions CI·멀티아키텍처 릴리스, SLSA v1.0 빌드 출처 증명, Docker·Rocky Linux 9.8 타깃 런타임, Ruff(C901<=10)·ShellCheck, docsync v2·source-header·ref/sync_ref.py 정합성 계층"
+    }
+  ],
+  "technologies": [
+    {
+      "id": "linux-ebpf-verifier",
+      "domain": "01-kernel-ebpf-and-clang",
+      "name": "Linux eBPF & Verifier (IETF RFC 9669)",
+      "version": "Linux 5.14+ (Rocky Linux 9.8) · RFC 9669",
+      "category": "커널 가상 머신 · 안전성 검증",
+      "role": "6개 커널 마이크로 모듈 54개 프로그램을 정적 경계 증명(512B 스택·유계 루프) 통과 상태로 커널 공간에 안전 적재",
+      "official_doc_root": "https://docs.kernel.org/bpf/verifier.html",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/torvalds/linux",
+      "oss_ref": "457f44363a88",
+      "used_in": [
+        {
+          "path": "progs/kray_abi.h",
+          "note": "64B 정본 kray_event_t 바이너리 인터페이스 정의"
+        },
+        {
+          "path": "progs/kray_always_on.h",
+          "note": "상시 관측 7x32 log2 히스토그램 및 꼬리 임계치 억제 로직"
+        },
+        {
+          "path": "docs/ebpf_internals/01_verifier_rules_and_limits.md",
+          "note": "검증기 320B 스택·유계 루프·BTF/CO-RE 규칙 정리"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Linux Kernel eBPF Verifier",
+          "url": "https://docs.kernel.org/bpf/verifier.html",
+          "principle": "DAG/CFG 정적 분석으로 포인터 경계·스택 상한·무한 루프를 적재 전 증명"
+        },
+        {
+          "topic": "IETF RFC 9669: BPF ISA",
+          "url": "https://datatracker.ietf.org/doc/html/rfc9669",
+          "principle": "64비트 레지스터·ALU64/ALU32 명령어 집합과 호출 규약 표준"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "torvalds/linux commit 457f44363a88 (BPF Ring Buffer)",
+          "url": "https://github.com/torvalds/linux/commit/457f44363a88",
+          "note": "Linux 5.8 BPF_MAP_TYPE_RINGBUF 도입 커밋"
+        }
+      ]
+    },
+    {
+      "id": "libbpf-core-btf",
+      "domain": "01-kernel-ebpf-and-clang",
+      "name": "libbpf & BPF CO-RE (BTF)",
+      "version": "libbpf 1.x · CO-RE vmlinux.h",
+      "category": "커널 이식성 · 스켈레톤 로더",
+      "role": "BTF 타입 정보와 Clang 재배치 기록으로 컴파일 1회 바이너리를 타깃 커널 구조체 오프셋에 자동 재배치",
+      "official_doc_root": "https://docs.kernel.org/bpf/libbpf/libbpf_overview.html",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/libbpf/libbpf",
+      "oss_ref": "v1.5.0",
+      "used_in": [
+        {
+          "path": "progs/Makefile",
+          "note": "BPF CO-RE 오브젝트(.bpf.o) 및 스켈레톤 헤더 빌드 규칙"
+        },
+        {
+          "path": "daemon/daemon_attach.c",
+          "note": "libbpf 스켈레톤 적재·autoload 프루닝·훅 부착 생명주기 관리"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "libbpf Overview & CO-RE",
+          "url": "https://docs.kernel.org/bpf/libbpf/libbpf_overview.html",
+          "principle": "컴파일 시점 BTF 오프셋 기록을 로드 시점 타깃 커널 BTF로 재배치"
+        },
+        {
+          "topic": "BPF Type Format (BTF)",
+          "url": "https://docs.kernel.org/bpf/btf.html",
+          "principle": "/sys/kernel/btf/vmlinux 메타데이터로 커널 구조체 레이아웃 인코딩"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "libbpf/libbpf v1.5.0 릴리스 태그",
+          "url": "https://github.com/libbpf/libbpf/releases/tag/v1.5.0",
+          "note": "CO-RE 로더 및 정적 libbpf.a 기준선"
+        }
+      ]
+    },
+    {
+      "id": "bpf-ringbuf-maps",
+      "domain": "01-kernel-ebpf-and-clang",
+      "name": "BPF Ring Buffer & Per-CPU Maps",
+      "version": "28 Maps · events 4MiB + pkt_events 1MiB",
+      "category": "커널-사용자 무복사 통신 · 집계",
+      "role": "이중 링버퍼(events·pkt_events)와 무잠금 Per-CPU 배열 맵으로 고속 요청 0B 억제 및 8,000 RPS 드롭 0 달성",
+      "official_doc_root": "https://docs.kernel.org/bpf/ringbuf.html",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/torvalds/linux",
+      "oss_ref": "457f44363a88",
+      "used_in": [
+        {
+          "path": "progs/kray_abi_always_on.h",
+          "note": "7계층 x 32버킷 log2 히스토그램 및 슬롯 구조 정의"
+        },
+        {
+          "path": "progs/kray_always_on_backfill.h",
+          "note": "임계치 초과 꼬리 이상치 역추적 전송 로직"
+        },
+        {
+          "path": "docs/ebpf_internals/02_ringbuf_and_concurrency.md",
+          "note": "링버퍼 메모리 배리어(AArch64 dmb ishld)와 동시성 계약"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "BPF Ring Buffer",
+          "url": "https://docs.kernel.org/bpf/ringbuf.html",
+          "principle": "다중 CPU 생산자-단일 소비자 공유 링으로 이벤트 시간순 보존과 메모리 절감"
+        },
+        {
+          "topic": "BPF_MAP_TYPE_ARRAY & PERCPU_ARRAY",
+          "url": "https://docs.kernel.org/bpf/map_array.html",
+          "principle": "CPU별 독립 슬롯으로 원자 락 경합 없이 히스토그램 누적"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "torvalds/linux commit 457f44363a88",
+          "url": "https://github.com/torvalds/linux/commit/457f44363a88",
+          "note": "BPF_MAP_TYPE_RINGBUF 커널 원천 커밋"
+        }
+      ]
+    },
+    {
+      "id": "xdp-linux-networking",
+      "domain": "01-kernel-ebpf-and-clang",
+      "name": "XDP & Linux Networking Stack (L2~L4)",
+      "version": "L2 XDP · sk_buff · kfree_skb_reason",
+      "category": "커널 네트워크 계측",
+      "role": "L2 NIC 수신(XDP)에서 4-튜플 req_id를 채번하고 IP/TCP 드롭 사유·재전송·소켓 수신 버퍼 체류 지연을 추적",
+      "official_doc_root": "https://docs.kernel.org/networking/af_xdp.html",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/torvalds/linux",
+      "oss_ref": "c504e5c2f964",
+      "used_in": [
+        {
+          "path": "docs/kernel_architecture/01_skb_lifecycle_and_memory.md",
+          "note": "sk_buff 선형·비선형 메모리 및 QUEUE_PURGE 필터 설계"
+        },
+        {
+          "path": "docs/kernel_architecture/02_tcp_call_graph_and_execution.md",
+          "note": "TCP 송수신 SoftIRQ·프로세스 호출 그래프 인과 정리"
+        },
+        {
+          "path": "docs/kernel_architecture/05_rhel9_drop_reasons_socket_roles_and_streaming_tx.md",
+          "note": "RHEL 9.8 드롭 사유 및 소켓 역할 귀속 명세"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "AF_XDP and XDP_SKB Generic Mode",
+          "url": "https://docs.kernel.org/networking/af_xdp.html",
+          "principle": "네이티브 드라이버 XDP와 제네릭 XDP_SKB 폴백 경로에서 sk_buff 할당 전 L2 패킷 채번"
+        },
+        {
+          "topic": "Scaling in the Linux Networking Stack",
+          "url": "https://docs.kernel.org/networking/scaling.html",
+          "principle": "NAPI·SoftIRQ·RSS/RPS 실행 문맥 경계에서 패킷 지연을 분해"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "torvalds/linux commit c504e5c2f964 (kfree_skb_reason)",
+          "url": "https://github.com/torvalds/linux/commit/c504e5c2f964",
+          "note": "enum skb_drop_reason 기반 패킷 드롭 사유 추적 원천"
+        },
+        {
+          "label": "torvalds/linux commit c53795d48ee8 (trace_kfree_skb rx_sk)",
+          "url": "https://github.com/torvalds/linux/commit/c53795d48ee8",
+          "note": "수신 소켓(rx_sk) 귀속 백포트 기준 커밋"
+        }
+      ]
+    },
+    {
+      "id": "tracepoints-kprobes-uprobes",
+      "domain": "01-kernel-ebpf-and-clang",
+      "name": "Tracepoints · Kprobes · Uprobes · BPF Stack Trace",
+      "version": "Linux 5.14+ · bpf_get_attach_cookie · BPF_F_USER_STACK",
+      "category": "커널·사용자 함수 후킹",
+      "role": "정적 Tracepoint, 동적 Kprobe/Kretprobe(r2048 풀), 사용자 공간 Uprobe 및 꼬리 전용 사용자 스택 추적을 결합",
+      "official_doc_root": "https://docs.kernel.org/trace/tracepoints.html",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/torvalds/linux",
+      "oss_ref": "7adfc6c9b315",
+      "used_in": [
+        {
+          "path": "daemon/daemon_attach.c",
+          "note": "Tracepoint·Kprobe·Uprobe 선택적 부착 및 쿠키 바인딩"
+        },
+        {
+          "path": "daemon/daemon_aarch64_ret.c",
+          "note": "AArch64 예외 안전 RET Uprobe 오프셋 계산"
+        },
+        {
+          "path": "progs/kray_async_meta.h",
+          "note": "Phase 1 M:N 소켓 귀속 및 꼬리 사용자 스택 메타 구조"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Linux Kernel Tracepoints",
+          "url": "https://docs.kernel.org/trace/tracepoints.html",
+          "principle": "안정적 정적 계측 지점으로 스케줄러·소켓·블록 I/O 이벤트 수집"
+        },
+        {
+          "topic": "Kprobes & Uprobe-tracer",
+          "url": "https://docs.kernel.org/trace/uprobetracer.html",
+          "principle": "사용자 바이너리 ELF 오프셋에 브레이크포인트 트랩을 걸어 L7 함수 진입·반환 계측"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "torvalds/linux commit 7adfc6c9b315 (bpf_get_attach_cookie)",
+          "url": "https://github.com/torvalds/linux/commit/7adfc6c9b315",
+          "note": "단일 프로그램 멀티 부착 식별용 어태치 쿠키 도입 커밋"
+        }
+      ]
+    },
+    {
+      "id": "clang-bpf-bpftool",
+      "domain": "01-kernel-ebpf-and-clang",
+      "name": "LLVM Clang (BPF Backend) & bpftool",
+      "version": "Clang BPF Target · bpftool v7.5.0",
+      "category": "BPF 툴체인 · 스켈레톤 생성",
+      "role": "C17 BPF 커널 소스를 -target bpf로 컴파일하고 vmlinux.h BTF 덤프 및 C 스켈레톤 헤더를 자동 생성",
+      "official_doc_root": "https://clang.llvm.org/docs/",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/libbpf/bpftool",
+      "oss_ref": "v7.5.0",
+      "used_in": [
+        {
+          "path": "Makefile",
+          "note": "LLVM Clang BPF 백엔드 탐색 및 아키텍처별(__TARGET_ARCH) 빌드"
+        },
+        {
+          "path": "progs/Makefile",
+          "note": "bpftool gen skeleton 및 .bpf.o 컴파일 규칙"
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "note": "Ubuntu 24.04 러너 호스트 BTF 기반 make bpf 검증"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Clang Compiler User's Manual",
+          "url": "https://clang.llvm.org/docs/UsersManual.html",
+          "principle": "-target bpf -g 옵션으로 BTF 디버그 정보와 CO-RE 재배치 섹션 생성"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "libbpf/bpftool v7.5.0 릴리스 태그",
+          "url": "https://github.com/libbpf/bpftool/releases/tag/v7.5.0",
+          "note": "BTF vmlinux.h 및 스켈레톤 생성기 기준 버전"
+        }
+      ]
+    },
+    {
+      "id": "modern-c17-glibc",
+      "domain": "02-userspace-glibc-daemon-and-abi",
+      "name": "Modern C17 & GNU C Library (glibc 2.34+)",
+      "version": "GNU17 · glibc 2.34+ · 19 .c + 11 .h",
+      "category": "사용자 공간 데몬 런타임",
+      "role": "가변 정적 전역 0개(struct kray_daemon_ctx *) 멀티 번역 단위 데몬을 PIE/Full RELRO 하드닝으로 실행",
+      "official_doc_root": "https://www.gnu.org/software/libc/manual/",
+      "source_kind": "open_source",
+      "oss_repo": "https://sourceware.org/git/glibc.git",
+      "oss_ref": "glibc-2.34",
+      "used_in": [
+        {
+          "path": "daemon/daemon_cli.c",
+          "note": "명령줄 옵션 파싱 및 kray_daemon_ctx 생명주기 진입점"
+        },
+        {
+          "path": "daemon/daemon_attach.c",
+          "note": "이중 링버퍼 소비 및 시그널 안전 종료 루프"
+        },
+        {
+          "path": "Makefile",
+          "note": "C17 멀티 번역 단위 컴파일 및 glibc 링크 규칙"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "GNU C Library Reference Manual",
+          "url": "https://www.gnu.org/software/libc/manual/",
+          "principle": "POSIX 스레드·시그널·동적 심볼/런타임 호환을 제공하는 리눅스 표준 C 라이브러리"
+        },
+        {
+          "topic": "GCC __atomic Builtins",
+          "url": "https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html",
+          "principle": "약순서 AArch64 CPU에서 acquire/release 메모리 순서 보장"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "GNU Binutils ld 보안 링크 옵션",
+          "url": "https://sourceware.org/binutils/docs/ld/Options.html",
+          "note": "-Wl,-z,relro,-z,now,-z,noexecstack ELF 바이너리 하드닝 기준"
+        }
+      ]
+    },
+    {
+      "id": "elf-dwarf5-ehframe",
+      "domain": "02-userspace-glibc-daemon-and-abi",
+      "name": "ELF · DWARF 5 · AArch64 .eh_frame",
+      "version": "ELF64 · DWARF 5 · PT_GNU_STACK",
+      "category": "바이너리 ABI · 심볼 역매핑",
+      "role": "/proc/<pid>/maps PIE/ASLR 역매핑과 .symtab/.dynsym/.eh_frame 파싱으로 AArch64 예외 안전 RET Uprobe 구현",
+      "official_doc_root": "https://man7.org/linux/man-pages/man5/elf.5.html",
+      "source_kind": "standard",
+      "used_in": [
+        {
+          "path": "daemon/daemon_aarch64_ret.c",
+          "note": "ARM64 함수 에필로그 및 .eh_frame 기반 안전 반환 지점 탐색"
+        },
+        {
+          "path": "docs/runtime_abi/01_elf_dwarf_symbol_mapping.md",
+          "note": "ELF 심볼 테이블과 PIE/ASLR 가상 주소 역산 명세"
+        },
+        {
+          "path": "docs/runtime_abi/03_aarch64_unwind_safe_uprobes_and_eh_frame.md",
+          "note": "ARM64 예외 언와인드 안전 Uprobe 설계 문서"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "man7.org elf(5)",
+          "url": "https://man7.org/linux/man-pages/man5/elf.5.html",
+          "principle": "ELF 섹션 헤더(.symtab/.dynsym) 및 PT_GNU_STACK 세그먼트 바이너리 규격"
+        },
+        {
+          "topic": "DWARF Version 5 Standard",
+          "url": "https://dwarfstd.org/dwarf5std.html",
+          "principle": "Call Frame Information(.eh_frame FDE)을 통한 함수 범위·언와인드 정보 해석"
+        }
+      ],
+      "oss_traces": []
+    },
+    {
+      "id": "linux-perf-jit-map",
+      "domain": "02-userspace-glibc-daemon-and-abi",
+      "name": "Linux perf JIT Map Interface (/tmp/perf-<pid>.map)",
+      "version": "16-slot Multi-PID LRU Cache",
+      "category": "JIT · 인터프리터 심볼 해석",
+      "role": "Node.js V8·OpenJDK·Python -X perf가 내보내는 /tmp/perf-<pid>.map을 16슬롯 멀티 PID LRU 캐시로 해석",
+      "official_doc_root": "https://docs.python.org/3/howto/perf_profiling.html",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/jvm-profiling-tools/perf-map-agent",
+      "oss_ref": "v1.0",
+      "used_in": [
+        {
+          "path": "docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md",
+          "note": "ADR-02 Phase 1 꼬리 스택 및 16슬롯 멀티 PID perf-map LRU 설계"
+        },
+        {
+          "path": "scripts/verify_phase1_live_e2e.py",
+          "note": "Rocky Linux 9.8 실커널 Phase 1 8/8 종단 검증 스크립트"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Python perf Profiler Support",
+          "url": "https://docs.python.org/3/howto/perf_profiling.html",
+          "principle": "START SIZE symbolname 형식의 /tmp/perf-<pid>.map 트램펄린 심볼 규약"
+        },
+        {
+          "topic": "OpenJDK JEP 444 (Virtual Threads)",
+          "url": "https://openjdk.org/jeps/444",
+          "principle": "M:N 캐리어 스레드 스케줄링과 소켓 귀속 경계 근거"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "Node.js CLI --perf-basic-prof 문서",
+          "url": "https://nodejs.org/api/cli.html",
+          "note": "V8 JIT 심볼 perf-map 내보내기 옵션 규약"
+        }
+      ]
+    },
+    {
+      "id": "linux-sched-futex-cgroup",
+      "domain": "02-userspace-glibc-daemon-and-abi",
+      "name": "Linux Scheduler (CFS/EEVDF) · Futex · Control Group v2",
+      "version": "L6 runqlat · futex(2) · cgroup v2",
+      "category": "OS 스케줄링 · 락 · 자원 격리",
+      "role": "L6 스케줄러 실행 대기(runqlat), 64슬롯 워커 풀 futex 경합 추적 및 cgroup v2 저메모리 자동 링버퍼 축소 구현",
+      "official_doc_root": "https://docs.kernel.org/scheduler/sched-design-CFS.html",
+      "source_kind": "standard",
+      "used_in": [
+        {
+          "path": "docs/kernel_architecture/04_scheduler_and_lock_contention.md",
+          "note": "runqlat·futex 64슬롯 핸드오프·데몬 자가 제외 규칙"
+        },
+        {
+          "path": "docs/GUIDE.md",
+          "note": "cgroup v2 memory.max 감지 시 저메모리 256 KiB 축소 동작 명세"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Linux Kernel CFS Scheduler",
+          "url": "https://docs.kernel.org/scheduler/sched-design-CFS.html",
+          "principle": "sched_waking → sched_switch 구간에서 CPU 실행 대기 지연 계측"
+        },
+        {
+          "topic": "Linux Control Group v2",
+          "url": "https://docs.kernel.org/admin-guide/cgroup-v2.html",
+          "principle": "memory.max/memory.current 여분을 확인해 컨테이너 OOM을 방지"
+        },
+        {
+          "topic": "man7.org futex(2)",
+          "url": "https://man7.org/linux/man-pages/man2/futex.2.html",
+          "principle": "FUTEX_WAIT/FUTEX_WAKE 커널 진입 경합 구간을 L6 락 지연으로 계측"
+        }
+      ],
+      "oss_traces": []
+    },
+    {
+      "id": "clang-asan-ubsan-harnesses",
+      "domain": "02-userspace-glibc-daemon-and-abi",
+      "name": "Clang ASan · UBSan & Native C/C++ Harnesses",
+      "version": "Clang -fsanitize=address,undefined -Werror",
+      "category": "메모리 안전 · 네이티브 테스트",
+      "role": "CI 매 PR마다 C 데몬 파서·커널 시뮬레이터·모의 서버를 AddressSanitizer·UndefinedBehaviorSanitizer로 강제 검증",
+      "official_doc_root": "https://clang.llvm.org/docs/AddressSanitizer.html",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/llvm/llvm-project",
+      "oss_ref": "llvmorg-18.1.8",
+      "used_in": [
+        {
+          "path": "tests/native/kernel_sim_harness.c",
+          "note": "사용자 공간 커널 이벤트 시뮬레이션 공유 라이브러리 하네스"
+        },
+        {
+          "path": "tests/native/mock_server.cpp",
+          "note": "10종 분기 워크로드 비모의 C++ 테스트 서버"
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "note": "ASan+UBSan -fno-sanitize-recover=all 컴파일 및 실행 게이트"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Clang AddressSanitizer",
+          "url": "https://clang.llvm.org/docs/AddressSanitizer.html",
+          "principle": "힙·스택 버퍼 오버플로 및 해제 후 사용(UAF)을 런타임 즉시 중단"
+        },
+        {
+          "topic": "Clang UndefinedBehaviorSanitizer",
+          "url": "https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html",
+          "principle": "정수 오버플로·정렬 위반 등 C/C++ 미정의 동작을 즉시 검출"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "llvm/llvm-project llvmorg-18.1.8 태그",
+          "url": "https://github.com/llvm/llvm-project/releases/tag/llvmorg-18.1.8",
+          "note": "Ubuntu 24.04 기본 LLVM/Clang 18 기준선"
+        }
+      ]
+    },
+    {
+      "id": "python-stdlib-pep517",
+      "domain": "03-python-control-plane-and-protocols",
+      "name": "Python 3.9+ Standard Library & PEP 517",
+      "version": "Python >= 3.9 (외부 런타임 의존성 0개)",
+      "category": "제어 평면 · 패키징",
+      "role": "외부 패키지 0개 Python 표준 라이브러리만으로 CLI·원격 SSH 제어·kray snapshot·100개 검증 시나리오와 PEP 517 백엔드 구현",
+      "official_doc_root": "https://docs.python.org/3/library/index.html",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/python/cpython",
+      "oss_ref": "v3.12.8",
+      "used_in": [
+        {
+          "path": "pyproject.toml",
+          "note": "dependencies=[] 및 자체 kray._pep517 빌드 백엔드 선언"
+        },
+        {
+          "path": "kray/_pep517.py",
+          "note": "외부 setuptools 없이 PEP 517 wheel/sdist 생성 구현"
+        },
+        {
+          "path": "bin/kray",
+          "note": "제어 평면 CLI 실행 진입점 래퍼"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Python Standard Library",
+          "url": "https://docs.python.org/3/library/index.html",
+          "principle": "macOS·Linux 이기종 환경에서 추가 패키지 설치 없이 즉시 실행되는 제어 평면"
+        },
+        {
+          "topic": "PEP 517 Build System Interface",
+          "url": "https://peps.python.org/pep-0517/",
+          "principle": "pyproject.toml build-backend 규약으로 자체 무의존 빌드 훅 제공"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "python/cpython v3.12.8 태그",
+          "url": "https://github.com/python/cpython/releases/tag/v3.12.8",
+          "note": "CI 검증 기준 Python 런타임 태그"
+        }
+      ]
+    },
+    {
+      "id": "network-protocol-rfcs",
+      "domain": "03-python-control-plane-and-protocols",
+      "name": "Network Protocol Standards (RFC 791/8200/9293/9113/8446 · IEEE 802.1Q)",
+      "version": "22종 핵심 · 30종 카탈로그 해부기",
+      "category": "프로토콜 명세 · 오프라인 해부",
+      "role": "IPv4/IPv6·VLAN·TCP·UDP·HTTP/1.1·HTTP/2·TLS 1.3 등 22종 핵심 프로토콜 바이트 프레이밍을 오프라인·실시간 해부",
+      "official_doc_root": "https://datatracker.ietf.org/doc/html/rfc9293",
+      "source_kind": "standard",
+      "used_in": [
+        {
+          "path": "docs/specifications/01_protocol_rfcs_and_framing.md",
+          "note": "커널 경계 vs 오프라인 해부 구현 기준 및 RFC 조항 대조"
+        },
+        {
+          "path": "docs/specifications/03_iana_assigned_numbers_matrix.md",
+          "note": "IANA 프로토콜 번호 매트릭스 및 ProtocolRegistry 매핑"
+        },
+        {
+          "path": "kray/abi/constants.py",
+          "note": "커널-사용자 프로토콜·계층·종료 코드 상수 정본"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "IETF RFC 9293 (TCP)",
+          "url": "https://datatracker.ietf.org/doc/html/rfc9293",
+          "principle": "TCP 상태 전이·플래그·3-way 핸드셰이크 및 재전송 경계 정의"
+        },
+        {
+          "topic": "IETF RFC 9113 (HTTP/2) & RFC 8446 (TLS 1.3)",
+          "url": "https://datatracker.ietf.org/doc/html/rfc9113",
+          "principle": "9바이트 HTTP/2 바이너리 프레임 및 TLS ClientHello SNI 레코드 파싱"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "IETF RFC 8446 (TLS 1.3)",
+          "url": "https://datatracker.ietf.org/doc/html/rfc8446",
+          "note": "TLS 레코드 헤더 및 SNI 미리보기 파서 표준"
+        }
+      ]
+    },
+    {
+      "id": "graphviz-static-showcase",
+      "domain": "03-python-control-plane-and-protocols",
+      "name": "Graphviz DOT & GitHub Pages Static Showcase",
+      "version": "Graphviz DOT · 무빌드 HTML/CSS/JS",
+      "category": "시각화 · 정적 쇼케이스",
+      "role": "패킷 지연 추적 결과를 DOT/SVG 그래프로 출력하고, 무빌드 정적 웹 쇼케이스(GitHub Pages)를 결정론적으로 빌드",
+      "official_doc_root": "https://graphviz.org/doc/info/lang.html",
+      "source_kind": "open_source",
+      "oss_repo": "https://gitlab.com/graphviz/graphviz",
+      "oss_ref": "12.2.1",
+      "used_in": [
+        {
+          "path": "scripts/build_site.py",
+          "note": "정적 웹 쇼케이스 데이터(data.json/data.js) 생성 및 --check --strict 검증"
+        },
+        {
+          "path": "docs/index.html",
+          "note": "GitHub Pages 인터랙티브 쇼케이스 진입 문서"
+        },
+        {
+          "path": "docs/app.js",
+          "note": "시나리오·프로토콜·3단계 학습서 클라이언트 뷰어"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Graphviz DOT Language",
+          "url": "https://graphviz.org/doc/info/lang.html",
+          "principle": "선언적 유향 그래프 문법으로 L2~L7 지연 경로를 SVG로 시각화"
+        },
+        {
+          "topic": "GitHub Pages Documentation",
+          "url": "https://docs.github.com/en/pages",
+          "principle": "docs/ 디렉터리 정적 자산만으로 서버 없이 쇼케이스 배포"
+        }
+      ],
+      "oss_traces": []
+    },
+    {
+      "id": "charm-vhs",
+      "domain": "03-python-control-plane-and-protocols",
+      "name": "Charm VHS (Declarative Terminal Recording)",
+      "version": "VHS Tape Scripts (8종)",
+      "category": "실증 터미널 녹화",
+      "role": "선언형 .tape 스크립트로 실커널 4대 런타임·100시나리오·셀프테스트 터미널 출력 GIF를 재현 가능하게 녹화",
+      "official_doc_root": "https://github.com/charmbracelet/vhs",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/charmbracelet/vhs",
+      "oss_ref": "v0.9.0",
+      "used_in": [
+        {
+          "path": "tapes",
+          "note": "8종 실커널·실CLI 선언형 녹화 스크립트 디렉터리"
+        },
+        {
+          "path": "tests/e2e_tapes/real_usage_ebpf.tape",
+          "note": "실커널 종단 사용 시나리오 녹화 명세"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Charm VHS Usage & Tape Syntax",
+          "url": "https://github.com/charmbracelet/vhs",
+          "principle": "명령어 시퀀스를 코드로 고정해 터미널 데모 GIF를 결정론적으로 재생성"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "charmbracelet/vhs v0.9.0 릴리스 태그",
+          "url": "https://github.com/charmbracelet/vhs/releases/tag/v0.9.0",
+          "note": "선언형 터미널 GIF 녹화기 기준 태그"
+        }
+      ]
+    },
+    {
+      "id": "posix-shell-sysexits",
+      "domain": "03-python-control-plane-and-protocols",
+      "name": "POSIX Shell Installer & BSD sysexits(3)",
+      "version": "POSIX.1-2024 · sysexits.h (0/64/65/69/77)",
+      "category": "원격 설치 · 표준 종료 코드",
+      "role": "불변 태그 고정 + SHA-256 검증 POSIX sh 설치 스크립트와 BSD sysexits(3) 표준 CLI 종료 코드 규약 강제",
+      "official_doc_root": "https://man7.org/linux/man-pages/man3/sysexits.h.3head.html",
+      "source_kind": "standard",
+      "used_in": [
+        {
+          "path": "install.sh",
+          "note": "SHA-256 체크섬 검증 및 불변 태그 고정 원격 설치 진입점"
+        },
+        {
+          "path": "kray/abi/constants.py",
+          "note": "EX_USAGE(64)·EX_DATAERR(65)·EX_UNAVAILABLE(69)·EX_NOPERM(77) 종료 코드 정의"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "man7.org sysexits.h(3head)",
+          "url": "https://man7.org/linux/man-pages/man3/sysexits.h.3head.html",
+          "principle": "CLI 오류 유형을 기계 판독 가능한 표준 종료 코드로 분리"
+        }
+      ],
+      "oss_traces": []
+    },
+    {
+      "id": "github-actions-ci-release",
+      "domain": "04-ci-release-and-verification",
+      "name": "GitHub Actions (CI & Multi-Arch Release)",
+      "version": "ubuntu-24.04 · actions/checkout · upload/download-artifact",
+      "category": "지속적 통합 · 멀티아키텍처 릴리스",
+      "role": "매 PR마다 정적 린트·BPF 컴파일·오프라인 테스트·ASan/UBSan을 실행하고 태그 시 멀티아키텍처 릴리스 생성",
+      "official_doc_root": "https://docs.github.com/en/actions",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/actions/checkout",
+      "oss_ref": "v7.0.1",
+      "workflow_actions": [
+        "actions/checkout",
+        "actions/upload-artifact",
+        "actions/download-artifact"
+      ],
+      "used_in": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "note": "Ruff/C901·ShellCheck·BPF 빌드·오프라인 unittest·ASan/UBSan CI"
+        },
+        {
+          "path": ".github/workflows/release.yml",
+          "note": "Rocky Linux 9 glibc 멀티아키텍처 빌드·SHA-256·릴리스 배포"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "GitHub Actions Workflow Syntax",
+          "url": "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax",
+          "principle": "PR 및 릴리스 태그 트리거에 최소 권한(contents: read) 워크플로 강제"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "actions/checkout v7.0.1 태그",
+          "url": "https://github.com/actions/checkout/releases/tag/v7.0.1",
+          "note": "CI 체크아웃 액션 기준 버전"
+        }
+      ]
+    },
+    {
+      "id": "slsa-provenance",
+      "domain": "04-ci-release-and-verification",
+      "name": "SLSA v1.0 Build Provenance",
+      "version": "SLSA v1.0 · actions/attest-build-provenance",
+      "category": "공급망 무결성 증명",
+      "role": "v2.0.3+ 릴리스 아카이브에 GitHub Actions OIDC 서명 기반 SLSA v1.0 빌드 출처 증명서를 부착",
+      "official_doc_root": "https://slsa.dev/spec/v1.0/",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/actions/attest-build-provenance",
+      "oss_ref": "v2.2.0",
+      "workflow_actions": [
+        "actions/attest-build-provenance"
+      ],
+      "used_in": [
+        {
+          "path": ".github/workflows/release.yml",
+          "note": "릴리스 타르볼에 SLSA 빌드 출처 증명서 생성·첨부"
+        },
+        {
+          "path": "install.sh",
+          "note": "설치 시 SHA-256 무결성 검증 및 gh attestation verify 안내"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "SLSA v1.0 Specification",
+          "url": "https://slsa.dev/spec/v1.0/",
+          "principle": "빌드 아티팩트와 소스 커밋·워크플로 간 암호학적 출처 연결"
+        },
+        {
+          "topic": "GitHub Artifact Attestations",
+          "url": "https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations",
+          "principle": "gh attestation verify로 배포 바이너리 위변조 차단"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "actions/attest-build-provenance v2.2.0 태그",
+          "url": "https://github.com/actions/attest-build-provenance/releases/tag/v2.2.0",
+          "note": "SLSA v1.0 증명 생성 공식 액션"
+        }
+      ]
+    },
+    {
+      "id": "docker-rocky-linux",
+      "domain": "04-ci-release-and-verification",
+      "name": "Docker & Rocky Linux 9.8 Target Runtime",
+      "version": "Rocky Linux 9.8 (5.14 백포트) · Dockerfile",
+      "category": "빌드 컨테이너 · 검증 타깃 환경",
+      "role": "Rocky Linux 9 glibc 2.34+ 호환 바이너리 패키징 및 실커널 100시나리오·SLA 벤치마크 기준 환경 제공",
+      "official_doc_root": "https://docs.docker.com/",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/rocky-linux/rocky",
+      "oss_ref": "r9",
+      "used_in": [
+        {
+          "path": "Dockerfile",
+          "note": "BPF·데몬 재현 빌드 컨테이너 정의"
+        },
+        {
+          "path": ".github/workflows/release.yml",
+          "note": "Rocky Linux 9 컨테이너 기반 멀티아키텍처 릴리스 빌드"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Dockerfile Reference",
+          "url": "https://docs.docker.com/reference/dockerfile/",
+          "principle": "동일한 커널 헤더·glibc 툴체인으로 릴리스 바이너리 재현성 보장"
+        }
+      ],
+      "oss_traces": []
+    },
+    {
+      "id": "ruff-shellcheck",
+      "domain": "04-ci-release-and-verification",
+      "name": "Ruff (C901 <= 10) & ShellCheck",
+      "version": "Ruff (McCabe <= 10) · ShellCheck",
+      "category": "정적 분석 · 복잡도 게이트",
+      "role": "Python 제어 평면·스크립트·테스트의 정적 린트 및 순환 복잡도(C901 <= 10)와 install.sh 셸 결함을 CI에서 차단",
+      "official_doc_root": "https://docs.astral.sh/ruff/",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/astral-sh/ruff",
+      "oss_ref": "0.14.10",
+      "used_in": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "note": "ruff check, C901 max-complexity=10 및 shellcheck install.sh 게이트"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "Ruff McCabe Complexity (C901)",
+          "url": "https://docs.astral.sh/ruff/rules/complex-structure/",
+          "principle": "함수당 분기 복잡도를 10 이하로 제한해 제어 평면 가독성과 테스트 가능성 유지"
+        },
+        {
+          "topic": "ShellCheck Static Analysis",
+          "url": "https://www.shellcheck.net/",
+          "principle": "POSIX sh 설치 스크립트의 인용·확장·분기 결함을 정적 탐지"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "astral-sh/ruff 0.14.10 태그",
+          "url": "https://github.com/astral-sh/ruff/releases/tag/0.14.10",
+          "note": "Python 정적 분석기 기준 릴리스"
+        }
+      ]
+    },
+    {
+      "id": "docsync-source-header-ref",
+      "domain": "04-ci-release-and-verification",
+      "name": "docsync v2 · source-header · ref/sync_ref.py",
+      "version": "docsync v2 · source-header · 116 External Refs",
+      "category": "문서 일관성 · 원전 동기화",
+      "role": "원시 BPF SLA JSON 재파싱(docsync), 4절 헤더 린트(source-header), 116종 외부 공식 원전 동기화(ref/sync_ref.py)를 결합",
+      "official_doc_root": "https://github.com/coralstay/docsync",
+      "source_kind": "open_source",
+      "oss_repo": "https://github.com/coralstay/docsync",
+      "oss_ref": "72af3e40225236dafcda09ea668db8650ca8585f",
+      "used_in": [
+        {
+          "path": ".docsync.json",
+          "note": "system_tool 매니페스트 및 bpf_sla_benchmark_report.json 원시 수집기 설정"
+        },
+        {
+          "path": ".source-header.json",
+          "note": "YAML 머리말 및 4절 주석([왜][동작][확인][한계]) 검사 설정"
+        },
+        {
+          "path": "ref/sync_ref.py",
+          "note": "116종 공식 원전·오픈소스 오프라인 동기화·변경감지·검색 도구"
+        }
+      ],
+      "official_doc_topics": [
+        {
+          "topic": "docsync v2 Specification",
+          "url": "https://github.com/coralstay/docsync",
+          "principle": "원시 JSON 재파싱과 README 5단 요약·5절 규격으로 문서-코드 드리프트 차단"
+        }
+      ],
+      "oss_traces": [
+        {
+          "label": "coralstay/docsync 고정 커밋 72af3e402252",
+          "url": "https://github.com/coralstay/docsync/tree/72af3e40225236dafcda09ea668db8650ca8585f",
+          "note": "오프라인 문서 일관성 엔진 고정 커밋"
+        }
+      ]
+    }
+  ]
+}
