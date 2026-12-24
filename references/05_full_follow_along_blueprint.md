@@ -8,9 +8,9 @@ created_date: '2026-12-23'
 updated_date: '2026-12-24'
 ---
 
-# 전체 코드 100% 따라치기 청사진 (총 219개 파일 · Modern C17 멀티 번역 단위 · AST·#include 위상 정렬)
+# 반증 기반 코드 톺아보기 · 전체 코드 100% 따라치기 청사진 (총 219개 파일 · Modern C17 멀티 번역 단위 · AST·#include 위상 정렬)
 
-이 문서는 저장소의 **실행·빌드·테스트·웹·VHS 녹화·지속적 통합 소스 파일 전체(219개, 100%)**를 패킷 물리 흐름(`L2 -> L3 -> L4 -> L5 -> L6 -> L7 -> Egress -> 이중 링버퍼 -> 멀티 번역 단위 데몬 -> 제어 평면 -> 검증`)과 전방 의존성 위상 순서에 맞춰 빠짐없이 따라칠 수 있도록 동기화한 1:1 체크리스트입니다.
+이 문서는 **반증 기반 코드 톺아보기 (Falsification-Driven Code Walkthrough)** 방식(이미 안다고 생각하는 개념도 가설로 두고 원본 코드·검증기·1줄 파괴 실험으로 직접 반증하며 확인)에 맞춰, 저장소의 **실행·빌드·테스트·웹·VHS 녹화·지속적 통합 소스 파일 전체(219개, 100%)**를 패킷 물리 흐름(`L2 -> L3 -> L4 -> L5 -> L6 -> L7 -> Egress -> 이중 링버퍼 -> 멀티 번역 단위 데몬 -> 제어 평면 -> 검증`)과 전방 의존성 위상 순서에 맞춰 빠짐없이 따라칠 수 있도록 동기화한 1:1 체크리스트입니다.
 
 - **Modern C17 · 멀티 번역 단위 원칙**: `progs/` 29개 C·헤더(`<= 379`줄 · 28 BPF 맵)와 `daemon/` 30개 C·헤더(`11` 공개 헤더 + `19` `.c` 번역 단위 · `<= 386`줄 · 가변 정적 전역 `0`개) 전체가 `ISO/IEC 9899:2018 (-std=gnu17)`, 전방 선언 기반 탑다운 읽기 순서, `<= 400`줄 파일 상한(`FF-10`)을 충족합니다.
 - **명시적 제외 범위 (비실행 문서·생성 산출물·보관 아카이브)**: 산문 문서(`README.md`, `LICENSE`, `docs/*.md`, `docs/learning/`, `docs/specifications/` 등), 자동 생성·증거 데이터 산출물(`docs/data.json`, `docs/data.js`, `docs/samples/`, `docs/assets/`, `docs/audit_and_verification/*.json`, `docs/docsync/*.json`, `docs/experiment_archives/prompts/sessions.tsv`), 근거 허브(`references/`), 외부 원전 스냅샷·매니페스트(`ref/` 중 `ref/sync_ref.py` 제외 전부), 백로그(`backlog/`), 배지(`badges/`), 메타 설정(`.gitignore`, `.docsync.json`).
