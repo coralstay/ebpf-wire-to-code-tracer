@@ -14,7 +14,7 @@
 
 ## 2. 상시 관측 2단 엔진 — 무잠금 `log2` 히스토그램과 꼬리 역추적
 
-[`progs/kray_always_on.h`](../../progs/kray_always_on.h#L344-L392)는 전수 스트리밍의 링버퍼 병목을 줄이기 위해 커널 안에서 2단 여과를 수행합니다. 1단에서는 모든 이벤트의 지연을 `kray_log2_u64`로 변환해 코어별 배열(`layer_hist_map`, `7계층 x 32버킷`)에 잠금 없이 누적합니다. 2단에서는 임계치(`-m`, 기본 `10,000 us`) 미만이면서 드롭·재전송·`RST`가 없는 정상 요청을 링버퍼에 `0`바이트도 쓰지 않고 억제하며, 임계치 초과나 이상 플래그가 발생한 순간에만 `req_exemplar_map`에 보관한 앞선 `L2~L7` 홉을 역추적 방출합니다. 통제된 `250` 고속 + `5` 저속(`50 ms`) 실험(`-m 25000`)에서 커널 억제율은 `95.49%`, 백필 포함 링버퍼 순감소율은 `95.18%`(`310 / 6,433`)였습니다.
+[`progs/kray_always_on.h`](../../progs/kray_always_on.h#L52-L130)는 전수 스트리밍의 링버퍼 병목을 줄이기 위해 커널 안에서 2단 여과를 수행합니다. 1단에서는 모든 이벤트의 지연을 `kray_log2_u64`로 변환해 코어별 배열(`layer_hist_map`, `7계층 x 32버킷`)에 잠금 없이 누적합니다. 2단에서는 임계치(`-m`, 기본 `10,000 us`) 미만이면서 드롭·재전송·`RST`가 없는 정상 요청을 링버퍼에 `0`바이트도 쓰지 않고 억제하며, 임계치 초과나 이상 플래그가 발생한 순간에만 `req_exemplar_map`에 보관한 앞선 `L2~L7` 홉을 역추적 방출합니다. 통제된 `250` 고속 + `5` 저속(`50 ms`) 실험(`-m 25000`)에서 커널 억제율은 `95.49%`, 백필 포함 링버퍼 순감소율은 `95.18%`(`310 / 6,433`)였습니다.
 
 ---
 
@@ -32,12 +32,12 @@
 
 ## 5. `kretprobe` `r2048`, ARM64 `.eh_frame`, `cgroup v2` 저메모리 보호
 
-실전 리눅스 커널에서 누락과 크래시를 막기 위해 사용자 공간 데몬은 세 가지 안전 장치를 적재 단계에 강제합니다. 첫째, 리눅스 `5.14` 기본 `kretprobe` 인스턴스 풀(`4`코어 기준 `10`개)은 동시 블로킹 소켓에서 반환 훅을 무음 누락시키므로 [`daemon/daemon_sweeper.h`](../../daemon/daemon_sweeper.h#L266-L287)가 `tracefs`에 `r2048:`을 명시 등록합니다. 둘째, `AArch64` C++ 예외 스택 풀기 중 `uretprobe` 트램펄린 크래시를 막기 위해 [`daemon/daemon_elf_ehframe.h`](../../daemon/daemon_elf_ehframe.h#L755-L800)가 `.eh_frame`으로 함수 범위를 찾고 `RET` 명령 오프셋에 일반 `uprobe`를 부착합니다. 셋째, [`daemon/daemon_preflight.h`](../../daemon/daemon_preflight.h#L154-L205)와 [`daemon/tracer_daemon.c`](../../daemon/tracer_daemon.c#L527-L590)는 컨테이너 여유 메모리가 `64 MiB` 미만이거나 상한이 `128 MiB` 이하일 때 링버퍼와 LRU 맵을 자동 축소해 `ENOMEM` 실패를 예방합니다.
+실전 리눅스 커널에서 누락과 크래시를 막기 위해 사용자 공간 데몬은 세 가지 안전 장치를 적재 단계에 강제합니다. 첫째, 리눅스 `5.14` 기본 `kretprobe` 인스턴스 풀(`4`코어 기준 `10`개)은 동시 블로킹 소켓에서 반환 훅을 무음 누락시키므로 [`daemon/daemon_sweeper.h`](../../daemon/daemon_sweeper.h#L266-L287)가 `tracefs`에 `r2048:`을 명시 등록합니다. 둘째, `AArch64` C++ 예외 스택 풀기 중 `uretprobe` 트램펄린 크래시를 막기 위해 [`daemon/daemon_aarch64_ret.h`](../../daemon/daemon_aarch64_ret.h#L245-L279)가 `.eh_frame`으로 함수 범위를 찾고 `RET` 명령 오프셋에 일반 `uprobe`를 부착합니다. 셋째, [`daemon/daemon_preflight.h`](../../daemon/daemon_preflight.h#L154-L205)와 [`daemon/tracer_daemon.c`](../../daemon/tracer_daemon.c#L179-L240)는 컨테이너 여유 메모리가 `64 MiB` 미만이거나 상한이 `128 MiB` 이하일 때 링버퍼와 LRU 맵을 자동 축소해 `ENOMEM` 실패를 예방합니다.
 
 ---
 
 ## 6. 실전 커널과 무맥락 감사에서 확인된 5대 결함 교훈
 
-Stage 3에서 직접 코드를 작성할 때 반복적으로 확인해야 할 5가지 실전 함정은 실제 커널 실행과 무맥락 코드 감사([`references/02_code_implementation_audit.md`](../../references/02_code_implementation_audit.md))에서 모두 실증된 항목입니다. 정상 TCP 종료 시 발생하는 `SKB_DROP_REASON_QUEUE_PURGE`를 [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c#L534-L565)의 CO-RE 열거형 가드로 제외해야 하고, `0x02` 비트를 공유하는 `FLAG_TCP_RST`와 `FLAG_STRIPPED_SYMBOL`을 계층 마스크로 분리해야 하며, 모든 `now - old_ts` 뺄셈 앞에는 멀티 코어 시계 역전 방지 가드를 둬야 합니다. 또한 데몬이 파이프 조기 종료(`SIGPIPE`)를 무시하고 정상 정리 루프를 타야 커널 핀 고정 맵과 `r2048` 이벤트 누수가 없으며, macOS 로컬 시뮬레이터는 검증기를 대체하지 못하므로 최종 판정은 반드시 실커널에서 확인해야 합니다.
+Stage 3에서 직접 코드를 작성할 때 반복적으로 확인해야 할 5가지 실전 함정은 실제 커널 실행과 무맥락 코드 감사([`references/02_code_implementation_audit.md`](../../references/02_code_implementation_audit.md))에서 모두 실증된 항목입니다. 정상 TCP 종료 시 발생하는 `SKB_DROP_REASON_QUEUE_PURGE`를 [`progs/l4_drop_helpers.h`](../../progs/l4_drop_helpers.h#L16-L48)의 CO-RE 열거형 가드로 제외해야 하고, `0x02` 비트를 공유하는 `FLAG_TCP_RST`와 `FLAG_STRIPPED_SYMBOL`을 계층 마스크로 분리해야 하며, 모든 `now - old_ts` 뺄셈 앞에는 멀티 코어 시계 역전 방지 가드를 둬야 합니다. 또한 데몬이 파이프 조기 종료(`SIGPIPE`)를 무시하고 정상 정리 루프를 타야 커널 핀 고정 맵과 `r2048` 이벤트 누수가 없으며, macOS 로컬 시뮬레이터는 검증기를 대체하지 못하므로 최종 판정은 반드시 실커널에서 확인해야 합니다.
 
 다음 [[사용하기 04] 실행 환경 준비, glibc 빌드, 커널 진단과 오프라인 패킷 바이트 해부](04_use_setup_doctor_and_offline.md)부터 실제로 빌드하고 명령을 실행하며 패킷과 커널 출력을 직접 확인합니다.

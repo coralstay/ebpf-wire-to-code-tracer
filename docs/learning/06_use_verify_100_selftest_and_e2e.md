@@ -2,7 +2,7 @@
 
 > 학습 단계: Stage 2 · 사용하기 (3/3장 · 사용 완결 · 전체 6/9장) — 저장소에 포함된 5대 자동 검증 체계(네이티브 BPF 셀프테스트, 실커널 9종 입출력 패킷 검증, 비모의 6단계 종단 간 게이트, 100개 시나리오, 로컬 실패 조건과 SLA 벤치마크)의 실제 실행 대상과 경계를 투명하게 분해합니다.
 
-**이전 장**: [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](05_use_live_runtimes_node_jvm_py_c.md) · **다음 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ 12개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)
+**이전 장**: [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](05_use_live_runtimes_node_jvm_py_c.md) · **다음 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 28개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)
 
 ---
 
@@ -57,4 +57,4 @@ make test-offline
 make test-standalone
 ```
 
-다음 [[제작하기 07] 패킷의 커널 경로대로 progs/ 12개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)부터는 패킷이 커널에 들어오는 순서와 의존성 위상 순서에 맞춰 저장소의 모든 소스 코드를 직접 작성합니다.
+다음 [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 28개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)부터는 패킷이 커널에 들어오는 순서와 의존성 위상 순서에 맞춰 저장소의 모든 소스 코드를 직접 작성합니다.

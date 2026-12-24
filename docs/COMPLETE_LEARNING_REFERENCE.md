@@ -35,10 +35,10 @@
 
 | 구간 | 고수준 언어·APM의 시각 (보이는 것) | 실제 리눅스 커널 내부 (`kray`가 나노초로 실측하는 것) |
 | :--- | :--- | :--- |
-| **① 수신 사각지대 (`Ingress Blindness`)** | [`epoll_wait(2)`](https://man7.org/linux/man-pages/man7/epoll.7.html)가 깨어나 `read()`를 호출한 시점을 요청 시작으로 기록 | 패킷은 이미 수십 ms 전 `NIC`([`xdp_ingress_filter`](../progs/tracer_l2_xdp.bpf.c#L318-L321))와 `TCP` 스택([`kprobe__tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L88-L90))에 도착했지만, `Garbage Collection (가비지 컬렉션)` 멈춤이나 이벤트 루프 포화로 **커널 소켓 수신 버퍼(`sk_rcvbuf`, [`socket(7)`](https://man7.org/linux/man-pages/man7/socket.7.html))에 방치**됨 |
-| **② 스레드 핸드오프와 스케줄러 대기** | 스레드 풀(`ExecutorService` 등)에 작업을 넘기면 곧장 실행되는 것처럼 보임 | 내부에서는 [`Fast Userspace Mutex (futex(2))`](https://man7.org/linux/man-pages/man2/futex.2.html) 락 경합([`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L48-L54))과 운영체제 중앙처리장치 실행 대기열(CPU Runqueue, `sched_wakeup` ➔ `sched_switch`) 대기가 쌓이고, 다른 코어로 밀려나며 캐시 미스가 발생함 |
-| **③ 실행 중 비실행 착시 (`Off-CPU`)** | 특정 함수가 30ms 걸렸으므로 알고리즘이 느리다고 오판 | 실제 연산(On-CPU)은 1ms뿐이고, 나머지 29ms는 메모리 복사 중 페이지 폴트([`kprobe__handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L369-L377)), 디스크 블록 입출력([`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L922-L936)), 또는 스케줄러 선점(`acc_off_cpu_ns`)으로 소모됨 |
-| **④ 송신 완료 착각 (`Egress Blindness`)** | `send()`/`write()`가 0.1ms 만에 반환되면 응답 전송이 끝났다고 기록 | 사용자 버퍼에서 커널 송신 버퍼([`kprobe__tcp_sendmsg`](../progs/tracer_l5_syscall.bpf.c#L526-L534))로 복사만 끝났을 뿐, 실제 패킷은 혼잡 윈도우·큐잉 규칙(Qdisc)에 막히거나 커널 내부에서 드롭([`kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L553-L561))·재전송([`tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L311-L322))되고 있음 |
+| **① 수신 사각지대 (`Ingress Blindness`)** | [`epoll_wait(2)`](https://man7.org/linux/man-pages/man7/epoll.7.html)가 깨어나 `read()`를 호출한 시점을 요청 시작으로 기록 | 패킷은 이미 수십 ms 전 `NIC`([`xdp_ingress_filter`](../progs/tracer_l2_xdp.bpf.c#L21-L77))와 `TCP` 스택([`kprobe__tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L26-L75))에 도착했지만, `Garbage Collection (가비지 컬렉션)` 멈춤이나 이벤트 루프 포화로 **커널 소켓 수신 버퍼(`sk_rcvbuf`, [`socket(7)`](https://man7.org/linux/man-pages/man7/socket.7.html))에 방치**됨 |
+| **② 스레드 핸드오프와 스케줄러 대기** | 스레드 풀(`ExecutorService` 등)에 작업을 넘기면 곧장 실행되는 것처럼 보임 | 내부에서는 [`Fast Userspace Mutex (futex(2))`](https://man7.org/linux/man-pages/man2/futex.2.html) 락 경합([`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L20-L35))과 운영체제 중앙처리장치 실행 대기열(CPU Runqueue, `sched_wakeup` ➔ `sched_switch`) 대기가 쌓이고, 다른 코어로 밀려나며 캐시 미스가 발생함 |
+| **③ 실행 중 비실행 착시 (`Off-CPU`)** | 특정 함수가 30ms 걸렸으므로 알고리즘이 느리다고 오판 | 실제 연산(On-CPU)은 1ms뿐이고, 나머지 29ms는 메모리 복사 중 페이지 폴트([`kprobe__handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L191-L199)), 디스크 블록 입출력([`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L388-L391)), 또는 스케줄러 선점(`acc_off_cpu_ns`)으로 소모됨 |
+| **④ 송신 완료 착각 (`Egress Blindness`)** | `send()`/`write()`가 0.1ms 만에 반환되면 응답 전송이 끝났다고 기록 | 사용자 버퍼에서 커널 송신 버퍼([`kprobe__tcp_sendmsg`](../progs/tracer_l5_syscall.bpf.c#L240-L307))로 복사만 끝났을 뿐, 실제 패킷은 혼잡 윈도우·큐잉 규칙(Qdisc)에 막히거나 커널 내부에서 드롭([`kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L198-L213))·재전송([`tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L170-L185))되고 있음 |
 
 ---
 
@@ -267,7 +267,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
 - **동작 원리 (`How`)**: 패킷이 NIC 드라이버에 닿으면 `xdp_ingress_filter`가 [`bpf_ktime_get_ns()`](https://man7.org/linux/man-pages/man7/bpf-helpers.7.html)로 도착 시각을 찍고 `ingress_flow_map`에 `req_id`와 `xdp_ts`를 기록한 뒤 `XDP_PASS`로 커널 스택에 넘깁니다. `-i` 없이 실행하면 기본은 트레이스포인트 전용(`Interface: none (tracepoint-only; pass -i <dev> for XDP)`)이며 `tracepoint:net:netif_receive_skb`가 `sk_buff` 수준에서 보완 채번합니다.
 - **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
   - `tcpdump`(`AF_PACKET`)는 커널이 `sk_buff`를 할당하고 복제한 뒤에야 보지만, `XDP`는 드라이버 링버퍼 직후 가장 이른 시각을 포착합니다([`xdp-tutorial`](https://github.com/xdp-project/xdp-tutorial)).
-  - 가상 NIC나 `lo`에서는 네이티브 드라이버 `XDP`를 지원하지 않을 수 있으므로 [tracer_daemon.c](../daemon/tracer_daemon.c#L655-L670)가 `Native Mode` 시도 후 [`XDP_SKB` (Generic Mode)](https://docs.kernel.org/networking/af_xdp.html)로 자동 폴백합니다.
+  - 가상 NIC나 `lo`에서는 네이티브 드라이버 `XDP`를 지원하지 않을 수 있으므로 [daemon_attach.h](../daemon/daemon_attach.h#L76-L90)가 `Native Mode` 시도 후 [`XDP_SKB` (Generic Mode)](https://docs.kernel.org/networking/af_xdp.html)로 자동 폴백합니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: `DMA (직접 메모리 접근)`, [`NAPI / SoftIRQ (Scaling in the Linux Networking Stack)`](https://docs.kernel.org/networking/scaling.html), `struct sk_buff`, `XDP_PASS`, [`IEEE 802.1Q`](https://1.ieee802.org/maintenance/802-1q-2018/) VLAN 태그, `Qdisc (송신 트래픽 제어 큐)`.
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
   ```bash
@@ -343,7 +343,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
   3. 스레드가 선점되거나 잠들면 `sched_switch`가 `acc_off_cpu_ns`에 누적해 `L7`이 `On-CPU`와 `Off-CPU`를 분리할 수 있게 합니다.
 - **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
   - 단일 슬롯만 쓰면 리액터/수신 스레드가 여러 워커 스레드(`futex`/`sched_waking`)를 연속 깨울 때 마지막 `req_id`가 이전 핸드오프를 덮어쓰는 문제가 생깁니다. 64-슬롯 링은 워커 풀 핸드오프 배치 크기 `<= 64`까지 FIFO 순서를 보존합니다 *(단, 동일 OS 스레드 안에서 코루틴을 교체하는 M:N 비동기 다중화 추적은 `v2.0.4` 미지원 · `ADR-02 Proposed`)*.
-  - `sched_switch`는 고빈도 훅이므로 다른 계층만 볼 때(`-L 4`, `-L 5`)는 [tracer_daemon.c](../daemon/tracer_daemon.c#L522-L528)가 `bpf_program__set_autoload(prog, false)`로 부착 자체를 생략합니다.
+  - `sched_switch`는 고빈도 훅이므로 다른 계층만 볼 때(`-L 4`, `-L 5`)는 [tracer_daemon.c](../daemon/tracer_daemon.c#L179-L192)가 `bpf_program__set_autoload(prog, false)`로 부착 자체를 생략합니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: [`futex(2)` (`FUTEX_WAIT`/`FUTEX_WAKE`)](https://man7.org/linux/man-pages/man2/futex.2.html), [`CFS Scheduler`](https://docs.kernel.org/scheduler/sched-design-CFS.html) 및 `Linux 6.6+` [`EEVDF Scheduler`](https://docs.kernel.org/scheduler/sched-eevdf.html), [`Control Group v2` (`cpu.max` 스로틀링)](https://docs.kernel.org/admin-guide/cgroup-v2.html), 코어 마이그레이션과 캐시 미스.
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
   ```bash
@@ -362,7 +362,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
   2. 함수 복귀 시 전체 벽시계 시간(`wall = now - fn_entry_ts`)에서 `Off-CPU` 델타(`acc_off_cpu_ns - fn_off_cpu_snap`)를 빼서 **순수 `On-CPU` 연산 시간과 스케줄러 선점 시간을 분리**합니다.
   3. 활성 네트워크 요청(`tctx->req_id != 0`)과 상관된 호출만 `osi: 7` 이벤트로 방출해 무관한 백그라운드 노이즈를 억제합니다.
 - **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
-  - `AArch64`에서는 일반 `uretprobe`가 Link Register 반환 주소를 커널 트램펄린으로 치환해 C++ 예외 언와인딩과 충돌할 수 있으므로, [daemon/daemon_elf_ehframe.h](../daemon/daemon_elf_ehframe.h#L638-L748)가 `EM_AARCH64` 바이너리의 `.eh_frame` FDE([DWARF 5 표준](https://dwarfstd.org/dwarf5std.html))에서 함수 경계를 복원하고 하드웨어 `RET`/`RETAA`/`RETAB` 오프셋에 직접 거는 언와인드 안전 `trace_uprobe_ret_insn`을 사용합니다(`x86_64`에서는 커널 표준 `uretprobe` 사용).
+  - `AArch64`에서는 일반 `uretprobe`가 Link Register 반환 주소를 커널 트램펄린으로 치환해 C++ 예외 언와인딩과 충돌할 수 있으므로, [daemon/daemon_aarch64_ret.h](../daemon/daemon_aarch64_ret.h#L25-L135)가 `EM_AARCH64` 바이너리의 `.eh_frame` FDE([DWARF 5 표준](https://dwarfstd.org/dwarf5std.html))에서 함수 경계를 복원하고 하드웨어 `RET`/`RETAA`/`RETAB` 오프셋에 직접 거는 언와인드 안전 `trace_uprobe_ret_insn`을 사용합니다(`x86_64`에서는 커널 표준 `uretprobe` 사용).
   - `Uprobe`는 호출마다 트랩(`x86 INT3` / `ARM64` [`UPROBES_BRK_IMM = 0x005`](https://github.com/torvalds/linux/blob/master/arch/arm64/include/asm/brk-imm.h#L26)) 비용이 들므로 초당 1만 회 초과 시 자동 스로틀링 가드를 커널에 내장했습니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: [`elf(5)` (`.symtab` vs `.dynsym`)](https://man7.org/linux/man-pages/man5/elf.5.html), [`Uprobe-tracer`](https://docs.kernel.org/trace/uprobetracer.html), [`bpf_get_attach_cookie()`](https://man7.org/linux/man-pages/man7/bpf-helpers.7.html), `On-CPU` vs `Off-CPU` 프로파일링, `Shadow Stack`.
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
@@ -378,14 +378,14 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
 <details>
 <summary><strong>Egress & Always-On 엔진 — 송신 파이프라인 완결 · 커널 내 log2 히스토그램 · Tail Exemplar</strong></summary>
 
-- **구현 내용 (`What`)**: [progs/kray_abi.h](../progs/kray_abi.h#L342-L400), [progs/kray_always_on.h](../progs/kray_always_on.h#L41-L354), [daemon/daemon_hist.h](../daemon/daemon_hist.h)에 `Always-On` 커널 내 집계 엔진을 구현했습니다. 송신 경로는 `L5 tcp_sendmsg` ➔ `L4 __tcp_transmit_skb` ➔ `L3 ip_output` ➔ `L2 net_dev_queue` ➔ `net_dev_xmit`까지 이어집니다.
+- **구현 내용 (`What`)**: [progs/kray_abi.h](../progs/kray_abi.h#L346-L371), [progs/kray_always_on_backfill.h](../progs/kray_always_on_backfill.h#L16-L224), [daemon/daemon_hist.h](../daemon/daemon_hist.h)에 `Always-On` 커널 내 집계 엔진을 구현했습니다. 송신 경로는 `L5 tcp_sendmsg` ➔ `L4 __tcp_transmit_skb` ➔ `L3 ip_output` ➔ `L2 net_dev_queue` ➔ `net_dev_xmit`까지 이어집니다.
 - **동작 원리 (`How`)**:
   1. `--always-on` 활성화 시 모든 계층의 `emit_kray_event()`는 먼저 **7계층 × 32버킷 `log2(µs)` Per-CPU 히스토그램**(`layer_hist_map`: `b[0]=<1µs`, `b[k]=[2^(k-1), 2^k)µs`)에 지연 시간을 O(1)로 누적하고 요청별 누적 맵(`req_exemplar_map`)을 갱신합니다(송신 4-튜플은 인그레스 방향을 덮어쓰지 않고 Keep-Alive 분할 쓰기 동안 미트리거 엔트리를 보존).
   2. 정상 고속 패킷은 여기서 즉시 종료해 **링버퍼 전송 `0 B` (정상 요청 100% 억제)** 로 처리합니다(혼합 트래픽 전체 억제율: 통제 `250+5` 실험 `95.49%`, 소규모 5건 Node.js `91.5%` · OpenJDK 25 `84.4%`).
   3. 임계치(`-m`, 기본 `10,000 µs = 10 ms`) 초과 또는 `DROP`/`RETRANS`/`RST` 이상 플래그 발생 시에만 대표 샘플(`Tail Exemplar`)을 링버퍼로 방출하고, 종료 시 사용자 공간 데몬이 `p50`/`p95`/`p99`/`p999`/`max`와 병목 판정(`[VERDICT]`)을 계산합니다.
 - **왜 이 방식을 선택했는가 (`Why & Trade-offs`)**:
   - 프로덕션 트래픽 전체를 스트리밍하면 링버퍼 드롭과 CPU 오버헤드가 커집니다. 커널 내 `log2` 히스토그램은 고정 메모리로 전체 분포를 보존하면서 이상 요청만 정밀 추출합니다.
-  - 사용자 공간 링버퍼 소비 측([daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L417))에는 [`__atomic_thread_fence(__ATOMIC_ACQUIRE)`](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)([리눅스 메모리 배리어 문서](https://docs.kernel.org/core-api/wrappers/memory-barriers.html))를 배치해 `ARM64` 약한 메모리 순서 환경에서도 텔레메트리 읽기 일관성을 보장합니다.
+  - 사용자 공간 링버퍼 소비 측([daemon/daemon_fmt_event.h](../daemon/daemon_fmt_event.h#L43-L56))에는 [`__atomic_thread_fence(__ATOMIC_ACQUIRE)`](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)([리눅스 메모리 배리어 문서](https://docs.kernel.org/core-api/wrappers/memory-barriers.html))를 배치해 `ARM64` 약한 메모리 순서 환경에서도 텔레메트리 읽기 일관성을 보장합니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: `Observer Effect (관측자 효과)`, `log2 히스토그램`과 `p99` 백분위수, `Tail-Based Sampling`과 `Exemplar`, [`Memory Barriers (Acquire/Release)`](https://docs.kernel.org/core-api/wrappers/memory-barriers.html).
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
   ```bash
@@ -780,7 +780,7 @@ flowchart TD
   3. 검증을 통과한 바이트코드는 <strong>ARM64 BPF JIT 컴파일러 ([`arch/arm64/net/bpf_jit_comp.c`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/arch/arm64/net/bpf_jit_comp.c))</strong>에 의해 네이티브 ARM64 기계어로 변환됩니다. 커널 구조체 필드나 함수 시그니처가 하나라도 실제 커널과 다르면 이 단계에서 커널이 로드를 즉시 거부(`-EINVAL` / `-EACCES`)하므로 거짓 통과가 원천 불가능합니다.
 
 ### ② 2단계: 실제 커널 함수(Kprobe/Tracepoint/XDP) 및 ELF 오프셋(Uprobe) 실장착
-* **실행 주체**: [tracer_daemon.c](../daemon/tracer_daemon.c#L470-L623) 및 [daemon/daemon_elf_ehframe.h](../daemon/daemon_elf_ehframe.h#L42-L141)
+* **실행 주체**: [daemon_uprobe.h](../daemon/daemon_uprobe.h#L46-L193) 및 [daemon/daemon_elf_symbols.h](../daemon/daemon_elf_symbols.h#L16-L135)
 * **커널 내부 동작**:
   1. `bpf_program__attach()`(`perf_event_open` 및 `BPF_LINK_CREATE`)를 호출하여 실제 커널 심볼([`ip_rcv`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L549-L569), [`tcp_v4_rcv`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945-L2150), [`tcp_recvmsg`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742-L2772), `handle_mm_fault`)과 커널 트레이스포인트(`netif_receive_skb`, `kfree_skb`, `sched_wakeup`, `sched_switch`), 그리고 루프백 인터페이스(`lo`)의 XDP 훅(`bpf_xdp_attach`)에 프로브를 직접 장착합니다.
   2. `-L <2..7>` 선택적 계층 격리 지정 시에는 불필요한 고빈도 L6 스케줄러/Futex 커널 훅 6개의 장착을 건너뛰어(`Selective Layer Isolation`) 프로덕션 커널 오버헤드를 차단합니다.
@@ -793,7 +793,7 @@ flowchart TD
   2. 패킷이 커널 네트워크 스택을 통과할 때마다 각 계층의 BPF 프로그램이 실행되어 `bpf_ktime_get_ns()`로 나노초 타임스탬프를 기록하고, 커널 내부 LRU 해시맵([`ingress_flow_map` -> `pending_handoff_map` -> `active_ctx_map`](../progs/kray_abi.h#L329-L347))을 통해 <strong>동일한 64비트 `req_id`</strong>를 L2 NIC 진입부터 L7 공유 라이브러리 C 함수 반환(`uretprobe`)까지 바통 터치하며 64바이트 바이너리 이벤트(`struct kray_event_t`)를 커널 BPF 링버퍼(`events`)로 방출합니다.
 
 ### ④ 4단계: BPF 링버퍼 수거, 자동 병목 판정(`[VERDICT]`) 및 테스트 어설션 검증
-* **실행 주체**: [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L179-L464) 및 [test_all_command_scenarios.py](../tests/test_all_command_scenarios.py)
+* **실행 주체**: [daemon/daemon_fmt_event.h](../daemon/daemon_fmt_event.h#L36-L350) 및 [test_all_command_scenarios.py](../tests/test_all_command_scenarios.py)
 * **검증 방식**:
   1. 유저 공간 C 데몬이 ARM64 약한 메모리 순서 방어 배리어(`__atomic_thread_fence(__ATOMIC_ACQUIRE)` / `dmb ishld`)를 거쳐 링버퍼에서 이벤트를 수거하고, 종료 시 계층별 지연 통계(`s_layer_stats[L2..L7]`)와 1순위 병목 계층(`[VERDICT] Primary Bottleneck:`)을 산출합니다.
   2. 파이썬 테스트 스위트가 데몬의 `stdout`(순수 JSON 또는 ANSI 이벤트 스트림), `stderr`(사전 점검 경고, 심볼 해석 오프셋, 병목 판정 요약표), 프로세스 종료 코드(`<sysexits.h>` `0, 2, 64, 65, 69, 77`)를 캡처하여 59개 unittest 메서드(111개 CLI 시나리오)의 기대값과 `assertEqual` / `assertIn`으로 엄격히 대조합니다.
@@ -904,10 +904,10 @@ eBPF Wire-to-Code Tracer(`kray`)는 물리 NIC 수신부터 CPU ALU 연산 완�
 | 검증 시나리오 | 검증 대상 (고수준 I/O 사각지대) | 커널 BPF 훅 & BPF 맵 | 지연 시간 산출 수식 및 인코딩 | CLI 실행 명령어 |
 | :--- | :--- | :--- | :--- | :--- |
 | **검증 1: 소켓 수신 버퍼 적체 (`sk_rcvbuf`)** | JVM GC / 이벤트 루프 지연으로 패킷이 커널 소켓 큐에 방치된 시간 | [`kprobe/tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L20) → [`kprobe/tcp_recvmsg`](../progs/tracer_l5_syscall.bpf.c#L32) ([`ingress_flow_map`](../progs/kray_maps.h#L21)) | `dwell_ns = t_tcp_recvmsg - state->tcp_rcv_ts` (`L5:SOCKET_RECV`) | `krayctl verify 1` / `krayctl trace -L 5` |
-| **검증 2: 스레드 핸드오프 & 런큐 지연** | Epoll 리스너 → 워커 스레드 풀 핸드오프 시 Futex 락 및 OS 스케줄러 대기 | [`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L48) → [`sched_wakeup`](../progs/tracer_l6_sched.bpf.c#L301) → [`sched_switch`](../progs/tracer_l6_sched.bpf.c#L341) ([`pending_handoff_map`](../progs/kray_maps.h#L24)) | `runq_ns = t_switch - t_wakeup`, `ip = (lock_wait << 16) \| (prev_cpu << 8) \| cur_cpu` | `krayctl verify 2` / `krayctl trace -L 6` |
-| **검증 3: 순수 On-CPU ALU vs Off-CPU 선점** | 유저 함수 실행 중 실제 CPU 연산 시간과 스케줄러 선점(Preemption) 분리 | [`trace_uprobe_entry`](../progs/tracer_l7_uprobe.bpf.c#L114) / [`trace_uprobe_return`](../progs/tracer_l7_uprobe.bpf.c#L310) ([`active_ctx_map`](../progs/kray_maps.h#L22)) | `fn_dur = t_return - fn_entry_ts[slot]` vs `acc_off_cpu_ns` 스냅샷 대조 | `krayctl verify 3` / `krayctl trace -L 7` |
-| **검증 4: 커널-유저 복사 & 페이지 폴트 / I/O** | 대용량 버퍼 복사 중 발생하는 페이지 폴트 및 디스크 블록 I/O 지연 귀속 | [`kretprobe/skb_copy_datagram_iter`](../progs/tracer_l5_syscall.bpf.c#L248), [`kprobe/handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L289), [`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L922) | `copy_dur = now - copy_enter_ts`, `ip = (page_faults << 32) \| copied_bytes` | `krayctl verify 4` / `krayctl trace -L 5 -j` |
-| **검증 5: Egress 착시 & 패킷 드롭/재전송** | `writeAndFlush()` 성공 반환 후 커널 내부 드롭 사유 및 재전송을 `req_id`에 매핑 | [`kprobe/__tcp_transmit_skb`](../progs/tracer_l4_tcp.bpf.c#L645), [`tp/skb/kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L462), [`tp/tcp/tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L394) ([`skb_egress_map`](../progs/kray_maps.h#L27)) | `FLAG_SKB_DROP (0x08)` + `args->reason`, `FLAG_TCP_RETRANSMIT (0x04)` + `retransmits` | `krayctl verify 5` / `krayctl trace -L 4` |
+| **검증 2: 스레드 핸드오프 & 런큐 지연** | Epoll 리스너 → 워커 스레드 풀 핸드오프 시 Futex 락 및 OS 스케줄러 대기 | [`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L20) → [`sched_wakeup`](../progs/tracer_l6_sched.bpf.c#L147) → [`sched_switch`](../progs/tracer_l6_sched.bpf.c#L156) ([`pending_handoff_map`](../progs/kray_maps.h#L24)) | `runq_ns = t_switch - t_wakeup`, `ip = (lock_wait << 16) \| (prev_cpu << 8) \| cur_cpu` | `krayctl verify 2` / `krayctl trace -L 6` |
+| **검증 3: 순수 On-CPU ALU vs Off-CPU 선점** | 유저 함수 실행 중 실제 CPU 연산 시간과 스케줄러 선점(Preemption) 분리 | [`trace_uprobe_entry`](../progs/tracer_l7_uprobe.bpf.c#L19) / [`trace_uprobe_return`](../progs/tracer_l7_uprobe.bpf.c#L84) ([`active_ctx_map`](../progs/kray_maps.h#L22)) | `fn_dur = t_return - fn_entry_ts[slot]` vs `acc_off_cpu_ns` 스냅샷 대조 | `krayctl verify 3` / `krayctl trace -L 7` |
+| **검증 4: 커널-유저 복사 & 페이지 폴트 / I/O** | 대용량 버퍼 복사 중 발생하는 페이지 폴트 및 디스크 블록 I/O 지연 귀속 | [`kretprobe/skb_copy_datagram_iter`](../progs/tracer_l5_syscall.bpf.c#L248), [`kprobe/handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L289), [`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L388) | `copy_dur = now - copy_enter_ts`, `ip = (page_faults << 32) \| copied_bytes` | `krayctl verify 4` / `krayctl trace -L 5 -j` |
+| **검증 5: Egress 착시 & 패킷 드롭/재전송** | `writeAndFlush()` 성공 반환 후 커널 내부 드롭 사유 및 재전송을 `req_id`에 매핑 | [`kprobe/__tcp_transmit_skb`](../progs/tracer_l4_tcp.bpf.c#L234), [`tp/skb/kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L198), [`tp/tcp/tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L170) ([`skb_egress_map`](../progs/kray_maps.h#L27)) | `FLAG_SKB_DROP (0x08)` + `args->reason`, `FLAG_TCP_RETRANSMIT (0x04)` + `retransmits` | `krayctl verify 5` / `krayctl trace -L 4` |
 
 ---
 
@@ -992,10 +992,10 @@ When a client reports a 100ms tail latency spike while the application server lo
 
 | Blind Spot Domain | High-Level Language I/O API View (Java / Go / Node.js) | Actual Linux Kernel Reality Observed by `kray` eBPF |
 | :--- | :--- | :--- |
-| **1. Ingress Socket Queue Dwell (`sk_rcvbuf`)** | Request timer only starts after `epoll_wait()` / `Selector.select()` wakes up and `read()` / `recvmsg()` is invoked. | Packet arrived at the NIC ([`xdp_ingress_filter`](../progs/tracer_l2_xdp.bpf.c#L318)) and TCP stack ([`kprobe__tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L88)) 50ms earlier, sitting unconsumed in `sk_rcvbuf` due to JVM GC pauses or EventLoop saturation. |
-| **2. Thread Handoff & Scheduler Runqueue** | Submitting a task to `ExecutorService` or a channel appears instantaneous at the language API boundary. | Epoll listener thread wakes worker via [`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L48); worker endures lock contention, OS scheduler runqueue delay ([`sched_wakeup`](../progs/tracer_l6_sched.bpf.c#L301) -> [`sched_switch`](../progs/tracer_l6_sched.bpf.c#L341)), and cross-core CPU migration. |
-| **3. Off-CPU Preemption & Faults in Code** | A method taking 30ms wall-clock time is misdiagnosed as an inefficient user algorithm. | Pure CPU ALU execution ([`trace_uprobe_entry`](../progs/tracer_l7_uprobe.bpf.c#L114)) took 1ms; 29ms was spent in kernel-to-user copy page faults ([`kprobe__handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L369)), block I/O ([`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L922)), or OS thread preemption (`acc_off_cpu_ns`). |
-| **4. Egress Completion Illusion** | `channel.writeAndFlush()` or `send()` returns in 0.1ms as soon as bytes copy into kernel `sk_sndbuf`. | Packet is stalled in TCP congestion/receive window or Qdisc, or dropped inside the kernel ([`kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L462)) and retransmitted ([`tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L311)). |
+| **1. Ingress Socket Queue Dwell (`sk_rcvbuf`)** | Request timer only starts after `epoll_wait()` / `Selector.select()` wakes up and `read()` / `recvmsg()` is invoked. | Packet arrived at the NIC ([`xdp_ingress_filter`](../progs/tracer_l2_xdp.bpf.c#L21)) and TCP stack ([`kprobe__tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L26)) 50ms earlier, sitting unconsumed in `sk_rcvbuf` due to JVM GC pauses or EventLoop saturation. |
+| **2. Thread Handoff & Scheduler Runqueue** | Submitting a task to `ExecutorService` or a channel appears instantaneous at the language API boundary. | Epoll listener thread wakes worker via [`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L20); worker endures lock contention, OS scheduler runqueue delay ([`sched_wakeup`](../progs/tracer_l6_sched.bpf.c#L147) -> [`sched_switch`](../progs/tracer_l6_sched.bpf.c#L156)), and cross-core CPU migration. |
+| **3. Off-CPU Preemption & Faults in Code** | A method taking 30ms wall-clock time is misdiagnosed as an inefficient user algorithm. | Pure CPU ALU execution ([`trace_uprobe_entry`](../progs/tracer_l7_uprobe.bpf.c#L19)) took 1ms; 29ms was spent in kernel-to-user copy page faults ([`kprobe__handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L191)), block I/O ([`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L388)), or OS thread preemption (`acc_off_cpu_ns`). |
+| **4. Egress Completion Illusion** | `channel.writeAndFlush()` or `send()` returns in 0.1ms as soon as bytes copy into kernel `sk_sndbuf`. | Packet is stalled in TCP congestion/receive window or Qdisc, or dropped inside the kernel ([`kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L198)) and retransmitted ([`tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L170)). |
 
 #### 1.2 The 5 Real-World Architectural Verifications (`krayctl verify`)
 Using [krayctl](../bin/kray) (`krayctl verify [list|1..5]`), engineers can empirically prove or falsify five critical production hypotheses:
@@ -1003,7 +1003,7 @@ Using [krayctl](../bin/kray) (`krayctl verify [list|1..5]`), engineers can empir
 * **Verification 2 (`krayctl verify 2` / `handoff`)**: Quantify **Reactor-to-Worker Thread Handoff Tax** in [`progs/tracer_l6_sched.bpf.c`](../progs/tracer_l6_sched.bpf.c) across the 64-slot lock-free [`pending_handoff_map`](../progs/kray_maps.h#L24) (`HANDOFF_RING_SIZE=64`), measuring Futex wait (`lock_wait_ns`), CPU runqueue wait (`runq_ns`), and core migration (`prev_cpu_id` -> `target_cpu_id`).
 * **Verification 3 (`krayctl verify 3` / `offcpu`)**: Separate **Pure On-CPU ALU Compute Time from Off-CPU Preemption** in [`progs/tracer_l7_uprobe.bpf.c`](../progs/tracer_l7_uprobe.bpf.c) by comparing 16-depth shadow stack duration (`fn_dur`) against `sched_switch` off-CPU snapshots (`fn_off_cpu_snap`).
 * **Verification 4 (`krayctl verify 4` / `mm`)**: Attribute **Kernel-to-User Buffer Copy (`skb_copy_datagram_iter`), Page Faults (`handle_mm_fault`), and Block I/O (`block_rq_*`)** directly to the active request ID (`req_id`) in [`progs/tracer_l5_syscall.bpf.c`](../progs/tracer_l5_syscall.bpf.c#L271-L370).
-* **Verification 5 (`krayctl verify 5` / `drops`)**: Eliminate **Egress Blindness** by mapping kernel packet drop reasons (`tracepoint:skb:kfree_skb`, `reason > 2`) and TCP retransmissions (`tracepoint:tcp:tcp_retransmit_skb`) to the exact `req_id` and worker `tid` in [`progs/tracer_l4_tcp.bpf.c`](../progs/tracer_l4_tcp.bpf.c#L394-L714).
+* **Verification 5 (`krayctl verify 5` / `drops`)**: Eliminate **Egress Blindness** by mapping kernel packet drop reasons (`tracepoint:skb:kfree_skb`, `reason > 2`) and TCP retransmissions (`tracepoint:tcp:tcp_retransmit_skb`) to the exact `req_id` and worker `tid` in [`progs/l4_drop_helpers.h`](../progs/l4_drop_helpers.h#L16-L200).
 
 #### 2. Target Operating Environment Specifications
 * **Operating System**: Rocky Linux release 9.8 (Blue Onyx), enterprise Linux binary-compatible with Red Hat Enterprise Linux 9.8.
@@ -1251,7 +1251,7 @@ Operating high-velocity eBPF tracing on Rocky Linux 9.8 aarch64 introduces speci
 * **Root Cause 2: Single-Buffer MTU Truncation in Kernel 5.14**:
   - Rocky Linux 9.8 (Kernel 5.14) lacks multi-buffer XDP (`XDP_FLAGS_FRAGS`, upstream in 5.18+). Packets exceeding a single 4KB page (minus 256B headroom) cause driver drops or pointer truncation.
 * **Tracer Hardening**:
-  - [tracer_daemon.c](../daemon/tracer_daemon.c#L507-L534): Inspects XDP attachment return codes. When `-EOPNOTSUPP` is returned, logs an explicit operator advisory before transitioning to `XDP_FLAGS_SKB_MODE`.
+  - [daemon_uprobe.h](../daemon/daemon_uprobe.h#L48-L72): Inspects XDP attachment return codes. When `-EOPNOTSUPP` is returned, logs an explicit operator advisory before transitioning to `XDP_FLAGS_SKB_MODE`.
   - Clean detachment logic handles both native links and generic SKB modes.
   - Boundary guards reject packets exceeding 3,500 bytes before attempting protocol parsing.
 
@@ -1292,7 +1292,7 @@ Operating high-velocity eBPF tracing on Rocky Linux 9.8 aarch64 introduces speci
   - Under microburst traffic, container memory usage hits `memory.max`, triggering the cgroup OOM-killer.
 * **Tracer Hardening**:
   - [daemon/daemon_preflight.h](../daemon/daemon_preflight.h#L71-L221): Walks the active `/proc/self/cgroup` v2 ancestor hierarchy to inspect `memory.max` and `memory.current` (with fallback to `/sys/fs/cgroup/memory.max`).
-  - Default BPF RingBuf size is rationalized to `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, overridable via `--ringbuf-mb <1..256 power of 2>`). If headroom is under 64MB or `memory.max <= 128MB`, [tracer_daemon.c](../daemon/tracer_daemon.c#L384-L426) dynamically scales 8 LRU maps (`req_exemplar_map` included) to 2,048 entries and clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
+  - Default BPF RingBuf size is rationalized to `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, overridable via `--ringbuf-mb <1..256 power of 2>`). If headroom is under 64MB or `memory.max <= 128MB`, [tracer_daemon.c](../daemon/tracer_daemon.c#L290-L307) dynamically scales 8 LRU maps (`req_exemplar_map` included) to 2,048 entries and clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
 
 #### 6. TCP RST Abrupt Teardown Leaking Unclosed Connection State
 * **Incident Scope**: High-frequency microservices showing artificially inflated latencies (jumping from 50µs to 4 hours).
@@ -1320,19 +1320,19 @@ Operating high-velocity eBPF tracing on Rocky Linux 9.8 aarch64 introduces speci
 The table of code implementations across the repository:
 
 #### 1. ARM64 Memory Barrier & Weak Ordering Defense
-* **Userspace**: [`daemon/daemon_formatter.h`](../daemon/daemon_formatter.h#L179-L200) executes `__atomic_thread_fence(__ATOMIC_ACQUIRE)` upon ringbuffer event arrival, compiling to hardware instruction `dmb ishld` (opcode `d50339bf`). Sequence and drop counters use `__atomic_load_n` and `__atomic_store_n`.
+* **Userspace**: [`daemon/daemon_fmt_labels.h`](../daemon/daemon_fmt_labels.h#L177-L186) executes `__atomic_thread_fence(__ATOMIC_ACQUIRE)` upon ringbuffer event arrival, compiling to hardware instruction `dmb ishld` (opcode `d50339bf`). Sequence and drop counters use `__atomic_load_n` and `__atomic_store_n`.
 * **Kernel & Handoff**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/kray_always_on.h`](../progs/kray_always_on.h#L18-L25) enforce `asm volatile("dmb ish" ::: "memory")` on aarch64 and `barrier()` in BPF bytecode prior to updating `ring->write_idx`.
 
 #### 2. XDP Driver Fallback to Generic SKB Mode
-* **Implementation**: [`tracer_daemon.c`](../daemon/tracer_daemon.c#L507-L534).
+* **Implementation**: [`daemon_uprobe.h`](../daemon/daemon_uprobe.h#L48-L72).
 * **Behavior**: Detects `-EOPNOTSUPP` / `-EINVAL` on `bpf_program__attach_xdp()`, logs an advisory banner to `stderr`, and calls `bpf_xdp_attach(ifindex, prog_fd, XDP_FLAGS_SKB_MODE, NULL)`. Clean detachment executes `bpf_xdp_detach()`.
 
 #### 3. Cgroups v2 Memory Headroom Guard & `--ringbuf-mb` RingBuf Sizing
-* **Implementation**: [`daemon/daemon_preflight.h`](../daemon/daemon_preflight.h#L71-L221) and [`tracer_daemon.c`](../daemon/tracer_daemon.c#L384-L426).
+* **Implementation**: [`daemon/daemon_preflight.h`](../daemon/daemon_preflight.h#L71-L221) and [`tracer_daemon.c`](../daemon/tracer_daemon.c#L290-L307).
 * **Behavior**: Evaluates effective cgroup v2 memory limits across `/proc/self/cgroup` ancestors (`memory.max - memory.current` and total `memory.max`). Default `__bpf_rb_events` is `4 MiB` (`1 << 10` 4 KiB pages, tunable via `--ringbuf-mb <MB>`). If headroom `< 64MB` or `memory.max <= 128MB`, scales 8 high-memory LRU maps (`req_exemplar_map` included) down to 2,048 entries and clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) before calling `tracer_kernel_bpf__load()`.
 
 #### 4. Adaptive Uprobe Rate-Limiting Guard
-* **Implementation**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/tracer_l7_uprobe.bpf.c`](../progs/tracer_l7_uprobe.bpf.c#L103-L125).
+* **Implementation**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/l7_uprobe_helpers.h`](../progs/l7_uprobe_helpers.h#L97-L108).
 * **Behavior**: 1-second sliding window rate limiter in per-CPU array. Throttles event emission when call frequency exceeds 10,000 calls/sec while maintaining shadow stack depth counters.
 
 #### 5. Kprobe Recursion Guard
@@ -1340,15 +1340,15 @@ The table of code implementations across the repository:
 * **Behavior**: `kprobe_enter_guard()` checks per-CPU depth > 0; aborts reentrant calls immediately with `0`. `kprobe_exit_guard()` resets the guard.
 
 #### 6. Immediate TCP RST Flow Eviction
-* **Implementation**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/tracer_l2_xdp.bpf.c`](../progs/tracer_l2_xdp.bpf.c#L246-L265).
+* **Implementation**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/l2_parse_helpers.h`](../progs/l2_parse_helpers.h#L46-L89).
 * **Behavior**: Detects `FLAG_TCP_RST (0x04)`, immediately deletes key from `ingress_flow_map`, and emits a teardown event.
 
 #### 7. High-Concurrency `kretprobe` `maxactive` Pool Guard & Linux Standard SLA Scorecard (`DRAFT-2`)
-* **Implementation**: [`kray_attach_kernel_program`](../daemon/daemon_sweeper.h#L266-L278), [`tracer_daemon.c`](../daemon/tracer_daemon.c#L500-L530), and reproducible benchmark harness [runner.py](../kray/sla/runner.py).
+* **Implementation**: [`kray_attach_kernel_program`](../daemon/daemon_sweeper.h#L112-L132), [`daemon_uprobe.h`](../daemon/daemon_uprobe.h#L48-L72), and reproducible benchmark harness [runner.py](../kray/sla/runner.py).
 * **Behavior**: Prevents Rocky Linux 9.8 (`5.14`) default `max(10, 2 * NR_CPUS)` kretprobe pool exhaustion (`54` silent return misses at 64 concurrent blocking `tcp_recvmsg` sockets) by attaching `kretprobe/*` via tracefs `r2048:` (`r256:` under `s_cgroup_low_headroom`) + `perf_event_open`, verified empirically to achieve `nmissed == 0` at 128 concurrent blocking sockets, `2.209%` 4-core BPF CPU at `1,000 RPS`, `21.21 MiB` total locked kernel BPF memory, and `8,000 RPS` Zero-Drop Open-Loop throughput in [03_bpf_profiling_and_zero_drop_sla_benchmark.md](../docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) ([bpf_sla_benchmark_report.json](../docs/audit_and_verification/bpf_sla_benchmark_report.json)).
 
 #### 8. Always-On In-Kernel `log2` Latency Histogram & Tail Exemplar Engine (`DRAFT-3`, `--always-on`)
-* **Implementation**: [`kray_always_on_handle`](../progs/kray_always_on.h#L310-L422) (6 Always-On BPF maps raising total to **24 BPF maps**: `always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`), [`print_always_on_kernel_histogram`](../daemon/daemon_formatter.h#L810-L851), and `--always-on` CLI option in [`tracer_daemon.c`](../daemon/tracer_daemon.c#L120-L240).
+* **Implementation**: [`kray_always_on_handle`](../progs/kray_always_on.h#L21-L79) (6 Always-On BPF maps raising total to **24 BPF maps**: `always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`), [`print_always_on_kernel_histogram`](../daemon/daemon_fmt_summary.h#L75-L112), and `--always-on` CLI option in [`tracer_daemon.c`](../daemon/tracer_daemon.c#L120-L240).
 * **Behavior**: Aggregates per-layer (`L2_DATALINK`..`L7_APP`) `log2(us)` latency histograms in `BPF_PERCPU_ARRAY` (`layer_hist_map`) in `O(1)` time with `0 B` RingBuf traffic for fast normal requests, and emits causally backfilled multi-layer Exemplar traces only when latency exceeds `-m` (default `10,000 us`) or an anomaly flag (`DROP 0x08`, `RETRANS 0x04`, network `RST 0x02`) fires. Verified on Rocky Linux 9.8 (`5.14` aarch64): `-Wframe-larger-than=320 -Wall -Werror` `0` warnings, `test_progs` `7/7`, **`95.18%` RingBuf reduction** (`6,433 -> 310`, kernel suppression `95.49%`) with **`5/5 (100%)`** `50ms` tail spikes captured + `[2..7]` causal backfill, `iptables INPUT DROP` (`0xb`) anomaly bypass under `-m 50000`, and `MemoryMax=96M` cgroup v2 `0 ENOMEM`.
 
 ---
@@ -1498,7 +1498,7 @@ Every module, header, algorithm, and defense mechanism in this codebase is direc
   - XDP Parsing & VLAN Unrolling: [test_xdp_vlan.c](../ref/local/upstream-kernel-bpf-docs/selftests/) informs the dual-tag unrolling in [progs/tracer_l2_xdp.bpf.c](../progs/tracer_l2_xdp.bpf.c#L26-L36).
   - VM Automated Control & Sync Modules: [kray/host_ops.py](../kray/host_ops.py) and [kray/remote_target.py](../kray/remote_target.py) replace legacy shell scripts with `shell=False` remote compilation, artifact syncing, and headless verification.
 * **Modern BPF CO-RE & Libbpf-Bootstrap**:
-  - Ring Buffer Consumer & Skeleton Lifecycle: [bootstrap.c](../ref/oss/oss_libbpf_bootstrap/examples/c/bootstrap.c#L115-L165) provides the basis for `ring_buffer__new` and `ring_buffer__poll` in [tracer_daemon.c](../daemon/tracer_daemon.c#L630-L669) and [daemon/daemon_formatter.h](../daemon/daemon_formatter.h).
+  - Ring Buffer Consumer & Skeleton Lifecycle: [bootstrap.c](../ref/oss/oss_libbpf_bootstrap/examples/c/bootstrap.c#L115-L165) provides the basis for `ring_buffer__new` and `ring_buffer__poll` in [daemon_attach.h](../daemon/daemon_attach.h#L67-L111) and [daemon/daemon_formatter.h](../daemon/daemon_formatter.h).
   - Uprobe Attachment & Binary Offset: [uprobe.c](../ref/oss/oss_libbpf_bootstrap/examples/c/uprobe.c) provides the basis for userspace symbol probing in [progs/tracer_l7_uprobe.bpf.c](../progs/tracer_l7_uprobe.bpf.c).
 
 #### 3. Target Host Kernel Release & BTF Types (Rocky Linux 9.8 aarch64)
@@ -1510,11 +1510,11 @@ Every module, header, algorithm, and defense mechanism in this codebase is direc
 
 #### 4. Production Postmortems & Defensive Hardening Specifications
 * **Reference Document**: [ebpf-production-postmortems-and-arm64-limits.md](../README.md)
-  - CrowdStrike 2024 Null Pointer & RingBuffer Boundary: Interception of null map pointers and ring buffer drop alert banner in [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L286-L299).
+  - CrowdStrike 2024 Null Pointer & RingBuffer Boundary: Interception of null map pointers and ring buffer drop alert banner in [daemon/daemon_fmt_event.h](../daemon/daemon_fmt_event.h#L224-L238).
   - Datadog / Meta Verifier Limits & LRU Cache Churn: BPF zero-template allocation and periodic TTL sweep in [daemon/daemon_sweeper.h](../daemon/daemon_sweeper.h#L25-L60).
-  - Cloudflare / Cilium XDP Driver Fallback: Automatic fallback from Native Driver Mode to Generic SKB Mode (`XDP_FLAGS_SKB_MODE`) in [tracer_daemon.c](../daemon/tracer_daemon.c#L507-L534).
-  - Container Cgroups v2 Memory Headroom Guard: Detection of memory headroom `< 64MB` or `memory.max <= 128MB` to dynamically scale 7 LRU maps (`2048`) and `__bpf_rb_events` (`<= 2 MB`, default `1 MB`) and prevent container OOM in [daemon/daemon_preflight.h](../daemon/daemon_preflight.h#L71-L221) and [tracer_daemon.c](../daemon/tracer_daemon.c#L366-L407).
-  - ARM64 Weakly Ordered Memory Barrier: Hardware memory fence `__atomic_thread_fence(__ATOMIC_ACQUIRE)` in [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L179-L200) and ARM64 `BRK #0x004` software breakpoint trapping awareness.
+  - Cloudflare / Cilium XDP Driver Fallback: Automatic fallback from Native Driver Mode to Generic SKB Mode (`XDP_FLAGS_SKB_MODE`) in [daemon_uprobe.h](../daemon/daemon_uprobe.h#L48-L72).
+  - Container Cgroups v2 Memory Headroom Guard: Detection of memory headroom `< 64MB` or `memory.max <= 128MB` to dynamically scale 7 LRU maps (`2048`) and `__bpf_rb_events` (`<= 2 MB`, default `1 MB`) and prevent container OOM in [daemon/daemon_preflight.h](../daemon/daemon_preflight.h#L71-L221) and [daemon_cli.h](../daemon/daemon_cli.h#L39-L73).
+  - ARM64 Weakly Ordered Memory Barrier: Hardware memory fence `__atomic_thread_fence(__ATOMIC_ACQUIRE)` in [daemon/daemon_fmt_labels.h](../daemon/daemon_fmt_labels.h#L177-L186) and ARM64 `BRK #0x004` software breakpoint trapping awareness.
 
 #### 5. RFC & IEEE Communication Protocols Specifications
 * **Hardware & Data Link Standards**:
@@ -3462,7 +3462,7 @@ To ensure complete resilience against system failure, the tracer has been analyz
 * **Degradation / Failure Impact**:
   - Telemetry traces have missing stages (e.g. Ingress observed, but userspace socket receive absent), artificially truncating traces without operator notification.
 * **Implemented Hardening & Remediation**:
-  - In [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L286-L299), the userspace reader continuously monitors `ev->drop_count` against previous polling snapshots.
+  - In [daemon/daemon_fmt_event.h](../daemon/daemon_fmt_event.h#L224-L238), the userspace reader continuously monitors `ev->drop_count` against previous polling snapshots.
   - When a drop delta is observed, the daemon triggers an immediate high-visibility banner:
     * `[!] WARNING: Ring Buffer Overrun Detected! +N events dropped (Cumulative: M)`
   - Telemetry JSON Lines output includes cumulative drop metrics (`"drops": N`) to alert downstream observability pipelines.
@@ -3630,7 +3630,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * Concurrently checking `claimed == 0` without atomic operations allows multiple worker threads to both claim the same slot, corrupting telemetry.
 * **Defensive Implementation**:
   * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/kray_always_on.h](../progs/kray_always_on.h#L18-L25): In `publish_handoff_slot()`, memory ordering is enforced using hardware memory barriers (`asm volatile("dmb ish" ::: "memory")` on aarch64 and compiler `barrier()` in BPF bytecode) before updating `write_idx`.
-  * [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L179-L200): In userspace `handle_event()`, atomic acquire semantics (`__atomic_thread_fence(__ATOMIC_ACQUIRE)`) are executed upon ringbuffer ingress, and counters are loaded and stored via `__atomic_load_n` and `__atomic_store_n` with explicit memory order parameters.
+  * [daemon/daemon_fmt_labels.h](../daemon/daemon_fmt_labels.h#L177-L186): In userspace `handle_event()`, atomic acquire semantics (`__atomic_thread_fence(__ATOMIC_ACQUIRE)`) are executed upon ringbuffer ingress, and counters are loaded and stored via `__atomic_load_n` and `__atomic_store_n` with explicit memory order parameters.
 
 #### 2. ARM64 Uprobe Breakpoint TRAP Penalty & Adaptive Rate-Limiting
 * **Failure Mechanism (Datadog & Pixie Post-Mortems)**:
@@ -3639,7 +3639,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * Cost: 3.5 to 8.0 microseconds per invocation. High-throughput functions (>10,000 calls/sec) suffer latency spikes from 2ms to 500ms and 100% CPU saturation solely handling `el0_sync` traps.
   * Instrumented returns (uretprobes) double this penalty by hijacking the Link Register (`LR` / `X30`).
 * **Defensive Implementation**:
-  * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/tracer_l7_uprobe.bpf.c](../progs/tracer_l7_uprobe.bpf.c#L103-L125): Implemented a per-CPU sliding-window rate limiter (`uprobe_rate_limit_map`).
+  * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/l7_uprobe_helpers.h](../progs/l7_uprobe_helpers.h#L97-L108): Implemented a per-CPU sliding-window rate limiter (`uprobe_rate_limit_map`).
   * Calculates call frequency within a 1-second window (`1,000,000,000 ns`). If call frequency exceeds 10,000 calls/sec, throttle mode engages and silences event emission to protect application throughput.
   * Stack Depth Resilience: In throttle mode, `trace_uprobe_entry` still tracks `call_depth++` and `trace_uprobe_return` performs `call_depth--`, preserving shadow stack alignment without metric desynchronization.
 
@@ -3649,7 +3649,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * On virtualized NICs (VirtIO-Net, AWS ENA), native driver XDP can fail with `-EOPNOTSUPP` or `-EINVAL`. Silent fallback to Generic SKB mode allocates full `sk_buff` structures, causing kernel slab exhaustion (`kmem_cache_alloc`) and 100% `ksoftirqd` CPU saturation under high load.
   * Additionally, Rocky Linux 9.8 (Kernel 5.14) lacks multi-buffer XDP (`XDP_FLAGS_FRAGS`), so packets exceeding a single 4KB page cause driver drops or pointer truncation.
 * **Defensive Implementation**:
-  * [tracer_daemon.c](../daemon/tracer_daemon.c#L507-L534): During XDP attachment, driver support is checked. If `-EOPNOTSUPP` is returned, the daemon logs an operator advisory explaining the hardware constraint and explicitly switches to `XDP_FLAGS_SKB_MODE`.
+  * [daemon_uprobe.h](../daemon/daemon_uprobe.h#L48-L72): During XDP attachment, driver support is checked. If `-EOPNOTSUPP` is returned, the daemon logs an operator advisory explaining the hardware constraint and explicitly switches to `XDP_FLAGS_SKB_MODE`.
   * Safe clean-up ensures detachment handles both native and SKB modes via `bpf_xdp_detach(ifindex, XDP_FLAGS_SKB_MODE, NULL)`.
   * Packet boundary guards in [progs/tracer_l2_xdp.bpf.c](../progs/tracer_l2_xdp.bpf.c#L152-L163) reject fragmented and oversized payloads before memory access.
 
@@ -3669,7 +3669,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * When deployed inside a container with a 256MB memory limit, unexpected traffic microbursts push `memory.current` past `memory.max`, triggering the cgroup OOM-killer to SIGKILL the tracing daemon.
 * **Defensive Implementation**:
   * [daemon/daemon_preflight.h](../daemon/daemon_preflight.h#L71-L221): Added pre-flight cgroup inspection in `check_system_prerequisites()` via `inspect_cgroup_v2_memory_limit()`. It walks `/proc/self/cgroup` v2 ancestors (with fallback to `/sys/fs/cgroup`) to evaluate `memory.max` and `memory.current`.
-  * Default BPF RingBuf size is `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, tunable via `--ringbuf-mb <1..256 power of 2>`). If available headroom is under 64MB or `memory.max <= 128MB`, `s_cgroup_low_headroom` is set, a warning is logged, and [tracer_daemon.c](../daemon/tracer_daemon.c#L384-L426) dynamically downscales 8 LRU maps (`ingress_flow_map`, `active_ctx_map`, `egress_flow_map`, `skb_egress_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `req_exemplar_map`) to 2,048 entries AND clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
+  * Default BPF RingBuf size is `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, tunable via `--ringbuf-mb <1..256 power of 2>`). If available headroom is under 64MB or `memory.max <= 128MB`, `s_cgroup_low_headroom` is set, a warning is logged, and [tracer_daemon.c](../daemon/tracer_daemon.c#L290-L307) dynamically downscales 8 LRU maps (`ingress_flow_map`, `active_ctx_map`, `egress_flow_map`, `skb_egress_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `req_exemplar_map`) to 2,048 entries AND clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
 
 #### 6. TCP RST Abrupt Teardown Leaking Unclosed Connection State
 * **Failure Mechanism**:
@@ -3677,7 +3677,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * Abrupt resets (client aborts, timeouts, load balancer RST injection) bypass `tcp_close` and execute `tcp_reset()` -> `tcp_done()`, immediately switching socket state to `CLOSED` without FIN generation.
   * Tracers inspecting only FIN flags fail to detect RST packets, leaving orphaned flow records in `ingress_flow_map`. When dynamic ports recycle, new connections inherit stale timestamps, inflating wire-to-code latencies from microseconds to hours.
 * **Defensive Implementation**:
-  * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/tracer_l2_xdp.bpf.c](../progs/tracer_l2_xdp.bpf.c#L246-L265): Added `FLAG_TCP_RST 0x04` extraction via `extract_tcp_flags()`.
+  * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/l2_parse_helpers.h](../progs/l2_parse_helpers.h#L46-L89): Added `FLAG_TCP_RST 0x04` extraction via `extract_tcp_flags()`.
   * In `xdp_ingress_filter()`, `kprobe__tcp_v4_rcv()`, and `kprobe__tcp_v6_rcv()`, detecting `FLAG_TCP_RST` immediately invokes `ingress_flow_map.delete(&key)`.
   * Emits an explicit teardown event with `FLAG_TCP_RST (0x04)` to flush downstream aggregators.
 
@@ -4130,7 +4130,7 @@ Provide an absolute production-ready, highly commented, and clean codebase compr
 #### 3. 다중 코어 이벤트 순서 역전 및 해시맵 고갈
 - **초기 프롬프트의 한계점**: 일반 해시맵(`BPF_HASH`) 사용 시 비정상 연결 종료 시 엔트리가 영구 잔류하여 맵이 고갈됩니다.
 - **레퍼런스 근거**: `BPF_MAP_TYPE_RINGBUF.md` (전 CPU 공유 MPSC 링버퍼만이 전역 시간 순서를 보장) 및 `BPF_MAP_TYPE_LRU_HASH.md`.
-- **고도화된 아키텍처 해법**: [progs/kray_abi.h](../progs/kray_abi.h#L329-L400)의 총 **24개 BPF 맵** 중 12종 상태 맵(`ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `sock_req_map`, `sock_role_map`, `req_exemplar_map`)을 모두 `BPF_LRU_HASH`로 선언하고, `DRAFT-3` 상시 관측 맵 6종(`always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`)으로 커널 내 `O(1)` L2~L7 `log2` 히스토그램 및 꼬리 지연 Exemplar 게이팅을 수행합니다. 이벤트 스트리밍은 `BPF_RINGBUF_OUTPUT(events, 1 << 10)`(`kray_bpf_core_compat.h`에서 `(1 << 10) * 4096 = 4 MiB` 기본값으로 전개, `--ringbuf-mb` 옵션 제어 및 `s_cgroup_low_headroom` 시 `<= 2 MiB` 자동 축소)을 사용하며 `ringbuf_reserve()` 실패 시 `drop_cnt_map`을 원자적으로 증가시킵니다.
+- **고도화된 아키텍처 해법**: [progs/kray_abi.h](../progs/kray_abi.h#L279-L371)의 총 **24개 BPF 맵** 중 12종 상태 맵(`ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `sock_req_map`, `sock_role_map`, `req_exemplar_map`)을 모두 `BPF_LRU_HASH`로 선언하고, `DRAFT-3` 상시 관측 맵 6종(`always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`)으로 커널 내 `O(1)` L2~L7 `log2` 히스토그램 및 꼬리 지연 Exemplar 게이팅을 수행합니다. 이벤트 스트리밍은 `BPF_RINGBUF_OUTPUT(events, 1 << 10)`(`kray_bpf_core_compat.h`에서 `(1 << 10) * 4096 = 4 MiB` 기본값으로 전개, `--ringbuf-mb` 옵션 제어 및 `s_cgroup_low_headroom` 시 `<= 2 MiB` 자동 축소)을 사용하며 `ringbuf_reserve()` 실패 시 `drop_cnt_map`을 원자적으로 증가시킵니다.
 
 #### 4. C 구조체 암묵적 패딩 및 512B 스택 한계
 - **초기 프롬프트의 한계점**: 초기 `struct kray_event_t`가 42바이트로 끝나 컴파일러가 암묵적 패딩을 삽입하여 `ctypes` 매핑 시 오프셋 불일치가 발생하며, `tid_ctx_t`(`>400B`)를 BPF 스택에 선언하면 512바이트 한계를 초과합니다.
@@ -4459,7 +4459,7 @@ assert ctypes.sizeof(KrayEvent) == 64
      - **L5 페이지 폴트 훅**: `/sys/kernel/tracing/events/exceptions/page_fault_user`가 존재하면 Tracepoint로 부착(`x86_64`)하고, 없을 경우 `kprobe:handle_mm_fault`로 자동 부착(`aarch64` Rocky 9.8 기본).
      - **가변 프로토콜 어댑터(`--proto`)**: `TCP`(`tcp_v4_rcv`/`tcp_v6_rcv`/`tcp_recvmsg`+`kretprobe`/`tcp_sendmsg`+`kretprobe`), `UDP`(`udp_rcv`/`udp_recvmsg`+`kretprobe`/`udp_sendmsg`), `IPv4`(`ip_rcv`/`ip_output`), `IPv6`(`ipv6_rcv`/`ip6_output`), `ICMP`(`icmp_rcv`), `ARP`(`arp_rcv`), `UNIX`(`unix_stream_recvmsg`/`unix_stream_sendmsg`), `TLS`(`uprobe:libssl.so:SSL_read`/`SSL_write`) 어댑터를 선택적/통합적으로 부착하고, 모든 프로토콜 이벤트를 동일한 불변 코어(`L5 -> L6 Pre-Compute Gate -> L7 ALU`)로 합류시킵니다.
 
-### 3.2.2 eBPF 맵 아키텍처 (총 24개 BPF 맵: `BPF_LRU_HASH` 12종, `BPF_ARRAY` 4종, `BPF_PERCPU_ARRAY` 7종, `BPF_RINGBUF_OUTPUT` 1종 — [progs/kray_abi.h](../progs/kray_abi.h#L329-L400))
+### 3.2.2 eBPF 맵 아키텍처 (총 24개 BPF 맵: `BPF_LRU_HASH` 12종, `BPF_ARRAY` 4종, `BPF_PERCPU_ARRAY` 7종, `BPF_RINGBUF_OUTPUT` 1종 — [progs/kray_abi.h](../progs/kray_abi.h#L279-L371))
 ```c
 #define MAX_CALL_DEPTH 16
 

@@ -14,7 +14,7 @@
 
 | 장 | 문서 | 핵심 내용 |
 | :-: | :--- | :--- |
-| **01** | [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 164개 파일 전체 지도](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 출발점, 패킷 8구간 계측 여정, `164`개 실행·테스트 파일(`progs/` 12 · `daemon/` 7 · `kray/` 84 + `bin/kray`), `M:N` 미지원 등 4대 적용 한계 |
+| **01** | [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 200개 파일 전체 지도](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 출발점, 패킷 8구간 계측 여정, `200`개 실행·테스트 파일(`progs/` 28 · `daemon/` 18 · `kray/` 93 + `bin/kray`), `M:N` 미지원 등 4대 적용 한계 |
 | **02** | [[이론 02] 패킷 입구(L2)부터 출구(Egress)까지의 문맥 인계와 바이너리 정본 규격](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `24`맵, `L2 -> L3 -> L4 -> L4.5 -> L5 -> L6 -> L7 -> Egress` 문맥 인계, `64 B` `kray_event_t`와 `200 B` `kray_pkt_sample_t` 정본 규격 |
 | **03** | [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](learning/03_theory_always_on_arm64_and_postmortems.md) | `7×32` `log2` 히스토그램, 전역 약결합(`weak`) 서브프로그램과 정렬 쓰기, `GNU C Library (glibc 2.34+)`, `r2048`·ARM64 `.eh_frame`·`cgroup v2`, 5대 결함 교훈 |
 
@@ -30,9 +30,9 @@
 
 | 장 | 문서 | 핵심 제작 실습 |
 | :-: | :--- | :--- |
-| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ 12개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + 공통 헤더 5개 + 패킷 경로(`L2 -> L7`) `progs/` 12개 C·헤더(`5,540`줄, 확장 순환 복잡도 `<= 18`), `progs/Makefile` |
-| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc C 데몬과 네이티브 하네스 따라치기](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 7개 파일(`3,882`줄, 확장 순환 복잡도 `<= 15`), 200B 패킷 포매팅, `glibc 2.34+` 하드닝 빌드, Phase 3 `tests/native/` 5파일(`3,032`줄) 및 `test_progs` |
-| **09** | [[제작하기 09] 무의존 Python 제어 평면 85개 파일과 전체 게이트(총 164개 파일) 따라치기](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 84 `.py` + `bin/kray`(`85`파일 · `25,929`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 9개 + `playground/` 5개 + `tests/` 15개(`FF-10` 포함) |
+| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 28개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + 공통 헤더 9개 + 패킷 경로(`L2 -> L7`) `progs/` 28개 C17 파일(`6,035`줄, 파일당 `<= 391`줄 · 전방 선언 · CC `<= 18`), `progs/Makefile` |
+| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 데몬 18개 파일과 하네스 따라치기](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 18개 C17 파일(`4,259`줄, 파일당 `<= 387`줄 · `main()` 최상단 전방 선언 · CC `<= 15`), 200B 패킷 포매팅, `glibc 2.34+` 빌드, `tests/native/` 5파일 |
+| **09** | [[제작하기 09] 무의존 Python 제어 평면 94개 파일과 전체 게이트(총 200개 파일) 따라치기](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 93 `.py` + `bin/kray`(`94`파일 · `26,333`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 9개 + `playground/` 5개 + `tests/` 15개(`FF-10 <= 400`줄 포함) |
 
 ---
 
