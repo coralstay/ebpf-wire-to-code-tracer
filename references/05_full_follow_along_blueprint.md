@@ -195,14 +195,14 @@ updated_date: '2026-12-24'
 | 149 | [`kray/__main__.py`](../kray/__main__.py) | 25 | `python3 -m kray` 모듈 실행 진입점 | `kray_main.py` | `python3 -B -m kray --version` |
 | 150 | [`bin/kray`](../bin/kray) | 40 | sys.dont_write_bytecode=True를 설정해 kray.cli.kray_main을 호출하는 진입점 | `kray_main.py` | `python3 -B bin/kray --version` |
 
-## Phase 5 · 스크립트·웹 자산·VHS 녹화·원전 동기화·지속적 통합 및 릴리스 (`scripts/` 9개 · `docs/` 웹 · `tapes/` · `ref/sync_ref.py` · `.github/workflows/`) (30파일 · 10,504줄)
+## Phase 5 · 스크립트·웹 자산·VHS 녹화·원전 동기화·지속적 통합 및 릴리스 (`scripts/` 9개 · `docs/` 웹 · `tapes/` · `ref/sync_ref.py` · `.github/workflows/`) (30파일 · 10,503줄)
 
 학습서 9장 Stage 9 대응. 정적 웹 자산과 `tapes/_common.tape` -> `tapes/01..08*.tape`를 `scripts/build_site.py`보다 먼저 배치했으며, 실커널 9종 패킷 검증기 `scripts/verify_live_kernel_packets.py`와 지속적 통합 워크플로 `.github/workflows/ci.yml`을 포함합니다.
 
 | # | 파일 | 줄 수 | 역할 | 주요 선행 의존 | 확인 명령 |
 | :-: | :--- | :-: | :--- | :--- | :--- |
 | 151 | [`scripts/package_release.py`](../scripts/package_release.py) | 272 | GitHub Releases용 멀티 아키텍처 kray tar.gz 아카이브 및 SHA256SUMS 생성기 | `kray/__init__.py`, `completion.py` | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/package_release.py').read_text(encoding='utf-8'))"` |
-| 152 | [`scripts/verify_release_gate.py`](../scripts/verify_release_gate.py) | 1013 | B안 배포 전 다중 검증 게이트(ELF 하드닝·다중 배포판 설치·실커널 eBPF/Uprobe·macOS SSH 원격 추적) | 없음 (리프) | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/verify_release_gate.py').read_text(encoding='utf-8'))"` |
+| 152 | [`scripts/verify_release_gate.py`](../scripts/verify_release_gate.py) | 1012 | B안 배포 전 다중 검증 게이트(ELF 하드닝·다중 배포판 설치·실커널 eBPF/Uprobe·macOS SSH 원격 추적) | 없음 (리프) | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/verify_release_gate.py').read_text(encoding='utf-8'))"` |
 | 153 | [`docs/.nojekyll`](../docs/.nojekyll) | 0 | GitHub Pages Jekyll 파서 비활성화 마커 파일 | 없음 (리프) | `test -e docs/.nojekyll` (이후 `build_site.py --check --strict --json`) |
 | 154 | [`docs/favicon.svg`](../docs/favicon.svg) | 8 | 정적 웹 쇼케이스 브라우저 탭 SVG 파비콘 | 없음 (리프) | `test -e docs/favicon.svg` (이후 `build_site.py --check --strict --json`) |
 | 155 | [`docs/styles.css`](../docs/styles.css) | 1333 | 정적 쇼케이스 라이트·다크 레이아웃 및 반응형 스타일시트 | 없음 (리프) | `test -e docs/styles.css` (이후 `build_site.py --check --strict --json`) |
@@ -268,4 +268,4 @@ updated_date: '2026-12-24'
 
 ---
 
-**전체 합계**: `200`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `71,980`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건).
+**전체 합계**: `200`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `71,979`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건).

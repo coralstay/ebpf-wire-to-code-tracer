@@ -556,9 +556,8 @@ def _cmd_install_e2e(args: argparse.Namespace) -> int:
             raise RuntimeError("--expect-downloader wget requested, but curl is installed in PATH")
         if not shutil.which("wget"):
             raise RuntimeError("--expect-downloader wget requested, but wget is missing")
-    elif args.expect_downloader == "curl":
-        if not shutil.which("curl"):
-            raise RuntimeError("--expect-downloader curl requested, but curl is missing from PATH")
+    elif args.expect_downloader == "curl" and not shutil.which("curl"):
+        raise RuntimeError("--expect-downloader curl requested, but curl is missing from PATH")
 
     with tempfile.TemporaryDirectory(prefix="kray_gate_inst_") as td:
         td_path = Path(td)
