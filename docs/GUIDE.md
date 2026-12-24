@@ -5,7 +5,7 @@ authors: [coralstay, ai-antigravity]
 license: GPL-2.0-only
 status: active
 created_date: '2026-12-19'
-updated_date: '2026-12-23'
+updated_date: '2026-12-24'
 ---
 
 # ebpf-wire-to-code-tracer (`kray`) 상세 가이드
@@ -13,9 +13,9 @@ updated_date: '2026-12-23'
 <!-- [왜] 루트 README.md를 5단 요약과 통일 5절 중심의 220줄 이하로 간결하게 유지하면서, 패킷 6단계 계측 원리·지원 환경 상세 매트릭스·측정 한계·향후 과제를 단 한 줄의 사실 손실 없이 보존해야 한다. -->
 <!-- [동작] 유령 지연 배경과 4대 기능, L2~L7~Egress 6단계 단일 req_id 인계 원리와 3가지 예외, M:N 미지원 포함 호환성 매트릭스, 단일 가상 머신 실행 환경표, 측정 한계, 향후 과제 4건을 정리한다. -->
 <!-- [확인] docsync check --strict . 및 ~/githubs/bin/source-header lint --strict docs/GUIDE.md, tests/test_showcase_site.py, tests/test_all_command_scenarios.py로 링크·표·헤더 정합성을 검증한다. -->
-<!-- [한계] 현행 v2.0.4 정본 및 단일 Rocky Linux 9.8 aarch64 가상 머신 실측 기준이며, Ubuntu 교차 검증과 M:N 다중화 구현은 별도 향후 과제로 분리되어 있다. -->
+<!-- [한계] 현행 main(PR #3/#4 포함) 및 단일 Rocky Linux 9.8 aarch64 가상 머신 실측 기준이며, 28+1맵 잠금 메모리 재실측·타 배포판 실부팅·Phase 2/3 비소켓 귀속 및 외부 k3s 부착은 미검증·보류 경계다. -->
 
-> **인터랙티브 쇼케이스 및 3단계 학습 허브**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) 에서 **최상단 실행 환경 및 `M:N` 미지원 한계**, 실제 Rocky Linux 9.8 가상 머신(`ebpf-wire-to-code-tracer`)과 실제 **Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · Python · 네이티브 C** 서버로 녹화한 터미널 화면(`VHS GIF` 8종), 100개 시나리오(모의 서버 59 · 오프라인 프로토콜 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 증빙, `L2~L7` 아키텍처 도식, `이론 → 사용하기 → 제작하기` 9장 커리큘럼을 바로 탐색할 수 있습니다.
+> **인터랙티브 쇼케이스 및 3단계 학습 허브**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) 에서 **최상단 실행 환경 및 `Phase 1` 완료 / `Phase 2·3` 보류 한계**, 실제 Rocky Linux 9.8 가상 머신(`ebpf-wire-to-code-tracer`)과 실제 **Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · Python · 네이티브 C** 서버로 녹화한 터미널 화면(`VHS GIF` 8종), 100개 시나리오(모의 서버 59 · 오프라인 프로토콜 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 증빙, `L2~L7` 아키텍처 도식, `이론 → 사용하기 → 제작하기` 9장 커리큘럼을 바로 탐색할 수 있습니다.
 >
 > **최신 서명 릴리스 (`v2.0.4`)**: Linux(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `Secure Hash Algorithm 256-bit (SHA-256)` 체크섬 검증과 [`Supply-chain Levels for Software Artifacts (SLSA)`](https://slsa.dev/) 기반 [GitHub Artifact Attestations](https://docs.github.com/en/actions) 빌드 증명을 제공합니다. ([Releases `v2.0.4`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4))
 
@@ -27,7 +27,7 @@ updated_date: '2026-12-23'
 
 애플리케이션 로그와 상용 애플리케이션 성능 모니터링 (Application Performance Monitoring, APM) 도구는 **서버 코드가 `read()`로 패킷을 꺼낸 뒤 `write()`/`send()`를 반환할 때까지(예시 `2ms`)** 만 잽니다. 나머지 `98ms`는 아래 4곳의 리눅스 커널 사각지대에 숨습니다.
 
-- **전 계층 단일 `req_id` 추적**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` 기반 `54개 커널 프로그램(6개 마이크로 모듈)`과 `24개 커널 맵`으로 네트워크 인터페이스 카드 (Network Interface Card, NIC) 수신(`XDP`, `-i <iface>` 지정 시), IP/TCP(`kfree_skb` 드롭 사유·재전송), 소켓 수신 버퍼 체류(`sk_rcvbuf dwell_ns`), `Fast Userspace Mutex (futex)`·스케줄러 실행 대기열(`sched_switch`), 사용자 처리 구간(`recv→send` 애플리케이션 처리 간격 및 `-b -s` 지정 시 네이티브 `Uprobe` `On-CPU`/`Off-CPU` 분리)을 하나의 64비트 요청 식별자(`req_id`)로 묶어 나노초 단위로 실측합니다.
+- **전 계층 단일 `req_id` 추적**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` 기반 `54개 커널 프로그램(6개 마이크로 모듈)`과 `28개 커널 맵`(이중 링버퍼 `events` `4 MiB` + `pkt_events` `1 MiB` · `ADR-02 Phase 1` 맵 3종 포함)으로 네트워크 인터페이스 카드 (Network Interface Card, NIC) 수신(`XDP`, `-i <iface>` 지정 시), IP/TCP(`kfree_skb` 드롭 사유·재전송), 소켓 수신 버퍼 체류(`sk_rcvbuf dwell_ns`), `Fast Userspace Mutex (futex)`·스케줄러 실행 대기열(`sched_switch`), 사용자 처리 구간(`recv→send` 애플리케이션 처리 간격 및 `-b -s` 지정 시 네이티브 `Uprobe` `On-CPU`/`Off-CPU` 분리)을 하나의 64비트 요청 식별자(`req_id`)로 묶어 나노초 단위로 실측합니다.
 - **상시 관측 (Always-On) 커널 내 히스토그램**: 임계치(`-m`, 기본 `10ms`) 미만이며 드롭·재전송·`RST`가 없는 **정상 고속 요청은 링버퍼 `0 B` 전송**으로 억제해 커널 내부 7계층 × 32버킷 `log2(µs)` 히스토그램에만 집계합니다. 혼합 트래픽 전체 억제율은 고속·저속 비율과 임계치에 따라 달라집니다(통제 `250 고속 + 5 스파이크(50ms)`·`-m 25000` 실험 커널 억제 **`95.49%`** / 백필 포함 링버퍼 순감소 **`95.18%`**, 소규모 `5건` 실증 Node.js 커널 억제 `91.5%`·순감소 `84.6%`, 자바 가상 머신 `OpenJDK 25` 커널 억제 `84.4%`·순감소 `69.8%`). 임계치 초과·이상 패킷만 인그레스 원인 구간 역추적(Tail Exemplar Backfill)과 함께 사용자 공간으로 올립니다.
 - **이원화 경량 아키텍처 (`GNU C Library, glibc 2.34+`)**: `Rocky Linux 9` 기반 `glibc 2.34+` C 데몬(`kray-daemon`, 릴리스 시 `libbpf.a` 정적 내장 + `-Wl,-z,noexecstack -Wl,-z,relro,-z,now`, 로컬 `Makefile`·`Dockerfile`과 동일 C 런타임)과 외부 패키지 `0`개 `Python 3.9+` 제어 평면(`kray`)으로 분리되어, 대상 `glibc 2.34+` 리눅스 서버에 컴파일러 없이 바로 실행됩니다(`Alpine musl` 및 `glibc 2.33` 이하 환경은 소스 로컬 빌드 필요).
 - **ARM64 · 프로덕션 안전성 검증 경계**: 단일 실측 가상 머신 **`ebpf-wire-to-code-tracer`** (`Rocky Linux 9.8 aarch64`, `5.14.0-687.10.1.el9_8.0.1.aarch64`)에서 비모의(Non-Mock) 6단계 미니 서버 종단 간 게이트(Node.js `v24.22.1` · 자바 가상 머신 `OpenJDK 25.0.5 LTS` · Python `3.9.25` · 네이티브 C) 및 100개 시나리오(모의 서버 실커널 59 · 오프라인 프로토콜 23 · C 셀프테스트 7 · 호스트 6 · 에이전트 5)를 실행했습니다. `AArch64` `.eh_frame` 예외 안전 `Uprobe`, `Control Group v2 (cgroup v2)` 저메모리 자동 축소, [`8대 실패 조건(FAIL-01~08)`](../tests/test_failure_conditions.py)(로컬 단위·사용자 공간 C 시뮬레이터 8종 검사, 20회 반복 결정론 확인)을 별도 검증합니다. 상세 감사 내역은 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md)에 기록되어 있습니다.
@@ -60,23 +60,23 @@ flowchart LR
 
 > **단일 `req_id` 추적의 3가지 정직한 예외**:
 > 1. **TCP 연결 제어 패킷 (`SYN`/`FIN`/`ACK`, 페이로드 `0 B`)**: 응용 요청이 아니라 연결 생명주기이므로 `req_id = 0x0`으로 분리합니다.
-> 2. **5초 초과 장시간 대기 (`sock_req_map` TTL)**: 현행 `v2.0.4`의 `sock_req_map` 보존 시간은 `5초`이므로, 수신 후 응답 시작까지 `5초`를 넘기는 초장기 대기 요청은 송신 시 `req_id` 매핑이 만료될 수 있습니다.
-> 3. **`M:N` 사용자 공간 다중화 (아직 미지원)**: 단일 운영체제 스레드(`TID`) 위에서 여러 비동기 요청이 동시에 겹치면 `active_ctx_map[tid]`가 마지막 요청의 `req_id`로 덮어쓰여 교차 오염(Context Bleed)이 발생합니다.
+> 2. **`60초` 초과 장시간 대기 (`sock_req_map` TTL)**: `ADR-02 Phase 1`에서 `sock_req_map` 보존 시간을 `5초 → 60초`(`KRAY_SOCK_REQ_TTL_NS`)로 확장했으나, 수신 후 응답 시작까지 `60초`를 넘기는 초장기 대기 요청은 송신 시 `req_id` 매핑이 만료될 수 있습니다.
+> 3. **`M:N` 비소켓 훅 정밀 코루틴 귀속 (`Phase 2` 보류)**: `L2–L5` 소켓 경로는 `sock_req_map[(u64)sk]`로 교차 오염 `0`건 귀속이 가능하지만, 동일 운영체제 스레드(`TID`) 위에서 여러 비동기 요청이 동시에 겹칠 때 실행되는 비소켓 훅(`futex`·`block_rq`·`sched_switch`)은 커널이 코루틴을 구별할 수 없어 `attribution_mode = MULTIPLEXED_TID`로 정직하게 강등 표기합니다.
 
 ---
 
-## 3. 지원 환경과 명확한 한계
+## 3. 지원 환경, 트레이드오프 및 미검증 경계
 
-### 3.1 `M:N` 사용자 공간 다중화는 아직 미지원입니다 (`v2.0.4` 보류 · `ADR-02 Proposed`)
+### 3.1 `M:N` 사용자 공간 다중화 (`ADR-02 Phase 1` 완료 · `Phase 2/3` 보류)
 
-현행 `kray v2.0.4`의 커널 상관 맵(`active_ctx_map[tid]`, `sock_req_map[sk]`)은 **운영체제 커널 스레드(`TID`)와 소켓(`struct sock *`) 1:1 매핑**을 전제로 동작합니다. 커널 스케줄러 개입 없이 사용자 공간 런타임이 하나의 운영체제 스레드 위에서 수십~수천 개 요청을 번갈아 실행하는 **`M:N` 다중화 환경은 아직 지원하지 않으며([`ADR-01`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md) · [`ADR-02 Proposed`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) 보류)**, 다음 런타임·모드에서는 동시 부하 시 요청 간 `req_id` 교차 오염이 발생할 수 있습니다.
+현행 `main`은 **`ADR-02 Step 0` CO-RE 가드(`C-01..C-05`)와 `Phase 1`**을 구현·실측해, `L2–L5` 소켓 경로에서는 단일 스레드 위 동시 소켓(`Python asyncio`, `Node.js libuv`, `OpenJDK 25 NIO`)을 `sock_req_map[(u64)sk]`(`60초` TTL)로 교차 오염 `0`건으로 분리하고, 동시 다중화가 감지되면 `req_async_meta_map`에 `MULTIPLEXED_TID`와 동시 소켓 수를 명시하며 꼬리 지연 시점에만 사용자 스택(`BPF_F_USER_STACK` + `16`슬롯 멀티 PID `/tmp/perf-<pid>.map` LRU)을 수집합니다([`ADR-02`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md)). 다만 비소켓 훅의 정밀 코루틴 귀속(`Phase 2` `OTEP 4947`), `-fomit-frame-pointer` 언와인딩(`Phase 3`), Go/Tokio는 의도적 보류 경계입니다.
 
-| 구분 | 대상 런타임 · 프로토콜 · 환경 | `v2.0.4` 지원 상태 | 설명 및 경계 |
+| 구분 | 대상 런타임 · 프로토콜 · 환경 | 현재 지원 상태 | 설명 및 경계 |
 | :--- | :--- | :---: | :--- |
-| **완전 지원 (1:1 OS 스레드 · 순차 HTTP/1.1)** | C/C++/Rust 1:1 스레드 서버, Java Spring `Tomcat` / `OpenJDK 25` `HttpServer` 플랫폼 스레드 풀, `WSGI`/단일 순차 Python, 순차 HTTP/1.1 Node.js (`Keep-Alive` 분할 쓰기 포함), 64슬롯 워커 풀 핸드오프 | **지원 · 실커널 검증** | 단일 가상 머신 `ebpf-wire-to-code-tracer` (`Rocky Linux 9.8`)에서 비모의 6단계 종단 간 게이트 + 100개 시나리오(모의 서버 59·오프라인 23·셀프테스트 7·호스트 6·에이전트 5) 통과 |
-| **아직 미지원 · 보류 (`M:N` 사용자 공간 다중화)** | **Go `goroutine (runtime.g)`**, **Rust `Tokio`**, **Java 21+ `Virtual Thread`**, **Java `WebFlux / Netty`** 이벤트 루프, **Node.js `libuv`** 동시 인터리빙 요청, **Python `asyncio / FastAPI / Uvicorn`** 동시 코루틴 | **미지원 (보류 · `ADR-02 Proposed`)** | 동일 `TID` 위 다중 동시 요청 시 `active_ctx_map[tid]` 덮어쓰기 발생; `OpenJDK 25`·`Node.js`·`Python` 실증은 1:1 스레드 또는 순차 요청 기준 |
-| **아직 미지원 · 보류 (단일 소켓 다중 스트림 · TLS 복호화)** | **HTTP/2 · gRPC 단일 소켓 다중 스트림 인터리빙**, 라이브 커널 **TLS 평문 복호화** | **미지원 (보류)** | `sock_req_map`은 `1 소켓 = 1 req_id`; 오프라인 바이트 해부(`kray proto inspect http2`/`tls`)만 지원 |
-| **미검증 환경 및 커널 경계** | **Ubuntu (로컬 가상 머신 미보유)**, 바닐라 `Linux 5.8~6.10` (`rx_sk` 백포트 부재), 바닐라 `Linux 6.11+` (`tcp_recvmsg` `PARM5` 제거), 비특권 컨테이너, `macOS` 로컬 커널 적재 | **미검증 / 수정 필요** | 로컬에 Ubuntu 가상 머신이 없어 결과 제외; 비수정 원형은 `skb:kfree_skb.rx_sk`(업스트림 Linux 6.11+ 커밋 `c53795d48ee8` · RHEL/Rocky 9.5+ 백포트)와 `tcp_recvmsg` `PARM5`(<5.19) 조합으로 RHEL/Rocky 9.5–9.8(`5.14` 백포트) 기준. 업스트림 Linux 6.11+ 적재에는 `PARM5` 가드(`ADR-02 Step 0`) 필요 |
+| **완전 지원 (1:1 OS 스레드 · 순차 HTTP/1.1)** | C/C++/Rust 1:1 스레드 서버, Java Spring `Tomcat` / `OpenJDK 25` `HttpServer` 플랫폼 스레드 풀, `WSGI`/단일 순차 Python, 순차 HTTP/1.1 Node.js (`Keep-Alive` 분할 쓰기 포함), 64슬롯 워커 풀 핸드오프 | **지원 · 실커널 검증** | 단일 가상 머신 `ebpf-wire-to-code-tracer` (`Rocky Linux 9.8`)에서 비모의 `6/6` E2E + `9/9` 입출력 패킷 + 100개 시나리오(모의 서버 59·오프라인 23·셀프테스트 7·호스트 6·에이전트 5) 통과 |
+| **`M:N` 다중화 (`Phase 1` vs `Phase 2/3`)** | **1단계 검증**: Python `asyncio` · Node.js `libuv` · OpenJDK 25 NIO (`L2–L5` 소켓 0교차오염 · `MULTIPLEXED_TID`) / **보류·범위 외**: `Phase 2` 비소켓 정밀 귀속, `Phase 3` DWARF/SFrame, **Go `goroutine`**, **Rust `Tokio`** | **Phase 1 검증 · Phase 2/3 보류** | Rocky 9.8 실커널 `verify_phase1_live_e2e.py 8/8 PASS`. 비소켓 훅은 `MULTIPLEXED_TID`로 정직 강등 표기하며 `Python 3.12+ -X perf`(`T3-04`)·Java `perf-map-agent`(`T3-06` 심볼)는 호스트 미보유로 미검증 |
+| **아직 미지원 · 보류 (단일 소켓 다중 스트림 · TLS 복호화)** | **HTTP/2 · gRPC 단일 소켓 다중 스트림 인터리빙**, 라이브 커널 **TLS 평문 복호화** | **미지원 (보류)** | `sock_req_map`은 `1 소켓 = 1 req_id`; 오프라인 바이트 해부(`kray proto inspect http2`/`tls`)와 `-P` TLS 레코드 헤더/SNI 미리보기만 지원 |
+| **미검증 환경 및 커널 경계** | **Ubuntu/Debian/AL2023 (로컬 VM 미보유)**, `T2-00` 멀티 BTF 오프라인 매트릭스, `28`+1=`29`맵 잠금 메모리 재실측, 외부 `k3s` `DRAFT-4` 직접 부착, 비특권 컨테이너, `macOS` 로컬 커널 적재 | **미검증 / 불가** | `Step 0` CO-RE 가드(`C-01..C-05`)는 구현·컴파일 완료이나 실부팅 검증은 Rocky 9.8(`5.14` 백포트) 단일 VM 1대 기준. 전체 미검증 목록은 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) 제4절에 관리 |
 
 ### 3.2 실행 환경표 및 측정·구현 한계 (`Limit`)
 
@@ -86,22 +86,22 @@ flowchart LR
 | **macOS 제어·녹화 단말 (`arm64` · `x86_64`)** | `Python 3.9+` (`darwin-universal`) | 원격 `--host ebpf-wire-to-code-tracer` SSH 제어, `doctor --host`, `22`종 핵심(`30`종 카탈로그) 오프라인 프로토콜 해부, `vhs` 녹화, HTML 대시보드 생성 (`macOS` 로컬 커널 적재 불가) |
 
 - **L7 Uprobe 대상 및 속도 제한**: `-b <bin> -s <sym>`은 C/C++/Rust 네이티브 `Executable and Linkable Format (ELF)` 실행 파일·공유 라이브러리(`.so`) 전용이며(Java JIT 메서드 · V8 JS · Python 함수 직접 부착 불가), 초당 `10,000`건 초과 폭주 시 1초 동안 샘플링을 자동 억제합니다. `-b -s` 미지정 시 `L7 (App Processing Gap: recv->send)`로 집계합니다.
-- **라이브 스트림 프로토콜 표기 및 선택형 패킷 표시 (`-P` / `--packets`)**: 기본 `64 B` `kray_event_t` 메타데이터 모드에서는 커널이 L7 페이로드를 복사하지 않으므로 포트 `80`/`8080`만 휴리스틱 `HTTP`로 표기합니다. 사용자가 `-P` / `--packets`를 명시하면 추가 BPF 맵·프로그램 없이 기존 링버퍼에 `200 B` `kray_pkt_sample_t`(입출력 와이어·L7 페이로드 최대 `160 B` 미리보기)를 방출해 기존 RFC 디섹터로 계층별 해부하고, 민감 자격증명(`Authorization`, `Cookie`, `Set-Cookie`, `X-CSRF-Token`, Redis `AUTH`, PostgreSQL/MQTT 비밀번호 등)을 마스킹한 뒤 터미널과 HTML 대시보드 `Tab 4`에 표시합니다(암호화된 라이브 `TLS` 본문은 복호화하지 않고 레코드 헤더/SNI까지만 해부). `Rocky Linux 9.8` 실커널에서 `scripts/verify_live_kernel_packets.py` `9`종 입출력 경로(`IPv4 TCP`, `IPv6 TCP`, `IPv4 UDP`, `IPv6 UDP`, `AF_UNIX`, `ICMP`, `ICMPv6`, `veth+802.1Q VLAN 100+ARP`, `veth+tc netem loss/retrans`) 전량 통과를 확인했습니다.
-- **Always-On 히스토그램·LRU 및 메모리 실측치**: `layer_hist_map`의 `p50/p95/p99/p999`는 32구간 `log2(µs)` 선형 보간 근사값이며 `req_exemplar_map`은 `8,192` 엔트리(저메모리 `cgroup v2`에서는 `2,048` 엔트리) 상한을 가집니다. 현행 `v2.0.4` 하드닝 이후 `Rocky Linux 9.8` 실커널 재실측(2026-12-23)에서 커널 잠금 메모리는 **`23.08 MiB`**(`25`맵=`24` kray 맵+`.kconfig` `22.15 MiB` + `53`프로브 `0.93 MiB`, 기본 `4 MiB` 링버퍼 `4.03 MiB`), 데몬 `VmRSS`는 `12.83 MiB`로 확인했습니다.
+- **라이브 스트림 프로토콜 표기 및 전용 링버퍼 선택형 패킷 표시 (`-P` / `--packets`)**: 기본 `64 B` `kray_event_t` 메타데이터 모드에서는 커널이 L7 페이로드를 복사하지 않으므로 포트 `80`/`8080`만 휴리스틱 `HTTP`로 표기합니다. 사용자가 `-P` / `--packets`를 명시하면 **전용 `pkt_events` 링버퍼(`1 MiB`, 저메모리 `256 KiB`)** 로 `200 B` `kray_pkt_sample_t`(입출력 와이어·L7 페이로드 최대 `160 B` 미리보기)를 분리 방출해 기존 RFC 디섹터로 계층별 해부하고, 민감 자격증명(`Authorization`, `Cookie`, `Set-Cookie`, `X-CSRF-Token`, Redis `AUTH`, PostgreSQL/MQTT 비밀번호 등)을 마스킹한 뒤 터미널과 HTML 대시보드 `Tab 4`에 표시합니다(대가: `-P` 미사용 시에도 스켈레톤이 `pkt_events` 맵 잠금 메모리를 예약함. 암호화된 라이브 `TLS` 본문은 복호화하지 않고 레코드 헤더/SNI까지만 해부). `Rocky Linux 9.8` 실커널에서 `scripts/verify_live_kernel_packets.py` `9`종 입출력 경로(`9/9 PASS`)를 확인했습니다.
+- **Always-On 히스토그램·LRU 및 메모리 실측치 (미검증 경계 포함)**: `layer_hist_map`의 `p50/p95/p99/p999`는 32구간 `log2(µs)` 선형 보간 근사값이며 `req_exemplar_map`은 `8,192` 엔트리(저메모리 `cgroup v2`에서는 `2,048` 엔트리) 상한을 가집니다. 사용자 공간 `perf-map` 캐시는 `16`슬롯 고정 LRU이므로 동시 활성 `17`개 이상 프로세스에서는 슬롯 축출·재파싱이 발생합니다. `2026-12-23` `25`맵(`24` kray 맵+`.kconfig`) 기준 `Rocky Linux 9.8` 실커널 잠금 메모리는 **`23.08 MiB`**(`25`맵 `22.15 MiB` + `53`프로브 `0.93 MiB`, `4 MiB` 링버퍼 `4.03 MiB`, 데몬 `VmRSS 12.83 MiB`)이며, 이후 `PR #3/#4`로 추가된 `4`개 맵 포함 **`28`+1=`29`맵 기준 `bpf_sla_benchmark_report.json` 재실측은 미검증**입니다.
 - **전수 53훅 벤치마크 꼬리 지연 주의 (`ABABAB`)**: 4 vCPU 가상 머신 루프백에서 53개 전 훅을 켜고 `1,000 RPS` 교차 측정(2026-12-23 재실측) 시 BPF CPU 점유율은 `2.485%`(`< 3%`, 전체 7계층 `mock_server` `0.511%`)였고, 마이크로벤치마크 순수 서비스 지연 `p99.9`는 `4.311 -> 4.768 ms` (`+10.61%`, `p99 +58.67%`, `p50 +90.57%`, `N=3 vs 3` 표본력 한계 및 VM CPU C-state 지터 포함)로 측정되었습니다([SLA 보고서](audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md)). 운영에서는 `-L` 선택 계층 격리와 `--always-on` 모드를 권장합니다.
 
 ---
 
-## 4. 앞으로 할 일 (향후 과제)
+## 4. 앞으로 할 일 (향후 과제 및 잔여 미검증)
 
-현행 `v2.0.4`에서 의도적으로 경계를 긋거나 미착수로 남겨 둔 항목입니다.
+현행 `main`에서 의도적으로 경계를 긋거나 환경 미보유로 남겨 둔 항목입니다.
 
 | 구분 | 앞으로 할 일 | 현재 상태 | 근거 및 완료 판정 기준 |
 | :--- | :--- | :---: | :--- |
-| **1. 실운영 타겟 연동 (`DRAFT-4`)** | 외부 실운영 멀티티어 서비스(`react-next-spring-postgresql-terraform-aws`: Spring Boot · PostgreSQL 18 · Rocky Linux 가상 머신/`k3s`)에 타겟 애플리케이션 소스 수정 없이 비침습 부착하고, 커널 드롭·재전송률(`R_net`), 커널 지연 꼬리 초과율(`R_tail`), 병목·장애 판정 빈도(`R_verdict`)와 `L2~L7` 분위수(`p50/p95/p99`)를 단일 `JSON` 스냅샷으로 집계 | **미착수 (`DRAFT-4`)** | [`backlog/drafts/`](../backlog/drafts/) — 타겟 무수정 부착, 지연·드롭 주입 시 3대 지표 `> 0%` 실측, 부하 시 `p99` 오버헤드·`Zero-Drop` 회귀 0건 |
-| **2. `M:N` 사용자 공간 다중화 (`ADR-02` 및 범위 외 장기 보류)** | **1차 대상 (`ADR-02 Proposed`)**: Java 21+ `Virtual Thread (가상 스레드)` · Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴에서 1단계 `L2–L5` 소켓 경로 교차 오염 차단(`MULTIPLEXED_TID` 분리) 및 2단계 `OTEP 4947` 코루틴 귀속 구현. **별도 장기 보류 (`ADR-02` 범위 외)**: Go `goroutine (runtime.g)` · Rust `Tokio` | **보류 (`ADR-02 Proposed` / 범위 외)** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) — 1단계 `L2–L5` 소켓 경로 교차 오염 0건 실커널 검증(`Go`/`Tokio`는 1차 대상 제외) |
-| **3. 단일 소켓 다중 스트림 · 라이브 `TLS`** | `HTTP/2` · `gRPC` 단일 Transmission Control Protocol (TCP) 소켓 다중 스트림 분리(`1 소켓 = 1 req_id` 제약 해제) 및 라이브 커널 `Transport Layer Security (TLS)` 평문 경계 연계 검토 | **보류** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md)(다중 스트림), [`01_protocol_rfcs_and_framing.md`](specifications/01_protocol_rfcs_and_framing.md)(오프라인 전용 `TLS`) — 현재는 `kray proto inspect http2`/`tls` 바이트 해부만 지원 |
-| **4. 추가 커널·배포판 교차 검증 및 장기 요청 정책** | `Ubuntu` (`Linux 6.11+` 업스트림 커널에서 `tcp_recvmsg` `PARM5` 및 `rx_sk` CO-RE 이식성 가드 적용 `Step 0`) 실가상 머신에서 `verify_real_usage_e2e.py` · `verify all-100 --live` 교차 검증 추가, 및 `sock_req_map` `5초 -> 60초` Time-To-Live (TTL) 확장 정책 검토 | **미착수 (`ADR-02 Step 0`)** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) — 현재 비수정 원형은 RHEL/Rocky 9.5–9.8 (`5.14` 백포트) 단일 가상 머신(`ebpf-wire-to-code-tracer`) 1대 기준 |
+| **1. `28`+1=`29`맵 SLA 재실측** | `PR #3/#4` 추가 맵 4종(`tid_inflight_map`, `req_async_meta_map`, `user_stack_map`, `pkt_events`) 반영 상태에서 Rocky 9.8 `kray bench --remote` 1회 재실행해 `bpf_sla_benchmark_report.json`과 `docsync` 갱신 | **미검증 (`25`맵 `23.08 MiB` 기준선)** | [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) `U-01` — `29`맵 `bytes_memlock`, `1,000 RPS` BPF CPU% `< 3.0%`, `nmissed == 0` 실측 갱신 |
+| **2. 실운영 타겟 연동 (`DRAFT-4`)** | `kray snapshot --profile spring-postgres`(`R_net`·`R_tail`·`R_verdict`) 엔진 및 Rocky 9.8 `tc netem` 검증(`verify_draft4_snapshot.py`) 완료. 외부 멀티티어 서비스(`react-next-spring-postgresql-terraform-aws`, 담당 `claude`) `k3s` 직접 부착은 대상 클러스터 기동 시 후속 실행 | **엔진 완료 · 외부 `k3s` 미검증** | [`backlog/drafts/`](../backlog/drafts/) — 대상 무수정 부착, 지연·드롭 주입 시 3대 지표 `> 0%` 실측, `Zero-Drop` 회귀 0건 |
+| **3. `M:N` 후속 단계 (`ADR-02 Phase 2/3` · 범위 외)** | **Step 0 + Phase 1 구현·실측 완료**(`verify_phase1_live_e2e.py 8/8`). **보류 과제**: `Phase 2`(`OTEP 4947` 비소켓 훅 정밀 코루틴 귀속), `Phase 3`(`-fomit-frame-pointer` `.eh_frame`/`.sframe` 언와인딩), Go `goroutine` · Rust `Tokio`(범위 외) | **Phase 1 완료 · Phase 2/3 보류** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) — `T3-04`(Python 3.12+ `-X perf`) · `T3-06`(Java `perf-map-agent` 심볼) 실커널 보강 포함 |
+| **4. 단일 소켓 다중 스트림 · 라이브 `TLS` · 타 배포판 실부팅** | `HTTP/2` · `gRPC` 단일 TCP 소켓 다중 스트림 분리(`1 소켓 = 1 req_id` 제약 해제), 라이브 `TLS` 평문 경계 연계, 그리고 Ubuntu/Debian/AL2023 실커널 부팅 교차 검증(`T2-03`) 및 `T2-00` 멀티 BTF 매트릭스 | **보류 · 타 배포판 VM 미검증** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md), [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |
 
 ---
 

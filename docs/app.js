@@ -534,9 +534,9 @@
     setText("kpi-bpf-mods", bpfMods);
     setText("kpi-bpf-maps", bpfMaps);
     setText("kpi-suppression", String(metrics.always_on_suppression_pct != null ? metrics.always_on_suppression_pct : 95.49) + "%");
-    setText("kpi-bpf-cpu", String(metrics.bpf_cpu_1000rps_pct != null ? metrics.bpf_cpu_1000rps_pct : 2.209) + "%");
-    setText("kpi-memlock-maps", metrics.memlock_baseline_maps != null ? metrics.memlock_baseline_maps : 18);
-    setText("kpi-memlock", String(metrics.memlock_mib != null ? metrics.memlock_mib : 21.21) + " MiB");
+    setText("kpi-bpf-cpu", String(metrics.bpf_cpu_1000rps_pct != null ? metrics.bpf_cpu_1000rps_pct : 2.485) + "%");
+    setText("kpi-memlock-maps", metrics.memlock_baseline_maps != null ? metrics.memlock_baseline_maps : 25);
+    setText("kpi-memlock", String(metrics.memlock_mib != null ? metrics.memlock_mib : 23.08) + " MiB");
     setText("kpi-protos", String(coreProtos) + " / " + String(catProtos));
     setText("kpi-labs", String(labsPassed) + " / " + String(labsTotal));
     setText("kpi-refs", refSources);
