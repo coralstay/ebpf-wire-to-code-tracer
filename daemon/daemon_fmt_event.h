@@ -12,6 +12,7 @@
 #define KRAY_DAEMON_FMT_EVENT_H
 
 #include "daemon_fmt_packet.h"
+#include "daemon_fmt_async.h"
 
 enum { KRAY_UPROBE_MAX_CALLS_PER_SEC = 10000U };
 
@@ -262,6 +263,9 @@ static void emit_event_json(
                (unsigned int)((ev->ip >> 40) & 0xffU),
                (unsigned int)((ev->ip >> 32) & 0xffU));
     }
+    struct kray_async_meta_t ameta = {0};
+    if (kray_lookup_async_meta(ev->req_id, &ameta))
+        kray_emit_async_json_fields(&ameta);
     printf("}\n");
     if (fflush(stdout) == EOF || ferror(stdout))
         exiting = 1;
@@ -290,6 +294,9 @@ static void emit_event_text(
     emit_event_tcp_flag_tags(ev);
     emit_event_anomaly_tags(ev);
     emit_event_payload_and_stage_tags(ev, traffic_bytes, proto_str);
+    struct kray_async_meta_t ameta = {0};
+    if (kray_lookup_async_meta(ev->req_id, &ameta))
+        kray_emit_async_text_suffix(&ameta);
     printf("\n");
     if (fflush(stdout) == EOF || ferror(stdout))
         exiting = 1;

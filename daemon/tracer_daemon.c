@@ -136,9 +136,11 @@ static int run_daemon_session(
         return EX_SOFTWARE;
     }
 
-    s_ipv6_addr_map_fd = bpf_map__fd(st->skel->maps.__bpf_map_ipv6_addr_map);
-    s_req_meta_map_fd  = bpf_map__fd(st->skel->maps.__bpf_map_req_meta_map);
-    s_flow_meta_map_fd = bpf_map__fd(st->skel->maps.__bpf_map_flow_meta_map);
+    s_ipv6_addr_map_fd      = bpf_map__fd(st->skel->maps.__bpf_map_ipv6_addr_map);
+    s_req_meta_map_fd       = bpf_map__fd(st->skel->maps.__bpf_map_req_meta_map);
+    s_flow_meta_map_fd      = bpf_map__fd(st->skel->maps.__bpf_map_flow_meta_map);
+    s_req_async_meta_map_fd = bpf_map__fd(st->skel->maps.__bpf_map_req_async_meta_map);
+    s_user_stack_map_fd     = bpf_map__fd(st->skel->maps.__bpf_map_user_stack_map);
 
     unlink(st->pinned_cfg_path);
     unlink(st->pinned_ao_cfg_path);
@@ -193,6 +195,7 @@ static int apply_bpf_map_sizing(struct tracer_kernel_bpf *skel)
 {
     uint32_t effective_rb_mb = (config.ringbuf_mb > 0) ? config.ringbuf_mb : KRAY_RINGBUF_DEFAULT_MB;
     bool apply_rb_resize = (config.ringbuf_mb > 0);
+    size_t scaled_lru_count = 0;
     if (s_cgroup_low_headroom) {
         struct bpf_map *lru_maps[] = {
             skel->maps.__bpf_map_ingress_flow_map,
@@ -203,8 +206,11 @@ static int apply_bpf_map_sizing(struct tracer_kernel_bpf *skel)
             skel->maps.__bpf_map_req_meta_map,
             skel->maps.__bpf_map_flow_meta_map,
             skel->maps.__bpf_map_req_exemplar_map,
+            skel->maps.__bpf_map_tid_inflight_map,
+            skel->maps.__bpf_map_req_async_meta_map,
         };
-        for (size_t mi = 0; mi < sizeof(lru_maps) / sizeof(lru_maps[0]); mi++) {
+        scaled_lru_count = sizeof(lru_maps) / sizeof(lru_maps[0]);
+        for (size_t mi = 0; mi < scaled_lru_count; mi++) {
             const int m_err = bpf_map__set_max_entries(lru_maps[mi], KRAY_LOWMEM_LRU_MAX_ENTRIES);
             if (m_err != 0) {
                 const char *mname = bpf_map__name(lru_maps[mi]);
@@ -212,6 +218,7 @@ static int apply_bpf_map_sizing(struct tracer_kernel_bpf *skel)
                         mname ? mname : "unknown", KRAY_LOWMEM_LRU_MAX_ENTRIES, m_err, strerror(-m_err));
             }
         }
+        (void)bpf_map__set_max_entries(skel->maps.__bpf_map_user_stack_map, 512U);
         if (effective_rb_mb > KRAY_RINGBUF_LOW_HEADROOM_CAP_MB)
             effective_rb_mb = KRAY_RINGBUF_LOW_HEADROOM_MB;
         apply_rb_resize = true;
@@ -231,7 +238,8 @@ static int apply_bpf_map_sizing(struct tracer_kernel_bpf *skel)
                         KRAY_LOWMEM_LRU_MAX_ENTRIES, effective_rb_mb, ringbuf_bytes);
             } else {
                 fprintf(stderr,
-                        "[*] Adaptive dynamic BPF map sizing: scaled 8 LRU maps to %u entries and __bpf_rb_events to %u MB (%u bytes) to avoid container OOM\n",
+                        "[*] Adaptive dynamic BPF map sizing: scaled %zu LRU maps to %u entries and __bpf_rb_events to %u MB (%u bytes) to avoid container OOM\n",
+                        scaled_lru_count,
                         KRAY_LOWMEM_LRU_MAX_ENTRIES, effective_rb_mb, ringbuf_bytes);
             }
         } else if (!config.json_output) {
@@ -283,6 +291,7 @@ static void finalize_daemon_session_outputs(struct kray_daemon_state *st)
         print_always_on_kernel_histogram(hist_fd, stats_fd);
     if (config.metrics_file)
         kray_export_prometheus_metrics(config.metrics_file, hist_fd, stats_fd);
+    kray_perfmap_free(&s_daemon_perfmap_cache);
     if (!config.json_output)
         fprintf(stderr, "\n[+] Detaching hooks and stopping tracer_daemon...\n");
 }

@@ -76,11 +76,14 @@ static int write_initial_bpf_configs(struct tracer_kernel_bpf *skel)
         return EX_SOFTWARE;
     }
     uint32_t zero = 0;
+    const uint8_t filter_flags =
+        (uint8_t)((config.capture_packets ? KRAY_FILTER_CAPTURE_PACKETS : 0U) |
+                  (config.capture_stack ? KRAY_FILTER_CAPTURE_STACK : 0U));
     const struct kray_runtime_cfg_t cfg = {
         .target_pid = config.target_pid,
         .target_port = config.target_port,
         .capture_enabled = 1,
-        .filter_flags = config.capture_packets ? (uint8_t)KRAY_FILTER_CAPTURE_PACKETS : 0U,
+        .filter_flags = filter_flags,
         .config_epoch = 1,
     };
     const int cfg_err = bpf_map_update_elem(cfg_fd, &zero, &cfg, BPF_ANY);
@@ -97,7 +100,7 @@ static int write_initial_bpf_configs(struct tracer_kernel_bpf *skel)
         return EX_SOFTWARE;
     }
     const struct kray_always_on_cfg_t ao_cfg = {
-        .min_latency_ns = config.always_on ? config.min_latency_ns : 0ULL,
+        .min_latency_ns = (config.always_on || config.min_latency_set) ? config.min_latency_ns : 0ULL,
         .enabled = config.always_on ? 1U : 0U,
         .exemplar_flags_mask = KRAY_EXEMPLAR_FLAGS_DEFAULT,
     };

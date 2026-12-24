@@ -171,8 +171,9 @@ static void kray_read_always_on_stats(
         for (int cpu = 0; cpu < ncpus; cpu++) {
             tot_stats->total_observed    += percpu_st[cpu].total_observed;
             tot_stats->suppressed_events += percpu_st[cpu].suppressed_events;
-            tot_stats->exemplar_emitted  += percpu_st[cpu].exemplar_emitted;
-            tot_stats->anomaly_emitted   += percpu_st[cpu].anomaly_emitted;
+            tot_stats->exemplar_emitted     += percpu_st[cpu].exemplar_emitted;
+            tot_stats->anomaly_emitted      += percpu_st[cpu].anomaly_emitted;
+            tot_stats->stack_capture_errors += percpu_st[cpu].stack_capture_errors;
         }
     }
     free(percpu_st);

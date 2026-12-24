@@ -153,8 +153,10 @@ static __always_inline struct flow_state_t *inet_sock_lookup_and_cleanup(
     if (!state) state = egress_flow_map.lookup(key);
     if (!state) state = ingress_flow_map.lookup(rev_key);
     if (!state) state = egress_flow_map.lookup(rev_key);
-    if ((newstate == 6 || newstate == 7 || newstate == 9) && skp)
+    if ((newstate == 6 || newstate == 7 || newstate == 9) && skp) {
+        kray_async_track_close(skp);
         sock_req_map.delete(&skp);
+    }
     if (newstate == 7) {
         ingress_flow_map.delete(key);
         egress_flow_map.delete(key);
@@ -197,7 +199,7 @@ static __always_inline struct flow_state_t *tcp_transmit_get_or_init_egress(
         return estate;
     const u64 skp = (u64)sk;
     struct sock_req_state_t *sreq = sock_req_map.lookup(&skp);
-    if (!sreq || sreq->req_id == 0 || now < sreq->ts || (now - sreq->ts) >= 5000000000ULL)
+    if (!sreq || sreq->req_id == 0 || now < sreq->ts || (now - sreq->ts) >= KRAY_SOCK_REQ_TTL_NS)
         return NULL;
     const struct flow_state_t new_es = {
         .req_id      = sreq->req_id,

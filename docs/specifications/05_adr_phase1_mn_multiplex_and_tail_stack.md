@@ -1,7 +1,11 @@
 # ADR-02 & Phase 1 Engineering Specification: `M:N` Async Multiplexing Safety, Tail-Only User Stack Capture & 5-Tier eBPF Test Pyramid
 
-> **Status**: Proposed (Spec-First / Test-First Contract)  
-> **현재 구현 상태 고지 (`v2.0.4` 정본 경계)**: **이 문서는 아직 착수되지 않은 향후 제안서(Proposed)입니다.** 아래에 언급된 `Step 0` 멀티 커널(`Ubuntu` · `Debian` · `Amazon Linux 2023` · `Linux 7.0`) 호환성 보강과 `Phase 1` `M:N` 사용자 공간 다중화(`FLAG_MULTIPLEXED_TID`)·꼬리 스택 캡처는 **`v2.0.4`에 아직 구현되어 있지 않습니다.** 현행 `v2.0.4`의 로컬 실커널 검증은 단일 가상 머신 `ebpf-wire-to-code-tracer` (`Rocky Linux 9.8`, `5.14.0-687.10.1.el9_8.0.1.aarch64`)에서만 수행되었으며, Ubuntu는 로컬 가상 머신 미보유로 미검증 상태입니다.  
+> **Status**: Implemented (Step 0 + Phase 1; Phase 2/3 Deferred)  
+> **현재 구현 및 실측 상태 (`Step 0 + Phase 1` 구현 완료)**:  
+> - **Step 0 (`C-01..C-05`)**: `kfree_skb`(`rx_sk`/`reason`), `block_rq_complete`(`completion`/`complete` CO-RE 분기), `bpf_get_attach_cookie`(`bpf_core_enum_value_exists`), `tcp_recvmsg`(`PARM4`/`PARM5`) 5종 CO-RE 가드를 `progs/`에 반영했다.  
+> - **Phase 1 (핵심 구현)**: `27`개 BPF 맵(`tid_inflight_map`, `req_async_meta_map`, `user_stack_map` 추가 · 64B `kray_event_t` ABI 불변), `KRAY_SOCK_REQ_TTL_NS = 60s`, `sock_req_state_t.inflight_counted` 기반 정확한 `M:N` 소켓 증감 및 상호 `MULTIPLEXED_TID` 승격, 프로세스 문맥 전용 꼬리 사용자 스택 캡처(`BPF_F_USER_STACK | BPF_F_REUSE_STACKID`), 보안 `/tmp/perf-<pid>.map` 파서(`daemon/daemon_perfmap.h`, `kray/symbolicator/perf_map.py`)를 구현했다.  
+> - **실측 증거**: 오프라인 Tier 0+1 `tests/test_phase1_mn_and_stack.py` (`16/16 PASS`), Rocky Linux 9.8 (`5.14.0-687.10.1.el9_8.0.1.aarch64`) 실커널 `sudo ./test_progs all` (`7/7 PASS`, 27맵 공유 및 `BPF_MAP_TYPE_STACK_TRACE` 검증) 및 `sudo python3 -B scripts/verify_phase1_live_e2e.py` (`8/8 PASS`: Python `asyncio` 교차 오염 `0`건 · `1:1` 대조군 · 네이티브 C `perf_map` 꼬리 스택 · Node.js v24 `libuv` 교차 오염 `0`건 · OpenJDK 25 NIO 교차 오염 `0`건 · 컨테이너 `NSpid=1` · Keep-Alive/분할쓰기/외부 DB 소켓 · TCP RST 누수 `0`건).  
+> - **남는 경계 (미검증 · 보류)**: `Phase 2` (`OTEP 4947` 비소켓 훅 정밀 코루틴 귀속), `Phase 3` (`-fomit-frame-pointer` `.eh_frame`/`.sframe` 언와인딩), `HTTP/2` 단일 소켓 다중 스트림, Go/Tokio, 그리고 로컬 Ubuntu 가상 머신 실부팅 교차 검증(로컬 VM 미보유; Ubuntu 24.04 CI에서 빌드·오프라인 검증 수행)은 보류·미검증 상태다.  
 > **Target Release**: `v2.1.0` / `v3.0-phase1`  
 > **Execution Order**:
 >   1. **Step 0 (Prerequisite)**: Production Linux `5.15`–`7.0` + RHEL/Rocky 9 (`5.14` backport) Multi-Kernel CO-RE Portability Hardening (Ubuntu 22.04 `5.15`/`6.8`, Debian 12 `6.1`, Amazon Linux 2023 `6.1`, Ubuntu 24.04 `6.8`/`6.11+`, Debian 13/RHEL 10 `6.12`)

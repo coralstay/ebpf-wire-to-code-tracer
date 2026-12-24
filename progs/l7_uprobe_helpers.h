@@ -14,6 +14,7 @@
 #include "kray_common.h"
 
 /* Forward declarations (top-down stepdown order) */
+static __always_inline u64 kray_get_attach_cookie(struct pt_regs *ctx);
 static __always_inline struct tid_ctx_t *uprobe_resolve_entry_ctx(
     struct pt_regs *ctx, u32 tgid, u32 tid, u64 now);
 static __always_inline bool uprobe_entry_should_throttle(u64 now);
@@ -25,6 +26,20 @@ static __always_inline bool uprobe_pop_return_depth(
     struct pt_regs *ctx, struct tid_ctx_t *tctx, u64 now, u64 match_cookie, u8 *out_raw_depth);
 static __always_inline bool uprobe_match_cookie_slot(
     struct tid_ctx_t *tctx, u64 match_cookie, bool clear_deferred, u8 *out_depth);
+
+static __always_inline u64 kray_get_attach_cookie(struct pt_regs *ctx)
+{
+#if defined(KRAY_BPF_CORE) && defined(__bpf__)
+    if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_get_attach_cookie))
+        return bpf_get_attach_cookie(ctx);
+    return 0ULL;
+#elif defined(KRAY_BPF_CORE) || defined(KRAY_USER_SIM)
+    return bpf_get_attach_cookie(ctx);
+#else
+    (void)ctx;
+    return 0ULL;
+#endif
+}
 
 static __always_inline struct tid_ctx_t *uprobe_resolve_entry_ctx(
     struct pt_regs *ctx, u32 tgid, u32 tid, u64 now)
@@ -167,6 +182,7 @@ static __always_inline int handle_uprobe_return_common(struct pt_regs *ctx, u64 
         tgid, tid, tctx->parent_tid,
         tctx->saddr, tctx->daddr, tctx->sport, tctx->dport,
         LAYER_USER_FUNC, 1, raw_depth, tctx->flags);
+    kray_maybe_capture_user_stack(ctx, tctx->req_id, tgid, tid, OSI_L7_APP, fn_dur, tctx->flags);
     if (tctx->call_depth == 0 && tctx->in_target_sendmsg == 2)
         active_ctx_map.delete(&tid);
     return 0;

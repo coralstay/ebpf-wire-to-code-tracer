@@ -66,8 +66,13 @@ TRACEPOINT_PROBE(syscalls, sys_exit_futex)
         return 0;
     }
 
-    if (tctx && ((tctx->req_id != 0 && tctx->in_target_sendmsg != 2) || tctx->call_depth > 0))
+    if (tctx && ((tctx->req_id != 0 && tctx->in_target_sendmsg != 2) || tctx->call_depth > 0)) {
+        if (tctx->req_id != 0 && tctx->futex_enter_ts != 0) {
+            const u64 futex_dur = kray_safe_delta_ns(bpf_ktime_get_ns(), tctx->futex_enter_ts);
+            kray_maybe_capture_user_stack(args, tctx->req_id, tgid, tid, OSI_L6_PRE_COMPUTE, futex_dur, tctx->flags);
+        }
         return 0;
+    }
 
     const u64 saved_futex_ts = tctx ? tctx->futex_enter_ts : 0;
     const u64 now = bpf_ktime_get_ns();

@@ -147,6 +147,38 @@ def _finalize_eth_proto_fields(net_info: dict[str, Any]) -> None:
         net_info["ihl_bytes"] = net_info["ihl_bytes"] or 20
 
 
+def _merge_user_stack_field(record: dict[str, Any], net_info: dict[str, Any]) -> None:
+    user_stack = record.get("user_stack")
+    if not (isinstance(user_stack, list) and user_stack) or "user_stack" in net_info:
+        return
+    net_info["user_stack"] = user_stack
+    if "user_stack_trigger_layer" in record:
+        net_info["user_stack_trigger_layer"] = str(record["user_stack_trigger_layer"])
+    if "user_stack_trigger_us" in record:
+        net_info["user_stack_trigger_us"] = int(record["user_stack_trigger_us"])
+
+
+def _merge_single_async_record(record: dict[str, Any], net_info: dict[str, Any]) -> None:
+    attr_mode = record.get("attribution_mode")
+    if isinstance(attr_mode, str) and attr_mode and (
+        attr_mode == "MULTIPLEXED_TID" or "attribution_mode" not in net_info
+    ):
+        net_info["attribution_mode"] = attr_mode
+    inflight = record.get("inflight_socks")
+    if isinstance(inflight, int) and inflight > 0:
+        net_info["inflight_socks"] = max(int(net_info.get("inflight_socks", 0)), inflight)
+    _merge_user_stack_field(record, net_info)
+
+
+def _merge_async_record_metadata(
+    ordered_records: list[dict[str, Any]],
+    net_info: dict[str, Any],
+) -> None:
+    """Preserve additive ADR-02 Phase 1 M:N attribution and tail user_stack fields when present."""
+    for record in ordered_records:
+        _merge_single_async_record(record, net_info)
+
+
 def build_observed_network_summary(
     req_id_val: int,
     trace_events: list[KrayEvent],
@@ -189,6 +221,7 @@ def build_observed_network_summary(
         _apply_event_wire_metadata(event, net_info, seen_flags)
     net_info["tcp_flags"] = seen_flags
     _finalize_eth_proto_fields(net_info)
+    _merge_async_record_metadata(ordered, net_info)
     return net_info
 
 

@@ -87,6 +87,8 @@ static uint64_t s_captured_pkt_samples = 0;
 static int s_ipv6_addr_map_fd = -1;
 static int s_req_meta_map_fd  = -1;
 static int s_flow_meta_map_fd = -1;
+static int s_req_async_meta_map_fd = -1;
+static int s_user_stack_map_fd     = -1;
 
 struct layer_stats_t {
     uint64_t count;
@@ -137,6 +139,7 @@ struct daemon_cfg {
     bool always_on;
     bool min_latency_set;
     bool capture_packets;
+    bool capture_stack;
 };
 
 static struct daemon_cfg config = {
@@ -158,6 +161,7 @@ static struct daemon_cfg config = {
     .always_on = false,
     .min_latency_set = false,
     .capture_packets = false,
+    .capture_stack = false,
 };
 
 static void sig_handler(int sig)

@@ -8,6 +8,7 @@
 #define KRAY_USER_SIM 1
 #include "progs/tracer_kernel.c"
 #include "daemon/daemon_hist.h"
+#include "daemon/daemon_perfmap.h"
 
 /* ============================================================================
  * Simulation Control & Inspection API (Exported for Python ctypes)
@@ -38,6 +39,13 @@ void sim_reset_all(void)
     memset(__sim_store_req_exemplar_map, 0, sizeof(__sim_store_req_exemplar_map));
     memset(__sim_percpu_arr_zero_exemplar_map, 0, sizeof(__sim_percpu_arr_zero_exemplar_map));
     memset(__sim_percpu_arr_always_on_scratch_map, 0, sizeof(__sim_percpu_arr_always_on_scratch_map));
+    memset(__sim_store_tid_inflight_map, 0, sizeof(__sim_store_tid_inflight_map));
+    memset(__sim_store_req_async_meta_map, 0, sizeof(__sim_store_req_async_meta_map));
+    memset(g_sim_stack_table, 0, sizeof(g_sim_stack_table));
+    memset(g_sim_fake_user_stack, 0, sizeof(g_sim_fake_user_stack));
+    g_sim_stack_next_id = 0;
+    g_sim_fake_user_stack_len = 0;
+    g_sim_fake_stackid_error = 0;
 
     __sim_cap_ingress_flow_map    = 8192;
     __sim_cap_active_ctx_map      = 8192;
@@ -51,6 +59,8 @@ void sim_reset_all(void)
     __sim_cap_sock_req_map        = 8192;
     __sim_cap_sock_role_map       = 8192;
     __sim_cap_req_exemplar_map    = 8192;
+    __sim_cap_tid_inflight_map    = 8192;
+    __sim_cap_req_async_meta_map  = 8192;
 
     __sim_is_lru_ingress_flow_map    = 1;
     __sim_is_lru_active_ctx_map      = 1;
@@ -64,6 +74,8 @@ void sim_reset_all(void)
     __sim_is_lru_sock_req_map        = 1;
     __sim_is_lru_sock_role_map       = 1;
     __sim_is_lru_req_exemplar_map    = 1;
+    __sim_is_lru_tid_inflight_map    = 1;
+    __sim_is_lru_req_async_meta_map  = 1;
 
     __sim_rb_write_events     = 0;
     __sim_rb_read_events      = 0;
@@ -1250,10 +1262,11 @@ void sim_get_always_on_stats(struct kray_always_on_stats_t *out)
         return;
     memset(out, 0, sizeof(*out));
     for (u32 c = 0; c < KRAY_SIM_MAX_CPUS; c++) {
-        out->total_observed    += __sim_percpu_arr_always_on_stats_map[c][0].total_observed;
-        out->suppressed_events += __sim_percpu_arr_always_on_stats_map[c][0].suppressed_events;
-        out->exemplar_emitted  += __sim_percpu_arr_always_on_stats_map[c][0].exemplar_emitted;
-        out->anomaly_emitted   += __sim_percpu_arr_always_on_stats_map[c][0].anomaly_emitted;
+        out->total_observed       += __sim_percpu_arr_always_on_stats_map[c][0].total_observed;
+        out->suppressed_events    += __sim_percpu_arr_always_on_stats_map[c][0].suppressed_events;
+        out->exemplar_emitted     += __sim_percpu_arr_always_on_stats_map[c][0].exemplar_emitted;
+        out->anomaly_emitted      += __sim_percpu_arr_always_on_stats_map[c][0].anomaly_emitted;
+        out->stack_capture_errors += __sim_percpu_arr_always_on_stats_map[c][0].stack_capture_errors;
     }
 }
 
@@ -1314,4 +1327,302 @@ int sim_emit_l7_stripped_event(u64 req_id, u64 ip, u64 dur_ns)
 int sim_has_req_exemplar(u64 req_id)
 {
     return (req_exemplar_map.lookup(&req_id) != NULL) ? 1 : 0;
+}
+
+/* ============================================================================
+ * ADR-02 Phase 1 Tier 1 Simulation API: M:N Attribution, Tail Stack & Perf-Map
+ * ============================================================================ */
+void sim_set_stack_capture(u8 enabled)
+{
+    u32 zero = 0;
+    struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&zero);
+    if (!cfg)
+        return;
+    if (enabled)
+        cfg->filter_flags |= KRAY_FILTER_CAPTURE_STACK;
+    else
+        cfg->filter_flags &= (u8)(~KRAY_FILTER_CAPTURE_STACK);
+    if (cfg->config_epoch == 0)
+        cfg->config_epoch = 1;
+}
+
+void sim_set_fake_user_stack(const u64 *ips, u32 len)
+{
+    memset(g_sim_fake_user_stack, 0, sizeof(g_sim_fake_user_stack));
+    if (!ips || len == 0) {
+        g_sim_fake_user_stack_len = 0;
+        return;
+    }
+    if (len > KRAY_SIM_STACK_MAX_DEPTH)
+        len = KRAY_SIM_STACK_MAX_DEPTH;
+    for (u32 i = 0; i < len; i++)
+        g_sim_fake_user_stack[i] = ips[i];
+    g_sim_fake_user_stack_len = len;
+}
+
+void sim_set_fake_stackid_error(int err)
+{
+    g_sim_fake_stackid_error = err;
+}
+
+int sim_get_async_meta(u64 req_id, struct kray_async_meta_t *out)
+{
+    if (!out)
+        return 0;
+    struct kray_async_meta_t *meta = req_async_meta_map.lookup(&req_id);
+    if (!meta)
+        return 0;
+    *out = *meta;
+    return 1;
+}
+
+u32 sim_get_tid_inflight_count(u32 tid)
+{
+    struct tid_inflight_t *inf = tid_inflight_map.lookup(&tid);
+    return inf ? inf->count : 0U;
+}
+
+int sim_get_user_stack(s32 stack_id, u64 *out_ips, u32 max_len)
+{
+    if (stack_id < 0 || (u32)stack_id >= KRAY_SIM_STACK_MAX_ENTRIES || !out_ips || max_len == 0)
+        return 0;
+    u32 count = 0;
+    for (u32 i = 0; i < KRAY_SIM_STACK_MAX_DEPTH && i < max_len; i++) {
+        u64 ip = g_sim_stack_table[stack_id][i];
+        if (ip == 0ULL)
+            break;
+        out_ips[count++] = ip;
+    }
+    return (int)count;
+}
+
+int sim_perfmap_test_lookup(
+    const char *path, u32 uid, int64_t proc_start_ns, u64 ip, char *out_sym, size_t out_sz)
+{
+    struct kray_perfmap_cache_t cache = {0};
+    if (!kray_perfmap_load_file(path, uid, proc_start_ns, &cache)) {
+        kray_perfmap_free(&cache);
+        return -1;
+    }
+    const bool ok = kray_perfmap_lookup(&cache, ip, out_sym, out_sz);
+    kray_perfmap_free(&cache);
+    return ok ? 1 : 0;
+}
+
+int sim_perfmap_parse_nspid(const char *status_text, u32 *out_ns_pid)
+{
+    uint32_t ns_pid = 0;
+    if (!kray_perfmap_parse_nspid_status(status_text, &ns_pid))
+        return 0;
+    if (out_ns_pid)
+        *out_ns_pid = ns_pid;
+    return 1;
+}
+
+static void sim_init_tcp_sock(
+    struct sock *sk, u32 local_ip, u32 remote_ip, u16 local_port, u16 remote_port)
+{
+    memset(sk, 0, sizeof(*sk));
+    sk->__sk_common.skc_family    = AF_INET;
+    sk->__sk_common.skc_num       = local_port;
+    sk->__sk_common.skc_dport     = bpf_htons(remote_port);
+    sk->__sk_common.skc_rcv_saddr = local_ip;
+    sk->__sk_common.skc_daddr     = remote_ip;
+}
+
+static u64 sim_recv_on_sock(struct sock *sk, u32 tgid, u32 tid, u16 client_port, u16 server_port, u16 payload_len, u64 dwell_ns)
+{
+    const u32 ip_lo = 0x0100007f;
+    sim_set_context(0, 0, 0);
+    sim_tcp_v4_ingress_pipeline(ip_lo, ip_lo, client_port, server_port, 5, payload_len, 0, 1, 1, 0, 1, 0, 1, 1);
+    g_sim_clock_ns += dwell_ns;
+    sim_set_context(tgid, tid, 0);
+    struct msghdr msg = {0};
+    struct pt_regs regs = {0};
+    kprobe__tcp_recvmsg(&regs, sk, &msg, payload_len);
+    regs.regs[0] = payload_len;
+    kretprobe__tcp_recvmsg(&regs);
+    u64 sk_k = (u64)(uintptr_t)sk;
+    struct sock_req_state_t *sreq = sock_req_map.lookup(&sk_k);
+    return sreq ? sreq->req_id : 0ULL;
+}
+
+static u64 sim_send_on_sock(struct sock *sk, u32 tgid, u32 tid, u16 payload_len)
+{
+    sim_set_context(tgid, tid, 0);
+    struct msghdr msg = {0};
+    struct pt_regs regs = {0};
+    kprobe__tcp_sendmsg(&regs, sk, &msg, payload_len);
+
+    struct flow_key_t ekey = {0};
+    populate_sock_flow_key(sk, &ekey, IPPROTO_TCP, 1);
+    struct flow_state_t *est = egress_flow_map.lookup(&ekey);
+    u64 egress_req_id = est ? est->req_id : 0ULL;
+
+    regs.regs[0] = payload_len;
+    kretprobe__tcp_sendmsg(&regs);
+    return egress_req_id;
+}
+
+int sim_run_mn_interleaved_scenario(
+    u32 tgid, u32 tid, u16 port_a, u16 port_b, u16 server_port,
+    u64 *out_req_a, u64 *out_req_b, u64 *out_egress_a, u64 *out_egress_b)
+{
+    const u32 ip_lo = 0x0100007f;
+    struct sock sk_a, sk_b;
+    sim_init_tcp_sock(&sk_a, ip_lo, ip_lo, server_port, port_a);
+    sim_init_tcp_sock(&sk_b, ip_lo, ip_lo, server_port, port_b);
+
+    u64 req_a = sim_recv_on_sock(&sk_a, tgid, tid, port_a, server_port, 100, 100000ULL);
+    u64 req_b = sim_recv_on_sock(&sk_b, tgid, tid, port_b, server_port, 100, 100000ULL);
+    u64 eg_a  = sim_send_on_sock(&sk_a, tgid, tid, 64);
+    u64 eg_b  = sim_send_on_sock(&sk_b, tgid, tid, 64);
+
+    if (out_req_a)    *out_req_a    = req_a;
+    if (out_req_b)    *out_req_b    = req_b;
+    if (out_egress_a) *out_egress_a = eg_a;
+    if (out_egress_b) *out_egress_b = eg_b;
+    return 0;
+}
+
+int sim_run_seq_and_rst_scenario(
+    u32 tgid, u32 tid, u16 server_port,
+    u64 *out_req_a, u64 *out_req_b, u64 *out_req_c, u32 *out_final_count)
+{
+    const u32 ip_lo = 0x0100007f;
+    struct sock sk_a, sk_b, sk_c;
+    sim_init_tcp_sock(&sk_a, ip_lo, ip_lo, server_port, 41001);
+    sim_init_tcp_sock(&sk_b, ip_lo, ip_lo, server_port, 41002);
+    sim_init_tcp_sock(&sk_c, ip_lo, ip_lo, server_port, 41003);
+
+    /* 1:1 sequential A -> send A */
+    u64 req_a = sim_recv_on_sock(&sk_a, tgid, tid, 41001, server_port, 64, 50000ULL);
+    (void)sim_send_on_sock(&sk_a, tgid, tid, 64);
+
+    /* Multiplexed A2 + B, then A2 closes abruptly via TCP_CLOSE */
+    struct sock sk_a2;
+    sim_init_tcp_sock(&sk_a2, ip_lo, ip_lo, server_port, 41004);
+    (void)sim_recv_on_sock(&sk_a2, tgid, tid, 41004, server_port, 64, 50000ULL);
+    u64 req_b = sim_recv_on_sock(&sk_b, tgid, tid, 41002, server_port, 64, 50000ULL);
+
+    tp_args_sock_inet_sock_set_state_t close_args = {
+        .skaddr = &sk_a2, .oldstate = 1, .newstate = 7 /* TCP_CLOSE */,
+        .sport = server_port, .dport = 41004, .family = AF_INET, .protocol = IPPROTO_TCP,
+    };
+    memcpy(close_args.saddr, &ip_lo, 4);
+    memcpy(close_args.daddr, &ip_lo, 4);
+    tracepoint__sock__inet_sock_set_state(&close_args);
+    (void)sim_send_on_sock(&sk_b, tgid, tid, 64);
+
+    /* Sequential C after cleanup must be EXACT_1_TO_1 (0 count leaked) */
+    u64 req_c = sim_recv_on_sock(&sk_c, tgid, tid, 41003, server_port, 64, 50000ULL);
+    (void)sim_send_on_sock(&sk_c, tgid, tid, 64);
+
+    if (out_req_a)       *out_req_a       = req_a;
+    if (out_req_b)       *out_req_b       = req_b;
+    if (out_req_c)       *out_req_c       = req_c;
+    if (out_final_count) *out_final_count = sim_get_tid_inflight_count(tid);
+    return 0;
+}
+
+int sim_run_eagain_split_keepalive_scenario(
+    u32 tgid, u32 tid, u16 server_port,
+    u32 *out_after_eagain_cnt, u32 *out_after_split_cnt,
+    u32 *out_ka_distinct, u32 *out_ka_multiplexed)
+{
+    const u32 ip_lo = 0x0100007f;
+    struct sock sk_a;
+    sim_init_tcp_sock(&sk_a, ip_lo, ip_lo, server_port, 42001);
+
+    /* 50x -EAGAIN non-blocking empty polls */
+    sim_set_context(tgid, tid, 0);
+    struct msghdr msg = {0};
+    struct pt_regs regs = {0};
+    for (int i = 0; i < 50; i++) {
+        kprobe__tcp_recvmsg(&regs, &sk_a, &msg, 1024);
+        regs.regs[0] = (u64)(s64)(-11); /* -EAGAIN */
+        kretprobe__tcp_recvmsg(&regs);
+    }
+    if (out_after_eagain_cnt)
+        *out_after_eagain_cnt = sim_get_tid_inflight_count(tid);
+
+    /* Recv + 2-chunk split send (header + body) */
+    u64 req_split = sim_recv_on_sock(&sk_a, tgid, tid, 42001, server_port, 128, 50000ULL);
+    u64 eg1 = sim_send_on_sock(&sk_a, tgid, tid, 48);
+    u64 eg2 = sim_send_on_sock(&sk_a, tgid, tid, 96);
+    if (out_after_split_cnt)
+        *out_after_split_cnt = sim_get_tid_inflight_count(tid);
+    if (eg1 != req_split || eg2 != req_split)
+        return -1;
+
+    /* 10x sequential HTTP Keep-Alive requests on same socket */
+    u64 prev_rid = 0ULL;
+    u32 distinct = 0U;
+    u32 mux_cnt = 0U;
+    for (int i = 0; i < 10; i++) {
+        u64 rid = sim_recv_on_sock(&sk_a, tgid, tid, 42001, server_port, 80, 50000ULL);
+        (void)sim_send_on_sock(&sk_a, tgid, tid, 80);
+        if (rid != 0ULL && rid != prev_rid)
+            distinct++;
+        prev_rid = rid;
+        struct kray_async_meta_t am = {0};
+        if (sim_get_async_meta(rid, &am) && am.attribution_mode == KRAY_ATTR_MULTIPLEXED_TID)
+            mux_cnt++;
+    }
+    if (out_ka_distinct)    *out_ka_distinct    = distinct;
+    if (out_ka_multiplexed) *out_ka_multiplexed = mux_cnt;
+    return 0;
+}
+
+int sim_run_outbound_db_client_scenario(
+    u32 tgid, u32 tid, u16 server_port, u16 db_port, u64 *out_srv_req_id)
+{
+    const u32 ip_lo = 0x0100007f;
+    struct sock sk_srv, sk_db;
+    sim_init_tcp_sock(&sk_srv, ip_lo, ip_lo, server_port, 43001);
+    sim_init_tcp_sock(&sk_db,  ip_lo, ip_lo, 51234, db_port);
+
+    u64 srv_req = sim_recv_on_sock(&sk_srv, tgid, tid, 43001, server_port, 96, 50000ULL);
+
+    /* Outbound DB client query + reply while server request is active */
+    sim_set_context(tgid, tid, 0);
+    struct msghdr msg = {0};
+    struct pt_regs regs = {0};
+    kprobe__tcp_sendmsg(&regs, &sk_db, &msg, 48);
+    regs.regs[0] = 48;
+    kretprobe__tcp_sendmsg(&regs);
+
+    sim_set_context(0, 0, 0);
+    sim_tcp_v4_ingress_pipeline(ip_lo, ip_lo, db_port, 51234, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1);
+    sim_set_context(tgid, tid, 0);
+    kprobe__tcp_recvmsg(&regs, &sk_db, &msg, 64);
+    regs.regs[0] = 64;
+    kretprobe__tcp_recvmsg(&regs);
+
+    /* Finish server response */
+    (void)sim_send_on_sock(&sk_srv, tgid, tid, 128);
+    if (out_srv_req_id)
+        *out_srv_req_id = srv_req;
+    return 0;
+}
+
+int sim_run_tail_stack_scenario(
+    u32 tgid, u32 tid, u16 server_port, u32 fast_count, u64 slow_dur_ns,
+    u64 *out_last_fast_req, u64 *out_slow_req)
+{
+    const u32 ip_lo = 0x0100007f;
+    struct sock sk_a;
+    sim_init_tcp_sock(&sk_a, ip_lo, ip_lo, server_port, 44001);
+
+    u64 last_fast = 0ULL;
+    for (u32 i = 0; i < fast_count; i++) {
+        last_fast = sim_recv_on_sock(&sk_a, tgid, tid, 44001, server_port, 64, 200000ULL);
+        (void)sim_send_on_sock(&sk_a, tgid, tid, 64);
+    }
+    u64 slow_req = sim_recv_on_sock(&sk_a, tgid, tid, 44001, server_port, 64, slow_dur_ns);
+    (void)sim_send_on_sock(&sk_a, tgid, tid, 64);
+
+    if (out_last_fast_req) *out_last_fast_req = last_fast;
+    if (out_slow_req)      *out_slow_req      = slow_req;
+    return 0;
 }

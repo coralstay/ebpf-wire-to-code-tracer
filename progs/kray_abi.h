@@ -53,6 +53,7 @@ typedef uint8_t  u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
+typedef int32_t  s32;
 #else
 #include <uapi/linux/ptrace.h>
 #include <uapi/linux/bpf.h>
@@ -160,6 +161,7 @@ enum kray_flags_e {
 
 enum {
     KRAY_FILTER_CAPTURE_PACKETS = 0x01U,
+    KRAY_FILTER_CAPTURE_STACK   = 0x02U,
     KRAY_PKT_SAMPLE_MAGIC       = 0x4B525054U, /* 'KRPT' */
     KRAY_PKT_SAMPLE_MAX_BYTES   = 160U,
     KRAY_PKT_DIR_INGRESS        = 0U,
@@ -327,7 +329,8 @@ struct sock_req_state_t {
     u32 origin_tid;
     u8  flow_proto;
     u8  flow_family;
-    u8  pad_sreq[6];
+    u8  inflight_counted;
+    u8  pad_sreq[5];
 };
 
 struct handoff_slot_t {

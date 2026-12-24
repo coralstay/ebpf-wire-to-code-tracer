@@ -569,4 +569,35 @@ static inline int bpf_probe_read_user(void *dst, u32 size, const void *unsafe_pt
         .ringbuf_submit  = __sim_rb_submit_##name, \
     }
 
+/* Emulated BPF_MAP_TYPE_STACK_TRACE for ADR-02 Phase 1 Tier 1 C tests */
+#define KRAY_SIM_STACK_MAX_ENTRIES 2048
+#define KRAY_SIM_STACK_MAX_DEPTH   32
+
+static u64 g_sim_stack_table[KRAY_SIM_STACK_MAX_ENTRIES][KRAY_SIM_STACK_MAX_DEPTH];
+static u32 g_sim_stack_next_id = 0;
+static u64 g_sim_fake_user_stack[KRAY_SIM_STACK_MAX_DEPTH];
+static u32 g_sim_fake_user_stack_len = 0;
+static int g_sim_fake_stackid_error = 0;
+
+#define BPF_STACK_TRACE(name, max_ent) \
+    static const u32 __sim_stack_max_##name __attribute__((unused)) = (u32)(max_ent)
+
+static inline s32 mock_bpf_get_stackid_user(void *ctx)
+{
+    (void)ctx;
+    if (g_sim_fake_stackid_error < 0)
+        return (s32)g_sim_fake_stackid_error;
+    if (g_sim_fake_user_stack_len == 0)
+        return -2; /* -ENOENT when no user frames configured */
+    u32 slot = g_sim_stack_next_id % KRAY_SIM_STACK_MAX_ENTRIES;
+    g_sim_stack_next_id++;
+    memset(g_sim_stack_table[slot], 0, sizeof(g_sim_stack_table[slot]));
+    u32 count = g_sim_fake_user_stack_len;
+    if (count > KRAY_SIM_STACK_MAX_DEPTH)
+        count = KRAY_SIM_STACK_MAX_DEPTH;
+    for (u32 i = 0; i < count; i++)
+        g_sim_stack_table[slot][i] = g_sim_fake_user_stack[i];
+    return (s32)slot;
+}
+
 #endif /* MOCK_BPF_RUNTIME_H */

@@ -19,6 +19,7 @@ static __always_inline int handle_epoll_exit(long ret_val);
 static __always_inline int handle_block_rq_insert_common(u32 dev, u64 sector, u32 nr_sector);
 static __always_inline int handle_block_rq_issue_common(u32 dev, u64 sector, u32 nr_sector);
 static __always_inline int handle_block_rq_complete_common(u32 dev, u64 sector, u32 nr_sector);
+static __always_inline int handle_block_rq_complete_args(const void *raw_args);
 
 static __always_inline int handle_epoll_enter(void)
 {
@@ -119,6 +120,36 @@ static __always_inline int handle_block_rq_complete_common(u32 dev, u64 sector, 
     }
     inflight_bio_map.delete(&bkey);
     return 0;
+}
+
+static __always_inline int handle_block_rq_complete_args(const void *raw_args)
+{
+    u32 dev = 0;
+    u64 sector = 0;
+    u32 nr_sector = 0;
+#if defined(KRAY_BPF_CORE) && defined(__bpf__)
+    if (bpf_core_type_exists(struct trace_event_raw_block_rq_completion___kray)) {
+        const struct trace_event_raw_block_rq_completion___kray *ev = raw_args;
+        dev       = BPF_CORE_READ(ev, dev);
+        sector    = BPF_CORE_READ(ev, sector);
+        nr_sector = BPF_CORE_READ(ev, nr_sector);
+    } else if (bpf_core_type_exists(struct trace_event_raw_block_rq_complete___kray)) {
+        const struct trace_event_raw_block_rq_complete___kray *ev = raw_args;
+        dev       = BPF_CORE_READ(ev, dev);
+        sector    = BPF_CORE_READ(ev, sector);
+        nr_sector = BPF_CORE_READ(ev, nr_sector);
+    }
+#else
+    const struct {
+        u32 dev;
+        u64 sector;
+        u32 nr_sector;
+    } *ev = raw_args;
+    dev       = ev->dev;
+    sector    = ev->sector;
+    nr_sector = ev->nr_sector;
+#endif
+    return handle_block_rq_complete_common(dev, sector, nr_sector);
 }
 
 #endif /* PROGS_L5_IO_EPOLL_HELPERS_H */

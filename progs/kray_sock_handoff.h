@@ -173,15 +173,20 @@ static __always_inline void record_sock_req(
     if (!sk || !req_id)
         return;
     const u64 sk_key = (u64)sk;
+    struct sock_req_state_t *prev = sock_req_map.lookup(&sk_key);
+    u8 preserved_counted = 0U;
+    if (prev && (prev->req_id == req_id || prev->origin_tid == otid))
+        preserved_counted = prev->inflight_counted;
     const struct sock_req_state_t sreq = {
-        .req_id      = req_id,
-        .ts          = now,
-        .pid         = tgid,
-        .tid         = tid,
-        .parent_tid  = ptid,
-        .origin_tid  = otid,
-        .flow_proto  = proto,
-        .flow_family = family,
+        .req_id           = req_id,
+        .ts               = now,
+        .pid              = tgid,
+        .tid              = tid,
+        .parent_tid       = ptid,
+        .origin_tid       = otid,
+        .flow_proto       = proto,
+        .flow_family      = family,
+        .inflight_counted = preserved_counted,
     };
     sock_req_map.update(&sk_key, &sreq);
 }

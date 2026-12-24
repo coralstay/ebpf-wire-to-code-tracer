@@ -1,8 +1,8 @@
 # [이론 02] 패킷 입구(L2)부터 출구(Egress)까지의 문맥 인계와 바이너리 정본 규격
 
-> 학습 단계: Stage 1 · 이론 (2/3장 · 전체 2/9장) — 패킷 한 장이 네트워크 카드 수신(L2)부터 커널 스택(L3~L6), 사용자 공간(L7), 송신(Egress)까지 통과할 때 6개 모듈(54개 훅)과 24개 맵이 어떻게 문맥을 인계하고 64바이트 이벤트와 200바이트 패킷 샘플을 기록하는지 정리합니다.
+> 학습 단계: Stage 1 · 이론 (2/3장 · 전체 2/9장) — 패킷 한 장이 네트워크 카드 수신(L2)부터 커널 스택(L3~L6), 사용자 공간(L7), 송신(Egress)까지 통과할 때 6개 모듈(54개 훅)과 27개 맵이 어떻게 문맥을 인계하고 64바이트 이벤트와 200바이트 패킷 샘플·비동기 메타를 기록하는지 정리합니다.
 
-**이전 장**: [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 200개 파일 전체 지도](01_theory_ebpf_and_phantom_latency.md) · **다음 장**: [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](03_theory_always_on_arm64_and_postmortems.md)
+**이전 장**: [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 210개 파일 전체 지도](01_theory_ebpf_and_phantom_latency.md) · **다음 장**: [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](03_theory_always_on_arm64_and_postmortems.md)
 
 ---
 
@@ -15,7 +15,7 @@
          │
 [프로세스 경계 L4.5]  tcp_recvmsg() -> dwell_ns = now - tcp_rcv_ts
          ├──> active_ctx_map[tid]    (현재 스레드 문맥 + 16단계 Uprobe 그림자 스택)
-         └──> sock_req_map[(u64)sk]  (소켓 포인터 -> req_id, 5초 TTL)
+         └──> sock_req_map[(u64)sk]  (소켓 포인터 -> req_id, 60초 TTL · tid_inflight_map 동시성 추적)
          │
 [워커 풀 인계 L6]     futex / sched_waking -> pending_handoff_map[tgid] (64슬롯 FIFO 링)
          └──> 워커 스레드 active_ctx_map[worker_tid]로 req_id 인계
@@ -60,7 +60,7 @@
 
 ## 6. 64바이트 이벤트와 200바이트 패킷 샘플 바이너리 정본 규격
 
-커널 24개 맵([`progs/kray_maps.h`](../../progs/kray_maps.h#L20-L46)) 중 단일 링버퍼(`events`)로 사용자 공간에 전달되는 레코드는 두 가지 고정 크기 구조체로 정의됩니다([`progs/kray_abi.h`](../../progs/kray_abi.h#L181-L219), [`kray/abi/events.py`](../../kray/abi/events.py#L63-L83)). 기본 텔레메트리 레코드 `kray_event_t`는 `8B -> 4B -> 2B -> 1B` 자연 정렬된 `64`바이트(암묵적 패딩 0바이트)로 `req_id`, `ip`, `timestamp`, `duration_ns`, 프로세스·스레드·4-튜플·계층·드롭 카운터를 전달합니다. 선택 기능 `-P`/`--packets`를 켠 경우에만 함께 방출되는 `kray_pkt_sample_t`는 매직 값(`0x4B525054`), 원문·캡처 길이, `req_id`, 방향(수신·송신), 캡슐화 형식과 최대 `160`바이트 실제 패킷 데이터를 담은 `200`바이트 레코드입니다.
+커널 27개 맵([`progs/kray_maps.h`](../../progs/kray_maps.h)) 중 단일 링버퍼(`events`)로 사용자 공간에 전달되는 레코드는 두 가지 고정 크기 구조체로 유지되며, `ADR-02 Phase 1`의 동시성 메타(`req_async_meta_map`)와 꼬리 사용자 스택(`user_stack_map`)은 사이드카 맵으로 분리해 기존 64바이트 정본 규격을 깨지 않습니다([`progs/kray_abi.h`](../../progs/kray_abi.h), [`kray/abi/events.py`](../../kray/abi/events.py)). 기본 레코드 `kray_event_t`는 암묵적 패딩 0바이트 자연 정렬 `64`바이트이고, `-P`/`--packets` 선택 시 방출되는 `kray_pkt_sample_t`는 매직 값(`0x4B525054`)과 최대 `160`바이트 실제 패킷을 담은 `200`바이트 레코드입니다.
 
 | 구조체 | 크기 | 방출 조건 | 핵심 필드 구성 |
 | :--- | :-: | :--- | :--- |
@@ -72,6 +72,6 @@
 
 ## 7. 단일 요청 번호 추적의 3가지 예외와 정직한 한계
 
-패킷 추적기를 정확히 이해하려면 `req_id` 연결이 의도적으로 끊기거나 제한되는 세 가지 경계를 알아야 합니다. 첫째, 페이로드가 `0`바이트인 `SYN`, `FIN`, 순수 `ACK` 제어 패킷은 응용 요청이 아니라 연결 생명주기이므로 `req_id = 0x0`으로 분리합니다. 둘째, [`progs/l5_send_helpers.h`](../../progs/l5_send_helpers.h#L35-L37)의 `sock_req_map` 수명은 `5`초이므로 요청 수신 후 응답 시작까지 `5`초가 넘는 초장기 작업은 송신 시 연결이 만료됩니다. 셋째, `active_ctx_map[tid]`와 `sock_req_map[sk]`는 스레드당·소켓당 단일 요청을 전제하며, `128`비트 IPv6 주소는 `32`비트 XOR 폴딩([`progs/kray_abi.h`](../../progs/kray_abi.h#L125))을 써 대칭 주소 충돌 가능성을 안고 있습니다.
+패킷 추적기를 정확히 이해하려면 `req_id` 연결이 의도적으로 끊기거나 제한되는 세 가지 경계를 알아야 합니다. 첫째, 페이로드가 `0`바이트인 `SYN`, `FIN`, 순수 `ACK` 제어 패킷은 응용 요청이 아니라 연결 생명주기이므로 `req_id = 0x0`으로 분리합니다. 둘째, [`progs/l5_send_helpers.h`](../../progs/l5_send_helpers.h)의 `sock_req_map` 수명은 `60`초(`KRAY_SOCK_REQ_TTL_NS`)로 확장되었으나 60초를 넘는 초장기 작업은 송신 시 만료됩니다. 셋째, `M:N` 동시 요청에서 `L2–L5` 소켓 귀속은 정확하지만 비소켓 커널 훅은 `MULTIPLEXED_TID`로 정직하게 표기하며, IPv6 32비트 XOR 폴딩 충돌과 HTTP/2 단일 소켓 다중 스트림 경계가 남아 있습니다.
 
 다음 [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](03_theory_always_on_arm64_and_postmortems.md)에서는 패킷 이벤트가 링버퍼와 사용자 공간 데몬으로 넘어갈 때의 비용 절감 엔진, `glibc` 채택 근거, ARM64 안전 장치와 실전 결함 교훈을 정리합니다.
