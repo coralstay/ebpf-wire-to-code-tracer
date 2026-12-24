@@ -43,6 +43,21 @@ _MODULE_EXPORTS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     ("kray.symbolicator.proc_maps", ("parse_proc_maps",)),
+    (
+        "kray.symbolicator.perf_map",
+        (
+            "PERF_MAP_MAX_ENTRIES",
+            "PERF_MAP_MAX_FILE_BYTES",
+            "PerfMapEntry",
+            "PerfMapResolver",
+            "load_perf_map_file",
+            "lookup_perf_map_entries",
+            "parse_nspid_from_status",
+            "parse_perf_map_bytes",
+            "resolve_perf_map_candidates",
+            "sanitize_perf_symbol",
+        ),
+    ),
     ("kray.symbolicator.source_extractor", ("extract_cpp_source_evidence",)),
     ("kray.symbolicator.symbolicator", ("BinarySymbolicator",)),
     (
@@ -65,10 +80,14 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 }
 
 __all__ = [
+    "PERF_MAP_MAX_ENTRIES",
+    "PERF_MAP_MAX_FILE_BYTES",
     "BinarySymbolicator",
     "ElfSymbolEntry",
     "ElfSymbolSnapshot",
     "ElfTextFunction",
+    "PerfMapEntry",
+    "PerfMapResolver",
     "RemoteElfInfo",
     "discover_stripped_internal_offset",
     "extract_cpp_source_evidence",
@@ -81,9 +100,15 @@ __all__ = [
     "ingest_nm_output",
     "ingest_readelf_and_nm",
     "is_elf_file",
+    "load_perf_map_file",
+    "lookup_perf_map_entries",
+    "parse_nspid_from_status",
+    "parse_perf_map_bytes",
     "parse_proc_maps",
     "resolve_elf_hex_offset",
     "resolve_fast_tool",
+    "resolve_perf_map_candidates",
+    "sanitize_perf_symbol",
 ]
 
 

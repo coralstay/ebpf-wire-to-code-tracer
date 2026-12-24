@@ -35,7 +35,7 @@ def print_kray_version() -> int:
     """Print standardized `kray --version` output to stdout."""
     print(f"kray {VERSION} (eBPF Wire-to-Code Tracer)")
     print("License: GPL-2.0-only (BPF kernel programs: GPL-2.0)")
-    print("Runtime: Python 3.9+ stdlib CLI + CO-RE eBPF Always-On Engine (24 BPF maps)")
+    print("Runtime: Python 3.9+ stdlib CLI + CO-RE eBPF Always-On Engine (27 BPF maps)")
     return EX_OK
 
 
@@ -60,6 +60,7 @@ def print_kray_usage(exit_code: int = EX_OK) -> int:
         ("proto <subcmd>", "22-core (30-catalog) wire frame dissector (list, ports, ieee, frame, test, inspect)"),
         ("frame <spec>", "IEEE 802.3/802.1Q/802.1ad/802.11/stack bit-level frame audit"),
         ("agent [options]", "AI diagnosis JSON, Graphviz SVG/HTML dashboard, MCP/REST gateway, TUI"),
+        ("snapshot [options]", "Compute DRAFT-4 R_net/R_tail/R_verdict & L2-L7 p50/p95/p99 JSON snapshot"),
         ("bench [options]", "Linux standard BPF profiling & Open-Loop Zero-Drop SLA benchmark"),
         ("dashboard [options]", "Generate trace HTML dashboard & SVG architecture diagrams"),
         ("inspect", "Linux native kernel observability cheatsheet (bpftool, ss, tc)"),
@@ -114,6 +115,7 @@ def print_kray_help_trace() -> int:
         ("-d, --duration <SEC>", "Auto-stop capture after N seconds (1..86400; omit to run until Ctrl-C)"),
         ("-c, --max-events <NUM>", "Auto-stop after capturing N events"),
         ("--ringbuf-mb <MB>", "BPF RingBuf size in MiB (power of 2: 1..256, default: 4)"),
+        ("--capture-stack", "Enable tail-only/anomaly user-space stack capture (BPF_F_USER_STACK + perf-map)"),
         ("-P, --packets", "Capture & display decoded Ingress/Egress wire & L7 packets (redacted, up to 160B)"),
         ("--instance <NAME>", "Optional pin suffix for running concurrent daemons cleanly"),
         ("--metrics-file <PATH>", "Export Prometheus textfile metrics atomically on exit"),
@@ -124,9 +126,10 @@ def print_kray_help_trace() -> int:
     for opt, desc in opts:
         print(f"  {opt:<28} {desc}")
     print(f"\n{bold}LIMITS{reset}")
-    print("  v2.0.4 supports 1:1 OS threads & sequential HTTP/1.1 Keep-Alive; concurrent M:N")
-    print("  user-space multiplexing (Go/Tokio/Virtual Thread/asyncio/libuv/Netty) and HTTP/2")
-    print("  single-socket multi-stream interleaving are deferred (ADR-02 Proposed).")
+    print("  ADR-02 Phase 1 provides socket-first L2-L5 attribution (60s TTL), honest")
+    print("  MULTIPLEXED_TID tagging for M:N runtimes, and tail-only FP/perf-map user stacks.")
+    print("  Exact M:N non-socket attribution (Phase 2), DWARF/SFrame unwinding (Phase 3),")
+    print("  and HTTP/2 single-socket multi-stream interleaving remain deferred.")
     return EX_OK
 
 
