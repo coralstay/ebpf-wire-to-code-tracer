@@ -113,9 +113,9 @@ class TestInstallableKrayCliUnit(unittest.TestCase):
         self.assertIn(f'version = "{VERSION}"', (ROOT_DIR / "pyproject.toml").read_text(encoding="utf-8"))
         daemon_hdr = (ROOT_DIR / "daemon" / "daemon_types.h").read_text(encoding="utf-8")
         self.assertIn(f'#define KRAY_DAEMON_VERSION "{VERSION}"', daemon_hdr)
-        daemon_src = (ROOT_DIR / "daemon" / "tracer_daemon.c").read_text(encoding="utf-8")
-        self.assertIn("KRAY_DAEMON_VERSION", daemon_src)
-        self.assertIn("KRAY_BUILD_ARCH", daemon_src)
+        daemon_usage_src = (ROOT_DIR / "daemon" / "daemon_cli_usage.c").read_text(encoding="utf-8")
+        self.assertIn("KRAY_DAEMON_VERSION", daemon_usage_src)
+        self.assertIn("KRAY_BUILD_ARCH", daemon_usage_src)
 
         bad_cmd = subprocess.run(
             [sys.executable, str(KRAY_BIN), "nonexistent_subcmd"],

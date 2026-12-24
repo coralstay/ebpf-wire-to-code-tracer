@@ -97,14 +97,16 @@ class FailureConditionsSuite:
         ):
             assert detect_tracefs_root() == "/sys/kernel/tracing"
 
-        # 2. Verify real C implementation in daemon/daemon_preflight.h & daemon/tracer_daemon.c
-        preflight_h = (ROOT_DIR / "daemon" / "daemon_preflight.h").read_text(encoding="utf-8")
+        # 2. Verify real C implementation in daemon/daemon_preflight.c & daemon/tracer_daemon.c
+        preflight_c = (ROOT_DIR / "daemon" / "daemon_preflight.c").read_text(encoding="utf-8")
         daemon_c = (ROOT_DIR / "daemon" / "tracer_daemon.c").read_text(encoding="utf-8")
-        assert "has_ebpf_capabilities" in preflight_h and "CAP_BPF" in preflight_h
-        assert "/sys/kernel/btf/vmlinux" in preflight_h
-        assert "/proc/self/cgroup" in preflight_h and "inspect_cgroup_v2_memory_limit" in preflight_h
-        assert "128ULL * 1024ULL * 1024ULL" in preflight_h
+        assert "has_ebpf_capabilities" in preflight_c and "CAP_BPF" in preflight_c
+        assert "/sys/kernel/btf/vmlinux" in preflight_c
+        assert "/proc/self/cgroup" in preflight_c and "inspect_cgroup_v2_memory_limit" in preflight_c
+        assert "128ULL * 1024ULL * 1024ULL" in preflight_c
         assert "bpf_map__set_max_entries(skel->maps.__bpf_rb_events" in daemon_c
+        assert "skel->maps.__bpf_rb_pkt_events" in daemon_c
+        assert "ring_buffer__add(" in daemon_c
 
         return True, "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
 
@@ -214,11 +216,11 @@ class FailureConditionsSuite:
         completed = corr.snapshot_completed_traces()
         assert len(completed) == 10 and set(completed.keys()) == {0x4000 + i for i in range(10)}
 
-        # Verify C daemon_sweeper.h fetches next_key before bpf_map_delete_elem and checks ip_rcv_ts
-        sweeper_h = (ROOT_DIR / "daemon" / "daemon_sweeper.h").read_text(encoding="utf-8")
-        assert "has_next" in sweeper_h and "state.ip_rcv_ts" in sweeper_h
+        # Verify C daemon_sweeper.c fetches next_key before bpf_map_delete_elem and checks ip_rcv_ts
+        sweeper_c = (ROOT_DIR / "daemon" / "daemon_sweeper.c").read_text(encoding="utf-8")
+        assert "has_next" in sweeper_c and "state.ip_rcv_ts" in sweeper_c
 
-        return True, "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        return True, "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.c verified"
 
     # --------------------------------------------------------------------------
     # FAIL-05: Malformed, Truncated, & Fuzzed Wire Payloads

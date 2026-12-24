@@ -1211,6 +1211,7 @@ class SimAlwaysOnStats(ctypes.Structure):
         ("suppressed_events", ctypes.c_uint64),
         ("exemplar_emitted", ctypes.c_uint64),
         ("anomaly_emitted", ctypes.c_uint64),
+        ("stack_capture_errors", ctypes.c_uint64),
     ]
 
 
@@ -1238,13 +1239,37 @@ def _get_kernel_sim_lib():
     if _SIM_LIB_INSTANCE is not None and KERNEL_SIM_LIB.exists():
         return _SIM_LIB_INSTANCE
 
-    cmd = ["clang", "-std=gnu11", "-O2", "-fPIC"]
-    if sys.platform == "darwin":
-        cmd.append("-dynamiclib")
-    else:
-        cmd.append("-shared")
-    cmd.extend([f"-I{ROOT_DIR}", str(ROOT_DIR / "tests" / "native" / "kernel_sim_harness.c"), "-o", str(KERNEL_SIM_LIB)])
-    subprocess.run(cmd, cwd=str(ROOT_DIR), check=True)
+    sim_sources = [
+        ROOT_DIR / "tests" / "native" / "kernel_sim_harness.c",
+        ROOT_DIR / "daemon" / "daemon_perfmap_parse.c",
+        ROOT_DIR / "daemon" / "daemon_perfmap.c",
+        ROOT_DIR / "daemon" / "daemon_perfmap_lru.c",
+    ]
+    needs_build = not KERNEL_SIM_LIB.exists()
+    if not needs_build:
+        lib_mtime = KERNEL_SIM_LIB.stat().st_mtime
+        tracked = [
+            *sim_sources,
+            ROOT_DIR / "progs" / "tracer_kernel.c",
+            *(ROOT_DIR / "progs").glob("*.h"),
+            *(ROOT_DIR / "progs").glob("*.bpf.c"),
+        ]
+        needs_build = any(src.exists() and src.stat().st_mtime > lib_mtime for src in tracked)
+
+    if needs_build:
+        tmp_lib = KERNEL_SIM_LIB.parent / f".{KERNEL_SIM_LIB.stem}.tmp.{os.getpid()}{KERNEL_SIM_LIB.suffix}"
+        cmd = ["clang", "-std=gnu17", "-O2", "-fPIC"]
+        if sys.platform == "darwin":
+            cmd.append("-dynamiclib")
+        else:
+            cmd.append("-shared")
+        cmd.extend([f"-I{ROOT_DIR}", *(str(s) for s in sim_sources), "-o", str(tmp_lib)])
+        try:
+            subprocess.run(cmd, cwd=str(ROOT_DIR), check=True)
+            os.replace(tmp_lib, KERNEL_SIM_LIB)
+        except Exception:
+            tmp_lib.unlink(missing_ok=True)
+            raise
 
     lib = ctypes.CDLL(str(KERNEL_SIM_LIB))
     lib.sim_reset_all.argtypes = []
