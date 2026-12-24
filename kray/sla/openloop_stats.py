@@ -1,6 +1,6 @@
 # ---
 # title: kray.sla.openloop_stats
-# description: Open-Loop 지연 퍼센타일·RFC 5481 PDV·RFC 8239 IPDV·BPF 델타·ABABAB SLA 순수 통계 엔진 및 TypedDict 스키마
+# description: Open-Loop 지연 퍼센타일·RFC 5481 PDV·RFC 3393/5481 IPDV·BPF 델타·ABABAB SLA 순수 통계 엔진 및 TypedDict 스키마
 # authors: [antigravity]
 # license: GPL-2.0-only
 # status: draft
@@ -11,15 +11,15 @@
 #   빈 ON 라운드의 공허한 참 통과(EC-23), 전 티어 드랍 시 fallback_rps 거짓 보고(EC-24),
 #   NaN 퍼센타일·음수 지연·배열 길이 불일치 미검증(EC-25), 그리고 C 생성기 dropped_samples의
 #   무시(EC-26 연계) 및 무타입 dict 계약(Connascence of Meaning) 결함이 존재했다.
-#   참고: RFC 5481 §4, RFC 8239, RFC 3393, RFC 8259 §6, 소프트웨어 아키텍처 The Hard Parts,
+#   참고: RFC 5481 §4, RFC 3393, RFC 8259 §6, 소프트웨어 아키텍처 The Hard Parts,
 #   리팩터링 2판(Replace Primitive with Object), 만들면서 배우는 클린아키텍처(Pure Domain).
 # [동작] 입력: 나노초 지연 벡터·BPF 프로그램 스냅샷·스윕 티어·ABABAB 라운드 목록 →
 #   처리: 유한수·길이·비음수·dropped_samples==0 경계 검증 후 결정론적 퍼센타일/PDV/IPDV/SLA
 #   판정 산출 → 출력: TypedDict 스키마 준수 RFC 8259(NaN/Inf 불가) 집계 딕셔너리.
 # [확인] test_property_and_regression.py(PBT-08~10, REG-02) 및 test_advanced_quality.py(EC-23~26) 통과.
-# [한계] RFC 8239 IPDV는 입력 intended_ns가 스케줄 도착 순서(시계열)로 정렬돼 있음을 전제한다.
+# [한계] RFC 3393 IPDV는 입력 intended_ns가 스케줄 도착 순서(시계열)로 정렬돼 있음을 전제한다.
 
-"""Pure-domain Open-Loop latency, RFC 5481 PDV, RFC 8239 IPDV, and SLA gate statistics."""
+"""Pure-domain Open-Loop latency, RFC 5481 PDV, RFC 3393 IPDV, and SLA gate statistics."""
 
 from __future__ import annotations
 
@@ -258,7 +258,7 @@ def summarize_openloop_latencies_ns(
     service_ns: list[int] | None = None,
     lag_ns: list[int] | None = None,
 ) -> dict[str, float]:
-    """Compute Open-Loop percentiles, RFC 5481 §4.2 PDV, and RFC 8239/3393 IPDV in ms (EC-25)."""
+    """Compute Open-Loop percentiles, RFC 5481 §4.2 PDV, and RFC 3393 IPDV in ms (EC-25)."""
     intended, service, lag = _normalize_latency_inputs(intended_ns, service_ns, lag_ns)
     min_intended = min(intended) if intended else 0
     pdv_samples = [sample - min_intended for sample in intended]
@@ -439,7 +439,7 @@ def parse_positive_int_list(csv_str: str, flag_name: str) -> list[int]:
 # 1 비유한 퍼센타일·음수 지연 방어
 #   설명: NaN/Inf 퍼센타일을 ValueError로 거부하고 음수 지연을 0으로 클램핑한다(EC-25).
 #   관련: kray/sla/pillars.py, test_property_and_regression.py, test_advanced_quality.py
-#   개념: RFC 5481 §4, RFC 8239, 굳코드 배드코드
+#   개념: RFC 5481 §4, RFC 3393, 굳코드 배드코드
 # 2 전 티어 드랍 및 dropped_samples 발생 시 거짓 무손실 RPS 차단
 #   설명: 비어 있지 않은 스윕에서 무손실 티어가 0건이거나 dropped_samples > 0이면 무손실 후보에서 제외한다(EC-24/26).
 #   관련: kray/sla/pillars.py, backlog/drafts/draft-2, test_advanced_quality.py

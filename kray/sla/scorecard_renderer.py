@@ -5,17 +5,13 @@
 # license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
-# updated_date: '2026-12-12'
+# updated_date: '2026-12-23'
 # ---
-# [왜] 기존 scorecard_renderer.py는 '54 progs', '4-core', '4 MiB', '4-vCPU ARM64 VM', 사전 수정
-#   누락치(54 missed / maxactive=10), 그리고 memlock > 256 MiB에서도 무조건 '| PASS |'를 하드코딩했고,
-#   렌더링마다 로컬 파일 5개를 동기 읽기해 머신 종속 file:///Users/... 경로를 박아 넣었다.
-#   또한 리포트 보간 필드의 Markdown 표/링크 메타문자(\r,\n,|,`,[,],(,))와 base_url/anchors의
-#   비허용 스킴(javascript: 등) 주입(CWE-79/CWE-116, RFC 3986 §3.1)을 근본 차단한다.
-#   참고: OWASP ASVS v5.0 V5.3.2, MITRE CWE-79/CWE-116, RFC 3986 §3.1, 굳코드 배드코드,
-#   엔터프라이즈 애플리케이션 아키텍처 패턴(Separated Presentation), The Hard Parts, ISO/IEC/IEEE 42010.
+# [왜] 리포트 보간 필드의 Markdown 표/링크 메타문자(\r,\n,|,`,[,],(,))와 base_url/anchors의
+#   비허용 스킴(javascript: 등) 주입(CWE-79/CWE-116, RFC 3986 §3.1)을 차단하면서, 총괄 판정과
+#   Pillar 1·2·3 세부 표 렌더링(scorecard_sections.py)을 분리해 모듈 응집도를 높인다.
 # [동작] 입력: SlaReport dict 및 선택적 anchors/base_url → 처리: RFC 3986 §3.1 스킴 검증('',http,https)
-#   및 Markdown 메타문자 정제 후 디스크 I/O 없이 PASS/WARN/FAIL 판정 동적 계산 → 출력: 결정론적 Markdown.
+#   및 Markdown 메타문자 정제 후 PASS/WARN/FAIL 동적 판정 및 섹션 조합 → 출력: 결정론적 Markdown.
 # [확인] test_unit_transport_and_sla.py, test_property_and_regression.py, test_advanced_quality.py 통과.
 # [한계] 리포트 최상위 키(environment, pillar1_*, pillar2_*, pillar3_*, sysctl_guard) 존재를 전제한다.
 
@@ -28,6 +24,14 @@ from urllib.parse import urlsplit
 
 from kray.abi.constants import ROOT_DIR
 from kray.sla.openloop_stats import SlaReport
+from kray.sla.scorecard_sections import (
+    _ABABAB_TABLE_ROWS,
+    _format_pct_delta,
+    render_footer_section,
+    render_pillar1_section,
+    render_pillar2_section,
+    render_pillar3_section,
+)
 
 __all__ = [
     "CANONICAL_REPO_ROOT",
@@ -58,24 +62,9 @@ _DEFAULT_ANCHOR_PATHS: dict[str, str] = {
     "json": DEFAULT_JSON_REL,
 }
 
-_ABABAB_TABLE_ROWS: tuple[tuple[str, str], ...] = (
-    ("Intended Latency `p50`", "intended_p50_ms"),
-    ("Intended Latency `p95`", "intended_p95_ms"),
-    ("Intended Latency `p99`", "intended_p99_ms"),
-    ("Intended Latency `p99.9`", "intended_p999_ms"),
-    ("Service Latency `p50`", "service_p50_ms"),
-    ("Service Latency `p99`", "service_p99_ms"),
-    ("Service Latency `p99.9`", "service_p999_ms"),
-    ("IETF RFC 5481 PDV `p50` (`lat - min`)", "rfc5481_pdv_p50_ms"),
-    ("IETF RFC 5481 PDV `p99` (`lat - min`)", "rfc5481_pdv_p99_ms"),
-    ("IETF RFC 5481 PDV `p99.9` (`lat - min`)", "rfc5481_pdv_p999_ms"),
-    ("IETF RFC 8239 IPDV Mean (`|lat_i - lat_{i-1}|`)", "rfc8239_ipdv_mean_ms"),
-    ("IETF RFC 8239 IPDV `p99` (`|lat_i - lat_{i-1}|`)", "rfc8239_ipdv_p99_ms"),
-)
-
-
 _MD_META_TABLE = str.maketrans({"|": "/", "`": "'", "[": "{", "]": "}", "(": "{", ")": "}"})
 _ALLOWED_LINK_SCHEMES = frozenset({"", "http", "https"})
+_SECTION_COMPAT_EXPORTS = (_ABABAB_TABLE_ROWS,)
 
 
 def _md_safe(value: Any) -> str:
@@ -103,10 +92,6 @@ def build_default_anchors(base_url: str = "") -> dict[str, str]:
     if not cleaned_base:
         return dict(_DEFAULT_ANCHOR_PATHS)
     return {key: f"{cleaned_base}/{rel_path}" for key, rel_path in _DEFAULT_ANCHOR_PATHS.items()}
-
-
-def _format_pct_delta(percent_delta: float | None) -> str:
-    return "N/A" if percent_delta is None else f"{percent_delta:+.2f}%"
 
 
 def _format_ringbuf_label(ringbuf: dict[str, Any]) -> str:
@@ -169,6 +154,20 @@ def _extract_pillar2_verdict_fields(
     )
 
 
+def _format_ababab_display_status(
+    has_valid_ababab: bool,
+    pillar3_summary: dict[str, Any],
+) -> str:
+    if not has_valid_ababab:
+        return "FAIL"
+    service_p999_delta_pct = float(
+        pillar3_summary.get("deltas", {}).get("service_p999_ms", {}).get("delta_median_pct", 0.0)
+    )
+    if service_p999_delta_pct >= 20.0:
+        return "MEASURED (Overhead Warning)"
+    return "PASS"
+
+
 def _compute_executive_verdicts(report: SlaReport) -> dict[str, Any]:
     pillar1_report = report["pillar1_bpf_profiling"]
     pillar2_report = report["pillar2_kretprobe_nmissed"]
@@ -185,11 +184,14 @@ def _compute_executive_verdicts(report: SlaReport) -> dict[str, Any]:
             int(pillar3_summary.get("on_total_dropped_samples", 0)) == 0,
         )
     )
+    pre_stats = guard.get("pre_run_bpf_stats_enabled", 0)
+    post_stats = guard["post_run_bpf_stats_enabled"]
     hygiene_ok = (
-        guard["post_run_bpf_stats_enabled"] == 0
+        (post_stats == 0 or post_stats == pre_stats)
         and pillar2_max_run["leftover_kprobe_events_after_exit"] == 0
     )
     pillar1_cpu_all = pillar1_report["prog_stats"]["total_bpf_cpu_pct_all_cores"]
+    ababab_display_status = _format_ababab_display_status(has_valid_ababab, pillar3_summary)
     return {
         "pillar2_max_run": pillar2_max_run,
         "pre_missed": pre_missed,
@@ -199,6 +201,7 @@ def _compute_executive_verdicts(report: SlaReport) -> dict[str, Any]:
         "daemon_rss_mib": daemon_rss_mib,
         "daemon_mem_status": "PASS" if daemon_rss_mib < _MEMLOCK_TARGET_MIB else "WARN",
         "ababab_status": "PASS" if has_valid_ababab else "FAIL",
+        "ababab_display_status": ababab_display_status,
         "hygiene_status": "PASS" if hygiene_ok else "FAIL",
         "pillar3_cpu_status": "PASS" if pillar3_summary["sla_bpf_cpu_under_3pct"] else "WARN",
         "pillar1_cpu_status": "PASS" if pillar1_cpu_all < 3.0 else "WARN",
@@ -293,11 +296,12 @@ def _render_executive_sla_rows(
         ),
         (
             f"| **ABABAB Tail Latency (`Δp99.9`)** | Open-Loop Coordinated Omission Corrected "
-            f"(`6` rounds) | Measured | OFF `{pillar3_summary['off']['intended_p999_ms']['median']:.3f} ms` "
+            f"(`6` rounds) | Measured | Intended OFF `{pillar3_summary['off']['intended_p999_ms']['median']:.3f} ms` "
             f"➔ ON `{pillar3_summary['on']['intended_p999_ms']['median']:.3f} ms` "
             f"(**`{p999_delta['delta_median_ms']:+.3f} ms`**, "
-            f"`{_format_pct_delta(p999_delta['delta_median_pct'])}`) | "
-            f"{verdicts['ababab_status']} |"
+            f"`{_format_pct_delta(p999_delta['delta_median_pct'])}`); "
+            f"Service `p99.9` `{_format_pct_delta(float(pillar3_summary['deltas'].get('service_p999_ms', {}).get('delta_median_pct', 0.0)))}` | "
+            f"{verdicts.get('ababab_display_status', verdicts['ababab_status'])} |"
         ),
         (
             f"| **IETF RFC 5481 PDV (`p99` / `p99.9`)** | `latency_i - min(latency)` "
@@ -307,7 +311,7 @@ def _render_executive_sla_rows(
             f"(`{pdv99_delta['delta_median_ms']:+.3f} ms`); `p99.9`: "
             f"`{pillar3_summary['off']['rfc5481_pdv_p999_ms']['median']:.3f}` ➔ "
             f"`{pillar3_summary['on']['rfc5481_pdv_p999_ms']['median']:.3f} ms` | "
-            f"{verdicts['ababab_status']} |"
+            f"{verdicts.get('ababab_display_status', verdicts['ababab_status'])} |"
         ),
         (
             f"| **Post-Run Kernel Hygiene** | `sysctl -n kernel.bpf_stats_enabled` & "
@@ -365,325 +369,6 @@ def _render_executive_section(
     ]
 
 
-def _render_pillar1_rated_hooks(
-    pillar3_report: dict[str, Any],
-    core_label: str,
-) -> list[str]:
-    pillar3_rated_programs = (
-        pillar3_report.get("rated_on_prog_snapshot") or {}
-    ).get("programs", [])
-    pillar3_rated_active_programs = [
-        row for row in pillar3_rated_programs if row["delta_run_cnt"] > 0
-    ]
-    if not pillar3_rated_active_programs:
-        return []
-    pillar3_snapshot = pillar3_report["rated_on_prog_snapshot"]
-    lines = [
-        (
-            f"### 2.2 Per-Hook Runtime Cost — High-RPS Rated SLA Workload "
-            f"(`{pillar3_report['rated_sla_rps']} RPS`, "
-            f"`{pillar3_snapshot['wall_sec']:.2f}s`, Top 15 Hooks)"
-        ),
-        "",
-        (
-            f"| BPF Program | Type | `Δrun_cnt` | `Δrun_time_ns` | `avg_run_ns` | "
-            f"CPU% ({core_label}) | CPU% (1-core) |"
-        ),
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for row in pillar3_rated_active_programs[:15]:
-        lines.append(
-            f"| `{_md_safe(row['name'])}` | `{_md_safe(row['type'])}` | `{row['delta_run_cnt']:,}` | "
-            f"`{row['delta_run_time_ns']:,}` | **`{row['avg_run_ns']:.1f}`** | "
-            f"`{row['cpu_pct_all_cores']:.4f}%` | `{row['cpu_pct_single_core']:.4f}%` |"
-        )
-    lines.append("")
-    return lines
-
-
-def _render_pillar1_maps_table(
-    pillar1_report: dict[str, Any],
-    anchors: dict[str, str],
-    ringbuf_label: str,
-) -> list[str]:
-    total_map_mib = pillar1_report["total_map_bytes_memlock"] / 1048576
-    lines = [
-        (
-            f"### 2.3 Kernel BPF Map Locked Memory Breakdown "
-            f"(`bpftool -j map show`, `DRAFT-1` `{ringbuf_label}` RingBuf)"
-        ),
-        "",
-        (
-            f"[`BPF_RINGBUF_OUTPUT`]({anchors['common_rb']}) configured at "
-            f"`{ringbuf_label}` (scaled down under "
-            f"[`s_cgroup_low_headroom`]({anchors['daemon_rb']}); "
-            f"total `{pillar1_report['map_count']}` maps = **`{total_map_mib:.2f} MiB`**)."
-        ),
-        "",
-        (
-            "| Kernel Map Name (`15`-char truncated) | Type | `max_entries` | "
-            "`bytes_memlock` (B) | `bytes_memlock` (MiB) |"
-        ),
-        "| :--- | :--- | ---: | ---: | ---: |",
-    ]
-    for map_entry in pillar1_report["maps"]:
-        lines.append(
-            f"| `{_md_safe(map_entry['name'])}` | `{_md_safe(map_entry['type'])}` | "
-            f"`{map_entry['max_entries']:,}` | `{map_entry['bytes_memlock']:,}` | "
-            f"`{map_entry['bytes_memlock'] / 1048576:.3f}` |"
-        )
-    lines.extend(["", "---", ""])
-    return lines
-
-
-def _render_pillar1_section(
-    report: SlaReport,
-    anchors: dict[str, str],
-    render_context: dict[str, Any],
-) -> list[str]:
-    env = report["environment"]
-    pillar1_report = report["pillar1_bpf_profiling"]
-    pillar3_report = report["pillar3_openloop_sla"]
-    pillar1_prog_stats = pillar1_report["prog_stats"]
-    pillar1_active_programs = [
-        row for row in pillar1_prog_stats["programs"] if row["delta_run_cnt"] > 0
-    ]
-    core_label = render_context["core_label"]
-    ringbuf_label = render_context["ringbuf_label"]
-    lines = [
-        "## 2. Pillar 1 — Linux Standard BPF Runtime, Memory & Verifier Profiling",
-        "",
-        (
-            f"- **Collector**: [`run_pillar1_bpf_profiling`]({anchors['bench_p1']}) driving "
-            f"`{_md_safe(pillar1_report['target'])}` (`{render_context['pillar1_total_programs']}` loaded, "
-            f"`{pillar1_prog_stats['active_progs']}` active, "
-            f"`{pillar1_prog_stats['wall_sec']:.2f}s`, "
-            f"`{pillar1_report['load_summary']['total_ok']}` requests, "
-            f"`ringbuf_drops = {pillar1_report['ringbuf_drops']}`)."
-        ),
-        (
-            f"- **Verifier & JIT Footprint**: `veristat_available={env['veristat_available']}`, "
-            f"**`{pillar1_prog_stats['total_xlated_insns']:,}` total xlated BPF insns** "
-            f"(`{pillar1_prog_stats['total_bytes_xlated']:,} B`), "
-            f"**`{pillar1_prog_stats['total_bytes_jited']:,} B` {render_context['arch_label']} "
-            f"JIT**, **`{pillar1_prog_stats['total_prog_bytes_memlock']:,} B` prog memlock**."
-        ),
-        "",
-        (
-            "### 2.1 Per-Hook Runtime Cost — Full 7-Layer `mock_server` Workload "
-            "(Sorted by `Δrun_time_ns`)"
-        ),
-        "",
-        (
-            f"| BPF Program | Type | `Δrun_cnt` | `Δrun_time_ns` | `avg_run_ns` | "
-            f"CPU% ({core_label}) | `xlated` Insns | `jited` (B) |"
-        ),
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for row in pillar1_active_programs[:20]:
-        lines.append(
-            f"| `{_md_safe(row['name'])}` | `{_md_safe(row['type'])}` | `{row['delta_run_cnt']:,}` | "
-            f"`{row['delta_run_time_ns']:,}` | **`{row['avg_run_ns']:.1f}`** | "
-            f"`{row['cpu_pct_all_cores']:.4f}%` | `{row['xlated_insns']:,}` | "
-            f"`{row['bytes_jited']:,}` |"
-        )
-    lines.append("")
-    lines.extend(_render_pillar1_rated_hooks(pillar3_report, core_label))
-    lines.extend(_render_pillar1_maps_table(pillar1_report, anchors, ringbuf_label))
-    return lines
-
-
-def _render_pillar2_section(
-    report: SlaReport,
-    anchors: dict[str, str],
-) -> list[str]:
-    pillar2_report = report["pillar2_kretprobe_nmissed"]
-    pre_baseline = pillar2_report["pre_fix_observed_baseline"]
-    lines = [
-        (
-            "## 3. Pillar 2 — High-Concurrency Blocking Socket "
-            "`kretprobe` Instance Pool (`nmissed`) Audit"
-        ),
-        "",
-        (
-            f"- **Collector**: [`run_pillar2_kretprobe_nmissed_audit`]({anchors['bench_p2']}) — "
-            f"pre-fix `{pre_baseline['concurrent_blocking_sockets']}` sockets missed "
-            f"**`{pre_baseline['silent_missed_returns']}` returns** "
-            f"(`maxactive={pre_baseline['default_maxactive']}`)."
-        ),
-        (
-            f"- **Remediation**: [`kray_attach_kernel_program`]({anchors['sweeper_kret']}) "
-            f"invoked from [`tracer_daemon.c`]({anchors['daemon_attach']}) registers tracefs "
-            f"`kprobe_events` with explicit `r2048:`."
-        ),
-        "",
-        "### 3.2 Post-Fix Empirical Verification (`kprobe_profile` + `bpftool` Entry/Return Parity)",
-        "",
-        (
-            "| Concurrent Blocking Sockets | Configured `maxactive` | "
-            "`kprobe_profile` `Δnmissed` (All 7 Probes) | "
-            "`tcp_recvmsg` Entry / Return (`bpftool`) | "
-            "`tcp_sendmsg` Entry / Return (`bpftool`) | "
-            "Post-Exit `kprobe_events` Leftovers |"
-        ),
-        "| :---: | :---: | :---: | :---: | :---: | :---: |",
-    ]
-    for run in pillar2_report["post_fix_runs"]:
-        crosscheck_counts = run["bpftool_crosscheck"]
-        lines.append(
-            f"| **`{run['concurrent_blocking_sockets']}`** "
-            f"(`{run['handled']}/{run['concurrent_blocking_sockets']}` OK) | "
-            f"`r{run['configured_maxactive']}` | **`{run['total_delta_nmissed']}`** | "
-            f"`{crosscheck_counts['kprobe__tcp_recvmsg_delta']}` / "
-            f"`{crosscheck_counts['kretprobe__tcp_recvmsg_delta']}` "
-            f"(diff `{crosscheck_counts['tcp_recvmsg_entry_ret_diff']}`) | "
-            f"`{crosscheck_counts['kprobe__tcp_sendmsg_delta']}` / "
-            f"`{crosscheck_counts['kretprobe__tcp_sendmsg_delta']}` "
-            f"(diff `{crosscheck_counts['tcp_sendmsg_entry_ret_diff']}`) | "
-            f"`{run['leftover_kprobe_events_after_exit']}` |"
-        )
-    lines.extend(["", "---", ""])
-    return lines
-
-
-def _render_pillar3_ababab_section(
-    pillar3_report: dict[str, Any],
-    core_label: str,
-) -> list[str]:
-    pillar3_summary = pillar3_report["ababab_summary"]
-    pillar3_deltas = pillar3_summary["deltas"]
-    lines = [
-        (
-            f"### 4.2 6-Round Interleaved `ABABAB` Comparison at "
-            f"`{pillar3_report['rated_sla_rps']:,} RPS` "
-            f"(`OFF, ON, OFF, ON, OFF, ON`, Warmup Discarded)"
-        ),
-        "",
-        (
-            "| Metric (Open-Loop Coordinated Omission Corrected) | "
-            "`OFF` Median (3 rounds) | `ON` Median (3 rounds) | "
-            "`Δ` Absolute (ms) | `Δ` Relative (%) |"
-        ),
-        "| :--- | ---: | ---: | ---: | ---: |",
-    ]
-    for label, key in _ABABAB_TABLE_ROWS:
-        delta = pillar3_deltas[key]
-        lines.append(
-            f"| {label} | `{pillar3_summary['off'][key]['median']:.3f}` | "
-            f"`{pillar3_summary['on'][key]['median']:.3f}` | "
-            f"**`{delta['delta_median_ms']:+.3f}`** | "
-            f"`{_format_pct_delta(delta['delta_median_pct'])}` |"
-        )
-    lines.extend(
-        [
-            "",
-            "#### Per-Round Raw `ABABAB` Telemetry",
-            "",
-            (
-                f"| Round | Mode | Requests | Achieved RPS | `p50` (ms) | `p99` (ms) | "
-                f"`p99.9` (ms) | RFC 5481 PDV `p99` (ms) | RFC 8239 IPDV `p99` (ms) | "
-                f"BPF CPU% ({core_label}) | RingBuf Drops |"
-            ),
-            "| :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ]
-    )
-    for round_row in pillar3_report["ababab_rounds"]:
-        lines.append(
-            f"| `R{_md_safe(round_row['round'])}` | **`{_md_safe(round_row['mode'])}`** | "
-            f"`{round_row['total_ok']:,}` | `{round_row['achieved_rps']:,.1f}` | "
-            f"`{round_row['intended_p50_ms']:.3f}` | `{round_row['intended_p99_ms']:.3f}` | "
-            f"`{round_row['intended_p999_ms']:.3f}` | "
-            f"`{round_row['rfc5481_pdv_p99_ms']:.3f}` | "
-            f"`{round_row['rfc8239_ipdv_p99_ms']:.3f}` | "
-            f"`{round_row['bpf_cpu_pct_all_cores']:.3f}%` | `{round_row['ringbuf_drops']}` |"
-        )
-    lines.extend(["", "---", ""])
-    return lines
-
-
-def _render_pillar3_section(
-    report: SlaReport,
-    anchors: dict[str, str],
-    render_context: dict[str, Any],
-) -> list[str]:
-    pillar3_report = report["pillar3_openloop_sla"]
-    core_label = render_context["core_label"]
-    ringbuf_label = render_context["ringbuf_label"]
-    lines = [
-        (
-            "## 4. Pillar 3 — Open-Loop (Coordinated Omission Corrected) "
-            "Zero-Drop RPS & ABABAB `Δp99.9`"
-        ),
-        "",
-        (
-            f"- **Methodology ([`run_pillar3_openloop_sla`]({anchors['bench_p3']}))**: "
-            f"Open-loop C pacer against [`drop_cnt_map`]({anchors['common_drop']})."
-        ),
-        "",
-        (
-            f"### 4.1 Stepped Open-Loop Zero-Drop RPS Sweep "
-            f"(`{ringbuf_label}` RingBuf, All "
-            f"{render_context['pillar3_total_programs']} BPF Hooks Attached)"
-        ),
-        "",
-        (
-            f"| Target RPS | Achieved RPS | `p50` (ms) | `p99` (ms) | `p99.9` (ms) | "
-            f"RFC 5481 PDV `p99` (ms) | BPF CPU% ({core_label}) | BPF CPU% (1-core) | "
-            f"`drop_cnt_map` | RSS (MiB) |"
-        ),
-        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for tier in pillar3_report["sweep_tiers"]:
-        lines.append(
-            f"| `{tier['target_rps']:,}` | `{tier['achieved_rps']:,.1f}` | "
-            f"`{tier['intended_p50_ms']:.3f}` | `{tier['intended_p99_ms']:.3f}` | "
-            f"`{tier['intended_p999_ms']:.3f}` | `{tier['rfc5481_pdv_p99_ms']:.3f}` | "
-            f"`{tier['bpf_cpu_pct_all_cores']:.3f}%` | "
-            f"`{tier['bpf_cpu_pct_single_core']:.3f}%` | "
-            f"**`{tier['ringbuf_drops']}`** | `{tier['daemon_vm_rss_kb'] / 1024:.2f}` |"
-        )
-    lines.extend(
-        [
-            "",
-            (
-                f"- **Maximum Zero-Drop RPS**: **`{pillar3_report['max_zero_drop_rps']:,} RPS`** "
-                f"(`drop_cnt_map == 0`, `errors == 0`, `dropped_samples == 0`).  "
-            ),
-            (
-                f"- **Rated SLA Tier Selected for ABABAB**: "
-                f"**`{pillar3_report['rated_sla_rps']:,} RPS`**."
-            ),
-            "",
-        ]
-    )
-    lines.extend(_render_pillar3_ababab_section(pillar3_report, core_label))
-    return lines
-
-
-def _render_footer_section(report: SlaReport, render_context: dict[str, Any]) -> list[str]:
-    env = report["environment"]
-    guard = report["sysctl_guard"]
-    return [
-        "## 5. Reproducibility, Cleanup Guarantee & Scope Boundaries",
-        "",
-        (
-            f"1. **Reproduce on `{render_context['host_label']}` from macOS host**: "
-            f"`kray bench --remote`"
-        ),
-        (
-            f"2. **Kernel Hygiene Proof**: Pre-run "
-            f"`kernel.bpf_stats_enabled = {_md_safe(guard['pre_run_bpf_stats_enabled'])}` ➔ "
-            f"restored post-run **`{_md_safe(guard['post_run_bpf_stats_enabled'])}`**."
-        ),
-        (
-            f"3. **Explicit Limits**: Measurements are captured on a "
-            f"{render_context['ncpus']}-vCPU {render_context['arch_label']} host "
-            f"(`{_md_safe(env['kernel_release'])}`, loopback `XDP_FLAGS_SKB_MODE`)."
-        ),
-        "",
-    ]
-
-
 def render_markdown_scorecard(
     report: SlaReport,
     *,
@@ -698,21 +383,19 @@ def render_markdown_scorecard(
     render_context = _derive_report_context(report)
     lines: list[str] = []
     lines.extend(_render_executive_section(report, resolved_anchors, render_context))
-    lines.extend(_render_pillar1_section(report, resolved_anchors, render_context))
-    lines.extend(_render_pillar2_section(report, resolved_anchors))
-    lines.extend(_render_pillar3_section(report, resolved_anchors, render_context))
-    lines.extend(_render_footer_section(report, render_context))
+    lines.extend(render_pillar1_section(report, resolved_anchors, render_context, _md_safe))
+    lines.extend(render_pillar2_section(report, resolved_anchors))
+    lines.extend(render_pillar3_section(report, resolved_anchors, render_context, _md_safe))
+    lines.extend(render_footer_section(report, render_context, _md_safe))
     return "\n".join(lines)
 
 
 # ======== 노트 ========
 # 1 순수 프레젠테이션 앵커 주입(디스크 읽기·머신 절대경로 제거)
-#   설명: 렌더러 내부에서 로컬 저장소 소스를 동기 읽기해 file:///Users/... 경로를 박아 넣던 부작용을
-#   제거하고 상대 경로 또는 호출자 주입 anchors/base_url을 사용한다.
-#   관련: kray/sla/runner.py, kray_sla_benchmark.py, backlog/drafts/draft-2, test_property_and_regression.py
+#   설명: 렌더러 내부에서 로컬 저장소 소스를 동기 읽기해 file:///Users/... 경로를 박아 넣던 부작용을 제거하고 상대 경로 또는 호출자 주입 anchors/base_url을 사용한다.
+#   관련: kray/sla/runner.py, kray/sla/scorecard_sections.py, test_property_and_regression.py
 #   개념: 엔터프라이즈 애플리케이션 아키텍처 패턴(Separated Presentation), ISO/IEC/IEEE 42010
 # 2 리포트 데이터 기반 동적 판정 및 환경 메트릭 계산
-#   설명: 하드코딩된 '54 progs', '4-core', '4 MiB', '4-vCPU ARM64 VM', 무조건 '| PASS |'를 제거하고
-#   report에서 계산된 ncpus·total_progs·ringbuf·memlock(<256 MiB)·ABABAB 유효성으로 판정한다.
-#   관련: kray/sla/openloop_stats.py, kray/sla/pillars.py, test_advanced_quality.py
+#   설명: report에서 계산된 ncpus·total_progs·ringbuf·memlock(<256 MiB)·ABABAB 유효성으로 판정하고 Pillar 1~3 세부 표 렌더링은 scorecard_sections.py에 위임한다.
+#   관련: kray/sla/openloop_stats.py, kray/sla/scorecard_sections.py, test_advanced_quality.py
 #   개념: 소프트웨어 아키텍처 The Hard Parts(Connascence of Meaning)

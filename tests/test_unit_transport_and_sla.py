@@ -253,11 +253,75 @@ class TestTransportCacheStore(unittest.TestCase):
             self.assertEqual(fp[2], len("hello world"))
             self.assertIsNone(cs.compute_file_fingerprint(base / "missing.txt"))
 
+            # Disk cache pruning bounds file count and byte budget inside kray_cache_uid*
+            prune_dir = base / "kray_cache_uid999"
+            self.assertTrue(cs.ensure_private_dir(prune_dir))
+            old_f = prune_dir / "old.json"
+            new_f = prune_dir / "new.json"
+            hidden_f = prune_dir / ".hidden"
+            old_f.write_text("123456", encoding="utf-8")
+            os.utime(old_f, (1000, 1000))
+            new_f.write_text("abcdef", encoding="utf-8")
+            os.utime(new_f, (2000, 2000))
+            hidden_f.write_text("keep", encoding="utf-8")
+            with mock.patch.object(cs, "_MAX_DISK_CACHE_FILES", 1), mock.patch.object(
+                cs, "_MAX_DISK_CACHE_TOTAL_BYTES", 1024
+            ):
+                cs._prune_disk_cache_dir(prune_dir)
+            self.assertFalse(old_f.exists())
+            self.assertTrue(new_f.exists())
+            self.assertTrue(hidden_f.exists())
+            with mock.patch.object(cs, "_MAX_DISK_CACHE_FILES", 10), mock.patch.object(
+                cs, "_MAX_DISK_CACHE_TOTAL_BYTES", 2
+            ):
+                cs._prune_disk_cache_dir(prune_dir)
+            self.assertFalse(new_f.exists())
+
             d1 = cs.cache_digest(("a", 1))
             d2 = cs.cache_digest(("a", 2))
             self.assertEqual(len(d1), 32)
             self.assertEqual(d1, cs.cache_digest(("a", 1)))
             self.assertNotEqual(d1, d2)
+
+    def test_normalize_darwin_root_alias_cross_platform(self) -> None:
+        """Exercise _normalize_darwin_root_alias across darwin/linux, root/non-root, and OSError paths."""
+        var_parts = ("/", "var", "folders", "x")
+        tmp_parts = ("/", "tmp", "kray")
+        etc_parts = ("/", "etc", "hosts")
+        with mock.patch.object(cs.sys, "platform", "linux"):
+            self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
+
+        root_link_stat = mock.MagicMock(st_mode=stat.S_IFLNK | 0o777, st_uid=0)
+        non_root_stat = mock.MagicMock(st_mode=stat.S_IFLNK | 0o777, st_uid=1000)
+        dir_stat = mock.MagicMock(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        with mock.patch.object(cs.sys, "platform", "darwin"):
+            self.assertEqual(cs._normalize_darwin_root_alias(("/",)), ("/",))
+            self.assertEqual(cs._normalize_darwin_root_alias(("rel", "var")), ("rel", "var"))
+            self.assertEqual(cs._normalize_darwin_root_alias(etc_parts), etc_parts)
+            with (
+                mock.patch.object(cs.os, "lstat", return_value=root_link_stat),
+                mock.patch.object(cs.os, "readlink", return_value="private/var"),
+            ):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), ("/", "private", "var", "folders", "x"))
+            with (
+                mock.patch.object(cs.os, "lstat", return_value=root_link_stat),
+                mock.patch.object(cs.os, "readlink", return_value="private/tmp"),
+            ):
+                self.assertEqual(cs._normalize_darwin_root_alias(tmp_parts), ("/", "private", "tmp", "kray"))
+            with (
+                mock.patch.object(cs.os, "lstat", return_value=non_root_stat),
+                mock.patch.object(cs.os, "readlink", return_value="private/var"),
+            ):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
+            with mock.patch.object(cs.os, "lstat", return_value=dir_stat):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
+            with (
+                mock.patch.object(cs.os, "lstat", return_value=root_link_stat),
+                mock.patch.object(cs.os, "readlink", return_value="other/var"),
+            ):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
+            with mock.patch.object(cs.os, "lstat", side_effect=OSError("no alias")):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
 
 
 class TestTransportCliPolicySafeRegexAndSsh(unittest.TestCase):
@@ -491,10 +555,10 @@ class TestTransportCliPolicySafeRegexAndSsh(unittest.TestCase):
             self.assertIn(name, exported)
 
         self.assertEqual(stx.quote_remote_arg("hello world"), "'hello world'")
-        self.assertEqual(stx.remote_cd_prefix(""), "cd ~/ebpf-wire-to-code-tracer")
-        self.assertEqual(stx.remote_cd_prefix("/opt/kray"), "cd /opt/kray")
-        self.assertEqual(stx.remote_cd_prefix("~/work/dir"), "cd ~/work/dir")
-        self.assertEqual(stx.remote_cd_prefix("sub/dir"), "cd ~/sub/dir")
+        self.assertEqual(stx.remote_cd_prefix(""), "cd -- ~/ebpf-wire-to-code-tracer")
+        self.assertEqual(stx.remote_cd_prefix("/opt/kray"), "cd -- /opt/kray")
+        self.assertEqual(stx.remote_cd_prefix("~/work/dir"), "cd -- ~/work/dir")
+        self.assertEqual(stx.remote_cd_prefix("sub/dir"), "cd -- ~/sub/dir")
 
         cmd = stx.build_remote_ssh_command("uname -a", host="target-vm")
         self.assertEqual(cmd[0], "ssh")
@@ -567,6 +631,7 @@ class TestTransportProcessRunner(unittest.TestCase):
                 ["sudo", "-n", "kill", "-0", "--", "777"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                timeout=5.0,
                 check=False,
             )
         with mock.patch.object(pr.subprocess, "run", return_value=mock.MagicMock(returncode=1)):
@@ -582,13 +647,18 @@ class TestTransportProcessRunner(unittest.TestCase):
         proc.poll.return_value = None
         proc.wait.return_value = 0
         proc.stdin, proc.stdout, proc.stderr = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
-        with mock.patch.object(pr.os, "kill") as mock_kill:
+        with (
+            mock.patch.object(pr.os, "kill") as mock_kill,
+            mock.patch.object(pr.time, "monotonic", side_effect=[0.0, 2.0]),
+            mock.patch.object(pr.time, "sleep"),
+        ):
             pr.stop_process_safely(proc, use_sudo=False, inner_pid=200, timeout_sec=2.0)
         self.assertEqual(
             mock_kill.call_args_list,
             [
                 mock.call(200, signal.SIGINT),
                 mock.call(100, signal.SIGTERM),
+                mock.call(200, 0),
                 mock.call(200, 0),
                 mock.call(200, signal.SIGKILL),
             ],
@@ -632,9 +702,12 @@ class TestTransportProcessRunner(unittest.TestCase):
         proc_sudo = mock.MagicMock(pid=500, stdin=None, stdout=None, stderr=None)
         proc_sudo.poll.return_value = None
         proc_sudo.wait.return_value = 0
-        with mock.patch.object(pr.os, "geteuid", return_value=1000), mock.patch.object(
-            pr.subprocess, "run", return_value=mock.MagicMock(returncode=0)
-        ) as mock_run:
+        with (
+            mock.patch.object(pr.os, "geteuid", return_value=1000),
+            mock.patch.object(pr.subprocess, "run", return_value=mock.MagicMock(returncode=0)) as mock_run,
+            mock.patch.object(pr.time, "monotonic", side_effect=[0.0, 2.0]),
+            mock.patch.object(pr.time, "sleep"),
+        ):
             pr.stop_process_safely(proc_sudo, use_sudo=True, inner_pid=501)
         cmds = [call.args[0] for call in mock_run.call_args_list]
         self.assertEqual(
@@ -642,6 +715,7 @@ class TestTransportProcessRunner(unittest.TestCase):
             [
                 ["sudo", "-n", "kill", "-INT", "--", "501"],
                 ["sudo", "-n", "kill", "-INT", "--", "500"],
+                ["sudo", "-n", "kill", "-0", "--", "501"],
                 ["sudo", "-n", "kill", "-0", "--", "501"],
                 ["sudo", "-n", "kill", "-KILL", "--", "501"],
             ],
@@ -1623,9 +1697,7 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
         self.assertEqual(meta2["libbpf_version"], "unknown")
         self.assertEqual(meta2["bpf_jit_enable"], "custom")
 
-    def test_harness_runner_and_all_three_pillars(self) -> None:
-        """Hermetic mocked unit tests covering harness_runner.py and all 3 pillars in pillars.py."""
-        # 1) harness_runner.wait_for_port: immediate, retry after OSError, timeout RuntimeError
+    def _assert_harness_runner_basics(self) -> None:
         fake_conn = mock.MagicMock()
         fake_conn.__enter__.return_value = fake_conn
         with (
@@ -1644,7 +1716,6 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
         ):
             hr.wait_for_port(18081, timeout_sec=5.0)
         self.assertIn("18081", str(ctx_wp.exception))
-
         with (
             mock.patch.object(hr.time, "monotonic", side_effect=[10.0, 10.0]),
             mock.patch.object(hr.socket, "create_connection") as mock_cc_eq,
@@ -1653,7 +1724,6 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
             hr.wait_for_port(18081, timeout_sec=0.0)
         mock_cc_eq.assert_not_called()
 
-        # 2) harness_runner.wait_for_daemon_ready: early exit, poll->ready filtering before_prog_ids, exact deadline
         exited = mock.MagicMock(returncode=1)
         exited.poll.return_value = 1
         exited.stderr = io.StringIO("btf missing")
@@ -1677,7 +1747,7 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
             hr.wait_for_daemon_ready(running, set(), timeout_sec=0.0)
         running.poll.assert_called()
 
-        # 3) harness_runner.compile_c_harnesses & run_openloop (including default conns=32)
+    def _assert_compile_harnesses_and_openloop_bva(self) -> None:
         with tempfile.TemporaryDirectory(prefix="kray_hr_") as td:
             bdir = Path(td)
             with mock.patch.object(hr, "run_command") as mock_rc:
@@ -1691,7 +1761,6 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
             self.assertIn("-fno-omit-frame-pointer", mock_rc.call_args_list[0].args[0])
             self.assertIn("-lm", mock_rc.call_args_list[1].args[0])
 
-            # Reject non-0700 build_dir and pre-created C-source symlink (CWE-59)
             loose_bdir = bdir / "loose_bdir"
             loose_bdir.mkdir(mode=0o755)
             os.chmod(str(loose_bdir), 0o755)
@@ -1710,15 +1779,28 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
             with mock.patch.object(hr, "run_command", return_value='{"achieved_rps": 123.4}\n') as mock_ol:
                 res_def = hr.run_openloop(gen_b, 18089, 100.0, 2.0)
                 res_cl = hr.run_openloop(gen_b, 18089, 100.0, 2.0, conns=4, path="/p", close_per_req=True)
-            self.assertEqual(res_def["achieved_rps"], 123.4)
-            self.assertEqual(res_cl["achieved_rps"], 123.4)
+            self.assertEqual((res_def["achieved_rps"], res_cl["achieved_rps"]), (123.4, 123.4))
             def_argv = mock_ol.call_args_list[0].args[0]
             self.assertEqual(def_argv[def_argv.index("--conns") + 1], "32")
             self.assertNotIn("--close", mock_ol.call_args_list[0].args[0])
             self.assertIn("--close", mock_ol.call_args_list[1].args[0])
             self.assertEqual(mock_ol.call_args_list[0].kwargs["timeout"], 32.0)
 
-            # Reject CRLF smuggling, >384B C stack over-read path, non-slash, whitespace, NUL
+            with mock.patch.object(hr, "run_command", return_value='{"achieved_rps": 1.0}\n'):
+                self.assertEqual(hr.run_openloop(gen_b, 1, 1_000_000.0, 3600.0, conns=1)["achieved_rps"], 1.0)
+                self.assertEqual(hr.run_openloop(gen_b, 65535, 0.5, 0.5, conns=256)["achieved_rps"], 1.0)
+            for bad_kwargs in (
+                {"port": 0}, {"port": 65536}, {"port": True},
+                {"conns": 0}, {"conns": 257}, {"conns": True},
+                {"rps": 0.0}, {"rps": -1.0}, {"rps": 1_000_001.0}, {"rps": float("nan")}, {"rps": float("inf")},
+                {"duration_sec": 0.0}, {"duration_sec": -1.0}, {"duration_sec": 3601.0},
+                {"duration_sec": float("nan")}, {"duration_sec": float("inf")},
+            ):
+                kw = {"port": 18089, "rps": 100.0, "duration_sec": 2.0, "conns": 8}
+                kw.update(bad_kwargs)
+                with self.assertRaises(ValueError, msg=repr(bad_kwargs)):
+                    hr.run_openloop(gen_b, **kw)
+
             self.assertEqual(hr._validate_openloop_path("/" + ("a" * 384)), "/" + ("a" * 384))
             for bad_path in (
                 "",
@@ -1731,7 +1813,52 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=bad_path):
                     hr.run_openloop(gen_b, 18089, 100.0, 2.0, path=bad_path)
 
-        # 4) pillars.OpenLoopSlaConfig default, _require_daemon_process, _summarize_bpf_maps, _run_veristat, sockets
+    class _FakeBlockingConn:
+        def __init__(self, recv_val: bytes = b"GET / HTTP/1.1\r\n\r\n") -> None:
+            self.recv_val = recv_val
+            self.sent: list[bytes] = []
+            self.closed = False
+            self.timeout: float | None = None
+
+        def settimeout(self, t: float) -> None:
+            self.timeout = t
+
+        def recv(self, _n: int) -> bytes:
+            return self.recv_val
+
+        def sendall(self, data: bytes) -> None:
+            self.sent.append(data)
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _FakeBlockingListen:
+        def __init__(self, conns: list[Any]) -> None:
+            self._conns = iter(conns)
+            self.backlog: int | None = None
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def setsockopt(self, *_a: Any) -> None:
+            return None
+
+        def settimeout(self, _t: float) -> None:
+            return None
+
+        def bind(self, _addr: Any) -> None:
+            return None
+
+        def listen(self, backlog: int) -> None:
+            self.backlog = backlog
+
+        def accept(self) -> tuple[Any, tuple[str, int]]:
+            return next(self._conns), ("127.0.0.1", 50000)
+
+    def _assert_pillar_helpers_and_blocking_sockets(self) -> None:
         self.assertEqual(
             sla_pillars.OpenLoopSlaConfig(
                 srv_bin=Path("/s"), gen_bin=Path("/g"), ncpus=4, tiers=(100,), sweep_duration_sec=1.0, ababab_duration_sec=1.0
@@ -1755,9 +1882,7 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
                 {"id": 2, "name": "__bpf_rb_events", "type": "ringbuf", "max_entries": 1048576, "bytes_memlock": 1052672},
             ]
         )
-        self.assertEqual(rows[0]["name"], "__bpf_rb_events")
-        self.assertEqual(tot_mem, 1056768)
-        self.assertEqual(rb_info["max_entries_bytes"], 1048576)
+        self.assertEqual((rows[0]["name"], tot_mem, rb_info["max_entries_bytes"]), ("__bpf_rb_events", 1056768, 1048576))
 
         with mock.patch.object(sla_pillars.shutil, "which", return_value=None):
             self.assertIsNone(sla_pillars._run_veristat_if_available())
@@ -1779,55 +1904,12 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
         sla_pillars._close_sockets_quietly([bad_sock])
         bad_sock.close.assert_called_once()
 
-        # Direct hermetic fake-socket test of _drive_blocking_sockets (happy path, listen backlog, & barrier abort)
-        class _FakeConn:
-            def __init__(self, recv_val: bytes = b"GET / HTTP/1.1\r\n\r\n") -> None:
-                self.recv_val = recv_val
-                self.sent: list[bytes] = []
-                self.closed = False
-                self.timeout: float | None = None
-
-            def settimeout(self, t: float) -> None:
-                self.timeout = t
-
-            def recv(self, _n: int) -> bytes:
-                return self.recv_val
-
-            def sendall(self, data: bytes) -> None:
-                self.sent.append(data)
-
-            def close(self) -> None:
-                self.closed = True
-
-        class _FakeListen:
-            def __init__(self, conns: list[_FakeConn]) -> None:
-                self._conns = iter(conns)
-                self.backlog: int | None = None
-
-            def __enter__(self) -> Any:
-                return self
-
-            def __exit__(self, *_a: object) -> None:
-                return None
-
-            def setsockopt(self, *_a: Any) -> None:
-                return None
-
-            def settimeout(self, _t: float) -> None:
-                return None
-
-            def bind(self, _addr: Any) -> None:
-                return None
-
-            def listen(self, backlog: int) -> None:
-                self.backlog = backlog
-
-            def accept(self) -> tuple[_FakeConn, tuple[str, int]]:
-                return next(self._conns), ("127.0.0.1", 50000)
-
-        srv_conns = [_FakeConn(), _FakeConn()]
-        cli_conns = [_FakeConn(b"HTTP/1.1 200 OK\r\n\r\nOK"), _FakeConn(b"HTTP/1.1 200 OK\r\n\r\nOK")]
-        fake_listen = _FakeListen(srv_conns)
+        srv_conns = [self._FakeBlockingConn(), self._FakeBlockingConn()]
+        cli_conns = [
+            self._FakeBlockingConn(b"HTTP/1.1 200 OK\r\n\r\nOK"),
+            self._FakeBlockingConn(b"HTTP/1.1 200 OK\r\n\r\nOK"),
+        ]
+        fake_listen = self._FakeBlockingListen(srv_conns)
         with (
             mock.patch.object(sla_pillars.socket, "socket", return_value=fake_listen),
             mock.patch.object(sla_pillars.socket, "create_connection", side_effect=cli_conns),
@@ -1837,68 +1919,74 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
         self.assertEqual(fake_listen.backlog, 256)
         self.assertTrue(all(c.closed for c in (*srv_conns, *cli_conns)))
         self.assertTrue(all(b"200 OK" in b"".join(c.sent) for c in srv_conns))
-
         with (
-            mock.patch.object(sla_pillars.socket, "socket", return_value=_FakeListen([])),
+            mock.patch.object(sla_pillars.socket, "socket", return_value=self._FakeBlockingListen([])),
             mock.patch.object(sla_pillars.socket, "create_connection", side_effect=OSError("refused")),
             self.assertRaises(OSError),
         ):
             sla_pillars._drive_blocking_sockets(18082, 1)
 
-        # 5) Pillar 1: single missing binary raises RuntimeError; mocked happy path checks conns=4 & exact MiB rounding
+    @staticmethod
+    def _make_fake_managed_cls() -> type[Any]:
+        class _FakeManaged:
+            def __init__(self, argv: Any = None, *_a: Any, **_kw: Any) -> None:
+                self.argv = argv
+                self.process = mock.MagicMock()
+                self.inner_pid: int | None = None
+                self.stopped = False
+
+            def __enter__(self) -> Any:
+                return self
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+            def stop(self) -> None:
+                self.stopped = True
+
+        return _FakeManaged
+
+    @staticmethod
+    def _sample_pillar_metrics() -> tuple[dict[str, Any], dict[str, Any]]:
+        fake_prog_deltas = {
+            "total_progs": 2,
+            "active_progs": 1,
+            "sum_delta_run_cnt": 50,
+            "total_bpf_cpu_pct_all_cores": 0.5,
+            "total_bpf_cpu_pct_single_core": 2.0,
+            "total_prog_bytes_memlock": 7_500_000,
+            "programs": [{"name": f"h{i}", "delta_run_cnt": 1} for i in range(15)],
+        }
+        fake_gen: dict[str, Any] = {
+            "achieved_rps": 150.0,
+            "total_ok": 750,
+            "errors": 0,
+            "dropped_samples": 0,
+            "intended_p50_ms": 0.2,
+            "intended_p95_ms": 0.4,
+            "intended_p99_ms": 0.5,
+            "intended_p999_ms": 0.6,
+            "service_p50_ms": 0.1,
+            "service_p99_ms": 0.2,
+            "service_p999_ms": 0.3,
+            "schedule_lag_p99_ms": 0.05,
+            "rfc5481_pdv_p99_ms": 0.3,
+            "rfc5481_pdv_p999_ms": 0.4,
+            "rfc8239_ipdv_p99_ms": 0.1,
+        }
+        return fake_prog_deltas, fake_gen
+
+    def _assert_pillar1_and_pillar2(self, fake_managed_cls: type[Any], fake_prog_deltas: dict[str, Any], fake_gen: dict[str, Any]) -> None:
         with tempfile.TemporaryDirectory(prefix="kray_p1_") as p1td:
             p1_root = Path(p1td)
             (p1_root / "mock_server").write_bytes(b"x")
             with mock.patch.object(sla_pillars, "ROOT_DIR", p1_root), self.assertRaises(RuntimeError):
                 sla_pillars.run_pillar1_bpf_profiling(p1_root / "gen", 4)
             (p1_root / "tracer_daemon").write_bytes(b"y")
-
-            class _FakeManaged:
-                def __init__(self, argv: Any = None, *_a: Any, **_kw: Any) -> None:
-                    self.argv = argv
-                    self.process = mock.MagicMock()
-                    self.inner_pid: int | None = None
-                    self.stopped = False
-
-                def __enter__(self) -> Any:
-                    return self
-
-                def __exit__(self, *_a: object) -> None:
-                    return None
-
-                def stop(self) -> None:
-                    self.stopped = True
-
-            fake_prog_deltas = {
-                "total_progs": 2,
-                "active_progs": 1,
-                "sum_delta_run_cnt": 50,
-                "total_bpf_cpu_pct_all_cores": 0.5,
-                "total_bpf_cpu_pct_single_core": 2.0,
-                "total_prog_bytes_memlock": 7_500_000,
-                "programs": [{"name": f"h{i}", "delta_run_cnt": 1} for i in range(15)],
-            }
-            fake_gen: dict[str, Any] = {
-                "achieved_rps": 150.0,
-                "total_ok": 750,
-                "errors": 0,
-                "dropped_samples": 0,
-                "intended_p50_ms": 0.2,
-                "intended_p95_ms": 0.4,
-                "intended_p99_ms": 0.5,
-                "intended_p999_ms": 0.6,
-                "service_p50_ms": 0.1,
-                "service_p99_ms": 0.2,
-                "service_p999_ms": 0.3,
-                "schedule_lag_p99_ms": 0.05,
-                "rfc5481_pdv_p99_ms": 0.3,
-                "rfc5481_pdv_p999_ms": 0.4,
-                "rfc8239_ipdv_p99_ms": 0.1,
-            }
             with contextlib.ExitStack() as stack:
                 stack.enter_context(mock.patch.object(sla_pillars, "ROOT_DIR", p1_root))
-                stack.enter_context(mock.patch.object(sla_pillars, "ManagedSubprocess", _FakeManaged))
-                stack.enter_context(mock.patch.object(sla_pillars, "_daemon_managed", lambda argv: _FakeManaged(argv)))
+                stack.enter_context(mock.patch.object(sla_pillars, "ManagedSubprocess", fake_managed_cls))
+                stack.enter_context(mock.patch.object(sla_pillars, "_daemon_managed", lambda argv: fake_managed_cls(argv)))
                 stack.enter_context(mock.patch.object(sla_pillars, "wait_for_port"))
                 stack.enter_context(mock.patch.object(sla_pillars, "clear_pinned_cfg"))
                 stack.enter_context(mock.patch.object(sla_pillars, "bpftool_json", return_value=[{"id": 1}]))
@@ -1919,14 +2007,9 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
                 stack.enter_context(mock.patch.object(sla_pillars, "_run_veristat_if_available", return_value=None))
                 with contextlib.redirect_stdout(io.StringIO()):
                     p1_rep = sla_pillars.run_pillar1_bpf_profiling(p1_root / "gen", 4)
-            self.assertEqual(mock_p1_ol.call_args_list[0].kwargs["conns"], 4)
-            self.assertEqual(mock_p1_ol.call_args_list[1].kwargs["conns"], 4)
-            self.assertEqual(p1_rep["ringbuf_drops"], 3)
-            self.assertEqual(p1_rep["total_bpf_bytes_memlock"], 15_000_000)
-            self.assertEqual(p1_rep["total_bpf_memlock_mib"], 14.31)
-            self.assertEqual(p1_rep["daemon_pid"], 4242)
+            self.assertEqual((mock_p1_ol.call_args_list[0].kwargs["conns"], mock_p1_ol.call_args_list[1].kwargs["conns"]), (4, 4))
+            self.assertEqual((p1_rep["ringbuf_drops"], p1_rep["total_bpf_bytes_memlock"], p1_rep["total_bpf_memlock_mib"], p1_rep["daemon_pid"]), (3, 15_000_000, 14.31, 4242))
 
-        # 6) Pillar 2: _collect_pillar2_deltas (defaults & non-matching line), baseline constants, empty/full crosscheck
         maxactive, tot_m, prof_d, by_name = sla_pillars._collect_pillar2_deltas(
             ["not_a_kprobe_line", "r2048:kprobes/kray_rp_42_tcp_recvmsg tcp_recvmsg", "r10:kprobes/other_ev tcp_sendmsg"],
             {},
@@ -1936,9 +2019,7 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
             daemon_pid=42,
         )
         self.assertEqual((maxactive, tot_m, by_name["kprobe__tcp_recvmsg"], by_name["kretprobe__tcp_recvmsg"]), (2048, 3, 25, 0))
-        self.assertEqual(prof_d[0]["func"], "tcp_recvmsg")
-        self.assertEqual(prof_d[0]["delta_nhit"], 35)
-        self.assertEqual(prof_d[0]["delta_nmissed"], 3)
+        self.assertEqual((prof_d[0]["func"], prof_d[0]["delta_nhit"], prof_d[0]["delta_nmissed"]), ("tcp_recvmsg", 35, 3))
         ma_zero, _, _, _ = sla_pillars._collect_pillar2_deltas(["not_matching"], {}, {}, {}, {}, daemon_pid=None)
         self.assertEqual(ma_zero, 0)
         ma_nopid, _, _, _ = sla_pillars._collect_pillar2_deltas(
@@ -1980,11 +2061,10 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
                 with mock.patch.object(sla_pillars, "_run_single_pillar2_level", return_value=_p2_run(*bad_args)):
                     self.assertFalse(sla_pillars.run_pillar2_kretprobe_nmissed_audit([16])["all_zero_nmissed"], bad_args)
 
-        # Direct _run_single_pillar2_level (empty by_name exercises all 4 default-0 keys)
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(sla_pillars, "clear_pinned_cfg"))
             stack.enter_context(mock.patch.object(sla_pillars, "bpftool_json", return_value=[]))
-            stack.enter_context(mock.patch.object(sla_pillars, "_daemon_managed", lambda argv: _FakeManaged(argv)))
+            stack.enter_context(mock.patch.object(sla_pillars, "_daemon_managed", lambda argv: fake_managed_cls(argv)))
             stack.enter_context(mock.patch.object(sla_pillars, "wait_for_daemon_ready", return_value=[{"id": 5}]))
             stack.enter_context(mock.patch.object(sla_pillars, "find_daemon_pid", return_value=77))
             stack.enter_context(
@@ -2019,17 +2099,16 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
         )
         self.assertEqual(p2_single["leftover_kprobe_events_after_exit"], 0)
 
-        # 7) Pillar 3: _run_on_window (duration+30, warmup_sec==0 vs >0), _run_pillar3_sweep (omitted dropped_samples & 3 terms),
-        #    _run_pillar3_ababab (rated_sla_rps=1 / 0+tiers / 0+empty tiers), run_pillar3_openloop_sla fallback_rps
+    def _assert_pillar3_sweep_and_ababab(self, fake_managed_cls: type[Any], fake_prog_deltas: dict[str, Any], fake_gen: dict[str, Any]) -> None:
         cfg_p3 = sla_pillars.OpenLoopSlaConfig(
             srv_bin=Path("/srv"), gen_bin=Path("/gen"), ncpus=4, tiers=(100, 200, 300, 400),
             sweep_duration_sec=1.0, ababab_duration_sec=1.0, conns=4,
         )
         captured_argvs: list[list[str]] = []
 
-        def _cap_daemon(argv: list[str]) -> _FakeManaged:
+        def _cap_daemon(argv: list[str]) -> Any:
             captured_argvs.append(list(argv))
-            return _FakeManaged(argv)
+            return fake_managed_cls(argv)
 
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(sla_pillars, "clear_pinned_cfg"))
@@ -2047,22 +2126,19 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
             g_res, p_res, w_drops, w_mem = sla_pillars._run_on_window(cfg_p3, 18089, 100.0, 1.0, warmup_sec=0.5)
             sla_pillars._run_on_window(cfg_p3, 18089, 100.0, 1.0, warmup_sec=0.0)
         self.assertEqual((mock_ol_w.call_count, w_drops, w_mem["vm_rss_kb"]), (3, 3, 100))
-        self.assertEqual(captured_argvs[0][-1], "31")
-        self.assertEqual(p_res["total_progs"], 2)
-        self.assertEqual(g_res["total_ok"], 750)
+        self.assertEqual((captured_argvs[0][-1], p_res["total_progs"], g_res["total_ok"]), ("31", 2, 750))
 
         fake_gen_no_drop = {k: v for k, v in fake_gen.items() if k != "dropped_samples"}
         sweep_windows = [
-            (dict(fake_gen_no_drop, errors=0), fake_prog_deltas, 0, {"vm_rss_kb": 100}),  # ALL clean + omitted dropped_samples -> True
-            (dict(fake_gen, errors=0, dropped_samples=0), fake_prog_deltas, 1, {"vm_rss_kb": 100}),  # tier_drops=1 -> False
-            (dict(fake_gen, errors=1, dropped_samples=0), fake_prog_deltas, 0, {"vm_rss_kb": 100}),  # errors=1 -> False
-            (dict(fake_gen, errors=0, dropped_samples=1), fake_prog_deltas, 0, {"vm_rss_kb": 100}),  # dropped_samples=1 -> False
+            (dict(fake_gen_no_drop, errors=0), fake_prog_deltas, 0, {"vm_rss_kb": 100}),
+            (dict(fake_gen, errors=0, dropped_samples=0), fake_prog_deltas, 1, {"vm_rss_kb": 100}),
+            (dict(fake_gen, errors=1, dropped_samples=0), fake_prog_deltas, 0, {"vm_rss_kb": 100}),
+            (dict(fake_gen, errors=0, dropped_samples=1), fake_prog_deltas, 0, {"vm_rss_kb": 100}),
         ]
         with mock.patch.object(sla_pillars, "_run_on_window", side_effect=sweep_windows):
             sw = sla_pillars._run_pillar3_sweep(cfg_p3, 18089)
         self.assertEqual([row["zero_drop"] for row in sw], [True, False, False, False])
-        self.assertEqual(sw[0]["dropped_samples"], 0)
-        self.assertEqual(len(sw[0]["top_hooks"]), 12)
+        self.assertEqual((sw[0]["dropped_samples"], len(sw[0]["top_hooks"])), (0, 12))
 
         with (
             mock.patch.object(sla_pillars, "run_openloop", return_value=fake_gen_no_drop),
@@ -2077,16 +2153,14 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
         self.assertEqual([r["mode"] for r in ab_rounds], ["OFF", "ON", "OFF", "ON", "OFF", "ON"])
         self.assertEqual([r["round"] for r in ab_rounds], [1, 2, 3, 4, 5, 6])
         self.assertEqual((ab_rounds[0]["dropped_samples"], ab_rounds[0]["ringbuf_drops"], ab_rounds[1]["dropped_samples"]), (0, 0, 0))
-        self.assertEqual(mock_on.call_args_list[0].args[2], 100.0)
-        self.assertEqual(mock_on.call_args_list[4].args[2], 1.0)
-        self.assertEqual(mock_on.call_args_list[8].args[2], 100.0)
+        self.assertEqual((mock_on.call_args_list[0].args[2], mock_on.call_args_list[4].args[2], mock_on.call_args_list[8].args[2]), (100.0, 1.0, 100.0))
         self.assertEqual(len(ab_one), 6)
         self.assertIs(ab_snap, fake_prog_deltas)
 
         with self.assertRaises(TypeError):
             sla_pillars.run_pillar3_openloop_sla({"not": "config"})  # type: ignore[arg-type]
         with (
-            mock.patch.object(sla_pillars, "ManagedSubprocess", _FakeManaged),
+            mock.patch.object(sla_pillars, "ManagedSubprocess", fake_managed_cls),
             mock.patch.object(sla_pillars, "wait_for_port"),
             mock.patch.object(sla_pillars, "_run_pillar3_sweep", return_value=sw[:1]),
             mock.patch.object(sla_pillars, "_run_pillar3_ababab", return_value=(ab_rounds, fake_prog_deltas)),
@@ -2094,18 +2168,27 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
             p3_rep = sla_pillars.run_pillar3_openloop_sla(cfg_p3)
         self.assertEqual((p3_rep["max_zero_drop_rps"], p3_rep["rated_sla_rps"]), (100, 100))
         self.assertTrue(p3_rep["ababab_summary"]["sla_zero_drop"])
-        # Fallback_rps path when sweep_results is empty (non-empty tiers -> tiers[0]; empty tiers -> 0)
         cfg_fb = sla_pillars.OpenLoopSlaConfig(
             srv_bin=Path("/srv"), gen_bin=Path("/gen"), ncpus=4, tiers=(250, 500), sweep_duration_sec=1.0, ababab_duration_sec=1.0
         )
         with (
-            mock.patch.object(sla_pillars, "ManagedSubprocess", _FakeManaged),
+            mock.patch.object(sla_pillars, "ManagedSubprocess", fake_managed_cls),
             mock.patch.object(sla_pillars, "wait_for_port"),
             mock.patch.object(sla_pillars, "_run_pillar3_sweep", return_value=[]),
             mock.patch.object(sla_pillars, "_run_pillar3_ababab", return_value=(ab_rounds, fake_prog_deltas)),
         ):
             self.assertEqual(sla_pillars.run_pillar3_openloop_sla(cfg_fb)["max_zero_drop_rps"], 250)
             self.assertEqual(sla_pillars.run_pillar3_openloop_sla(cfg_empty_tiers)["max_zero_drop_rps"], 0)
+
+    def test_harness_runner_and_all_three_pillars(self) -> None:
+        """Hermetic mocked unit tests covering harness_runner.py and all 3 pillars in pillars.py."""
+        self._assert_harness_runner_basics()
+        self._assert_compile_harnesses_and_openloop_bva()
+        self._assert_pillar_helpers_and_blocking_sockets()
+        fake_managed_cls = self._make_fake_managed_cls()
+        fake_prog_deltas, fake_gen = self._sample_pillar_metrics()
+        self._assert_pillar1_and_pillar2(fake_managed_cls, fake_prog_deltas, fake_gen)
+        self._assert_pillar3_sweep_and_ababab(fake_managed_cls, fake_prog_deltas, fake_gen)
 
 
 if __name__ == "__main__":

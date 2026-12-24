@@ -236,7 +236,7 @@ def _build_protocol_matrix() -> dict[str, dict[str, Any]]:
                 "uretprobe:libssl.so:SSL_write",
             ],
             "kernel_source": "user-space libssl.so OpenSSL boundary",
-            "status": "VERIFIED",
+            "status": "OPTIONAL_UPROBE",
         },
     }
 
@@ -262,6 +262,7 @@ def discover_ports_and_protocols() -> dict[str, Any]:
         "target_kernel": TARGET_KERNEL_RELEASE,
         "port_protocol_inventory": {
             "total_ports_scanned": 65536,
+            "active_endpoint_count": len(discovered_ports),
             "active_endpoints": discovered_ports,
             "port_ranges": port_ranges,
             "protocols": _build_protocol_matrix(),

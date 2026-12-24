@@ -25,7 +25,7 @@
 ```
 
 - **코어 이주(CPU Migration) 패널티**: 이전 실행 코어(`prev_cpu_id`)와 새 코어(`target_cpu_id`)가 다르면 L1/L2 캐시 라인이 무효화됩니다.
-- **자기 관측 오염 방지**: `bpf_ringbuf_submit()`이 사용자 공간 데몬을 깨울 때 `sched_waking`이 데몬으로 `req_id`를 넘기지 않도록, [`sched_waking`](../../progs/tracer_l6_sched.bpf.c#L155-L188)은 8바이트 `comm` 접두사(`"kray-dae"` / `"tracer_d"`)로 데몬을 명시 제외하고 16바이트 `comm` 일치(`same_comm`)로 대상 스레드를 판별합니다.
+- **자기 관측 오염 방지**: `bpf_ringbuf_submit()`이 사용자 공간 데몬을 깨울 때 `sched_waking`이 데몬으로 `req_id`를 넘기지 않도록, [`sched_waking`](../../progs/tracer_l6_sched.bpf.c#L118-L133)은 8바이트 `comm` 접두사(`"kray-dae"` / `"tracer_d"`)로 데몬을 명시 제외하고 16바이트 `comm` 일치(`same_comm`)로 대상 스레드를 판별합니다.
 
 ---
 

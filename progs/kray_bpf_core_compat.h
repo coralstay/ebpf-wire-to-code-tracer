@@ -10,6 +10,22 @@
 #define barrier() asm volatile("" ::: "memory")
 #endif
 
+#ifndef KRAY_KERNEL_VERSION
+#define KRAY_KERNEL_VERSION(a, b, c) (((a) << 16) + ((b) << 8) + ((c) > 255 ? 255 : (c)))
+#endif
+
+#if defined(KRAY_BPF_CORE) && defined(__bpf__)
+extern int LINUX_KERNEL_VERSION __kconfig;
+
+struct trace_event_raw_kfree_skb___kray {
+    const void *rx_sk;
+} __attribute__((preserve_access_index));
+
+struct trace_event_raw_kfree_skb___reason {
+    u32 reason;
+} __attribute__((preserve_access_index));
+#endif
+
 /*
  * Stable ABI layout for tracepoint tcp:tcp_retransmit_skb across Linux 5.8..6.18+:
  * Linux 5.14-6.8 emitted `struct trace_event_raw_tcp_event_sk_skb`, while Linux 6.9+

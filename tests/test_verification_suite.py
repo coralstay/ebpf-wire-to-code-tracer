@@ -20,11 +20,11 @@
 test_verification_suite.py — 24-Suite Master Integration & Architectural Verifier
 ================================================================================
 Authoritative References & Standards:
-  - Rocky Linux 9.8 aarch64 Kernel BTF: [rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/)
-  - Upstream BPF Selftests: [selftests/bpf](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/local/upstream-kernel-bpf-docs/selftests/)
-  - Libbpf CO-RE Templates: [libbpf-bootstrap](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/ref/oss/oss_libbpf_bootstrap/examples/c/)
-  - Production Incident Hardening: [ebpf-production-postmortems-and-arm64-limits.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
-  - Unified Technical Specification: [README.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+  - Rocky Linux 9.8 aarch64 Kernel BTF: ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/
+  - Upstream BPF Selftests: ref/local/upstream-kernel-bpf-docs/selftests/
+  - Libbpf CO-RE Templates: ref/oss/oss_libbpf_bootstrap/examples/c/
+  - Production Incident Hardening: ref/PRODUCTION_EBPF_POSTMORTEMS.md
+  - Unified Technical Specification: README.md
 
 Strictly validates TEST-01 through TEST-24 and all 45 Pre-Implementation Design Audit Invariants
 specified against Rocky Linux 9.8 (5.14.0-687.10.1.el9_8.0.1.aarch64) references.
@@ -119,19 +119,24 @@ def _import_tracer_agent():
     return tracer_agent
 
 
+def _collect_local_progs_source(path: Path, seen: set[Path], chunks: list[str]) -> None:
+    resolved = path.resolve()
+    if resolved in seen or not resolved.is_file():
+        return
+    seen.add(resolved)
+    text = resolved.read_text(encoding="utf-8")
+    chunks.append(text)
+    for match in re.finditer(r'^\s*#include\s+"([^"]+)"', text, re.MULTILINE):
+        inc_rel = match.group(1)
+        candidate = (ROOT_DIR / inc_rel) if inc_rel.startswith("progs/") else (resolved.parent / inc_rel)
+        if candidate.resolve().parent == (ROOT_DIR / "progs").resolve():
+            _collect_local_progs_source(candidate, seen, chunks)
+
+
 def _read_kernel_c_full_source() -> str:
-    """Read progs/tracer_kernel.c and expand #include \"progs/...\" and sibling progs/*.h headers."""
-    raw = KERNEL_C_PATH.read_text(encoding="utf-8")
-    chunks = [raw]
-    for m in re.finditer(r'^\s*#include\s+"(progs/[^"]+)"', raw, re.MULTILINE):
-        inc_p = ROOT_DIR / m.group(1)
-        if inc_p.exists():
-            sub_txt = inc_p.read_text(encoding="utf-8")
-            chunks.append(sub_txt)
-            for sm in re.finditer(r'^\s*#include\s+"(kray_[^"]+\.h)"', sub_txt, re.MULTILINE):
-                sub_h = inc_p.parent / sm.group(1)
-                if sub_h.exists():
-                    chunks.append(sub_h.read_text(encoding="utf-8"))
+    """Read progs/tracer_kernel.c and recursively expand sibling progs/*.h and progs/*.bpf.c files."""
+    chunks: list[str] = []
+    _collect_local_progs_source(KERNEL_C_PATH, set(), chunks)
     return "\n".join(chunks)
 
 
@@ -1167,8 +1172,7 @@ def test_12_seven_layer_precompute_matrix_and_multiproto_port_discovery(tmp_path
 KERNEL_SIM_LIB = ROOT_DIR / ("libtracer_kernel_sim.dylib" if sys.platform == "darwin" else "libtracer_kernel_sim.so")
 
 
-class SimKrayEvent(ctypes.Structure):
-    _pack_ = 1
+class SimKrayEvent(ctypes.LittleEndianStructure):
     _fields_ = [
         ("req_id", ctypes.c_uint64),
         ("ip", ctypes.c_uint64),
@@ -1451,149 +1455,254 @@ def _drain_sim_events(lib, tracer_agent):
 # ==============================================================================
 # ADV-TEST-01: Native User-Space Emulation of tracer_kernel.c C Hooks
 # ==============================================================================
-def test_adv_01_native_c_kernel_hook_emulation():
-    """
-    ADV-TEST-01: Execute actual C hook functions compiled from tracer_kernel.c:
-    - Focus Area 1: BPF_PERCPU_ARRAY zero_ctx_map & zero_ring_map read-only template integrity
-      and per-CPU isolation against in-place mutation poisoning
-    - Focus Area 2: bpf_map_update_elem / lookup capacity limits (max_entries, -E2BIG),
-      true LRU eviction vs FIFO round-robin, and BPF_F_NO_EXIST (-EEXIST) / BPF_EXIST (-ENOENT) flags
-    - Focus Area 3: Unified End-to-End Wire-to-Code pipeline wrapper -> RequestCorrelator -> Symbolicator
-    - Real sys_enter_futex -> sched_waking -> sched_wakeup -> sched_switch lock_wait_ns without map-poking
-    - 0-byte ACK non-overwrite when consumed == 0
-    - sk_wait_data() delayed binding in kretprobe__tcp_recvmsg
-    - [uprobes] trampoline IP restoration via fn_entry_ip[depth]
-    - sys_exit_write non-deletion vs kretprobe__tcp_sendmsg context cleanup
-    """
-    _ensure_mock_binaries_built()
-    tracer_agent = _import_tracer_agent()
-    lib = _get_kernel_sim_lib()
-
-    # Focus Area 1: Verify per-CPU template poisoning detection & per-CPU slot isolation
-    poison_rc = lib.sim_test_percpu_template_poisoning(0, 3)
-    assert poison_rc == 0, f"Per-CPU template poisoning falsification failed with rc={poison_rc}"
-
-    # Focus Area 2: Verify BPF map capacity (max_entries, -E2BIG), true LRU, and BPF_F_NO_EXIST / BPF_EXIST flags
-    map_rc = lib.sim_test_map_capacity_and_flags()
-    assert map_rc == 0, f"BPF map capacity & flags falsification failed with rc={map_rc}"
-
+def _adv_01_verify_core_wire_to_code_hooks(lib, tracer_agent, saddr: int, daddr: int, dport: int) -> None:
+    sport = 52100
     lib.sim_reset_all()
     lib.sim_configure_runtime(5000, 8080, 1, 1)
 
-    saddr = 0x0100007F
-    daddr = 0x0100007F
-    sport = 52100
-    dport = 8080
-
-    # 1. Run L2 (XDP + duplicate netif_receive_skb) + L3 (ip_rcv) + L4 (tcp_v4_rcv) with 128B payload
     lib.sim_set_context(5000, 5000, 0)
     lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, sport, dport, 5, 128, 0, 1, 1, 0, 1, 1, 1, 1)
     evs_l2_l4 = _drain_sim_events(lib, tracer_agent)
-    # XDP + netif_receive_skb deduplicated to 1 L2 event, plus L3 ip_rcv and L4 tcp_v4_rcv = 3 events
     assert len(evs_l2_l4) == 3, f"Expected 3 ingress events (L2 dedup + L3 + L4), got {len(evs_l2_l4)}"
     orig_req_id = evs_l2_l4[0].req_id
-    assert orig_req_id != 0
-    assert all(e.req_id == orig_req_id for e in evs_l2_l4)
+    assert orig_req_id != 0 and all(e.req_id == orig_req_id for e in evs_l2_l4)
 
-    # 2. Send a 0-byte pure ACK on the same 4-tuple BEFORE tcp_recvmsg consumes it:
-    #    must NOT mint a new req_id!
     lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, sport, dport, 5, 0, 0, 1, 0, 0, 1, 0, 1, 1)
     ack_evs = _drain_sim_events(lib, tracer_agent)
     assert all(e.req_id == orig_req_id for e in ack_evs), "0-byte ACK overwrote unconsumed req_id!"
 
-    # 3. Consume via kprobe__tcp_recvmsg on acceptor thread (tid=5000)
     lib.sim_set_context(5000, 5000, 0)
     lib.sim_tcp_recvmsg_call(saddr, daddr, sport, dport, 128, 0)
     assert lib.sim_get_tid_req_id(5000) == orig_req_id
-    # 3b. Second recv() on the same socket before tcp_sendmsg (multi-recv header+body / -EAGAIN) must preserve req_id!
     lib.sim_tcp_recvmsg_call(saddr, daddr, sport, dport, 64, 0)
     assert lib.sim_get_tid_req_id(5000) == orig_req_id, "Multi-recv() call wiped active req_id!"
 
-    # 4. Verify sk_wait_data() delayed binding on a second connection (sport=52101)
-    #    where tcp_recvmsg is entered BEFORE the packet arrives!
     lib.sim_set_context(5000, 5001, 1)
     lib.sim_tcp_recvmsg_call(saddr, daddr, 52101, dport, 256, 1)
     delayed_req_id = lib.sim_get_tid_req_id(5001)
     assert delayed_req_id != 0 and delayed_req_id != orig_req_id
 
-    # 5. Continue first request: L5 skb_copy_datagram_iovec + 3 page faults
     lib.sim_set_context(5000, 5000, 0)
     lib.sim_skb_copy_and_faults(128, 3)
-
-    # 6. Hand off from acceptor (tid=5000, cpu=0) to worker (tid=5010, cpu=3)
-    #    via real sys_enter_futex -> sched_waking -> sched_wakeup -> sched_switch!
     lib.sim_sched_waking_and_switch(5000, 5010, 5000, 0, 3, 45000, 20000)
     assert lib.sim_get_tid_req_id(5010) == orig_req_id
 
-    # 7. Nested uprobe/uretprobe on worker (tid=5010) with [uprobes] trampoline IP corruption (0x7fffffffe000)
-    #    AND tcp_sendmsg called INSIDE outer uprobe (depth 0) before outer uretprobe returns!
     lib.sim_set_context(5000, 5010, 3)
-    lib.sim_uprobe_call(0x401140, 0x7FFFFFFFE000, 50000, 1, 0)  # depth 0 entry
-    lib.sim_uprobe_call(0x401280, 0x7FFFFFFFE000, 30000, 1, 1)  # depth 1 entry + return
-    # Trigger Block I/O completing on IRQ thread (tid=9999) while worker is in depth 0
+    lib.sim_uprobe_call(0x401140, 0x7FFFFFFFE000, 50000, 1, 0)
+    lib.sim_uprobe_call(0x401280, 0x7FFFFFFFE000, 30000, 1, 1)
     lib.sim_block_io_lifecycle(259, 4096, 8, 5000, 80000, 9999)
 
-    # 8. Egress pipeline inside depth 0 function, followed by outer uretprobe return + deferred context cleanup
     assert lib.sim_has_active_ctx(5010) == 1
     lib.sim_tcp_egress_pipeline(daddr, saddr, dport, sport, 64, 1)
     assert lib.sim_has_active_ctx(5010) == 1, "kretprobe__tcp_sendmsg must defer active_ctx_map deletion while call_depth > 0"
-    lib.sim_uprobe_call(0x401140, 0x7FFFFFFFE000, 10000, 0, 1)  # depth 0 return triggers deferred cleanup!
+    lib.sim_uprobe_call(0x401140, 0x7FFFFFFFE000, 10000, 0, 1)
     assert lib.sim_has_active_ctx(5010) == 0, "Outermost trace_uprobe_return must clean up deferred active_ctx_map[&tid]"
-
-    # Verify zero_ctx_map and zero_ring_map templates are 100% zero across all CPUs after hook execution
     assert lib.sim_verify_zero_templates_untouched() == 1, "zero_ctx_map or zero_ring_map was mutated in-place!"
 
-    all_evs = evs_l2_l4 + _drain_sim_events(lib, tracer_agent)
-    req1_evs = [e for e in all_evs if e.req_id == orig_req_id]
-    layers_seen = {int(e.layer_type) for e in req1_evs}
-    assert layers_seen == {1, 2, 3, 4, 5, 6}, f"Expected all 6 macro layers from C hooks, got {layers_seen}"
-
-    # Verify real lock_wait_ns (45000 ns) and runq_or_off_cpu_ns (20000 ns) from sys_enter_futex -> sched_switch
+    req1_evs = [e for e in (evs_l2_l4 + _drain_sim_events(lib, tracer_agent)) if e.req_id == orig_req_id]
+    assert {int(e.layer_type) for e in req1_evs} == {1, 2, 3, 4, 5, 6}
     l6_evs = [e for e in req1_evs if e.layer_type == 3 and e.call_depth == 8]
-    assert len(l6_evs) >= 1
     l6_meta = tracer_agent.decode_event_metadata(l6_evs[0])
-    assert l6_meta["lock_wait_ns"] == 45000, f"Expected lock_wait_ns=45000, got {l6_meta['lock_wait_ns']}"
-    assert l6_meta["runq_or_off_cpu_ns"] == 20000, f"Expected runq=20000, got {l6_meta['runq_or_off_cpu_ns']}"
-    assert l6_meta["prev_cpu_id"] == 0 and l6_meta["target_cpu_id"] == 3
-
-    # Verify Egress L3/L4 bit-packed TTL=64 and IHL=20 in decode_event_metadata
+    assert (l6_meta["lock_wait_ns"], l6_meta["runq_or_off_cpu_ns"], l6_meta["prev_cpu_id"], l6_meta["target_cpu_id"]) == (45000, 20000, 0, 3)
     egress_l3_l4 = [e for e in req1_evs if e.layer_type == 6 and e.call_depth in (3, 4)]
     assert len(egress_l3_l4) >= 2
     for eg_ev in egress_l3_l4:
         eg_meta = tracer_agent.decode_event_metadata(eg_ev)
-        assert eg_meta["ttl"] == 64 and eg_meta["ihl_bytes"] == 20 and eg_meta["pkt_len"] == 64
-
-    # Verify uretprobe events restored original entry IPs (0x401140, 0x401280) instead of 0x7FFFFFFFE000
+        assert (eg_meta["ttl"], eg_meta["ihl_bytes"], eg_meta["pkt_len"]) == (64, 20, 64)
     uret_evs = [e for e in req1_evs if e.layer_type == 4 and e.is_return == 1]
-    assert len(uret_evs) == 2
-    assert {e.ip for e in uret_evs} == {0x401140, 0x401280}
+    assert len(uret_evs) == 2 and {e.ip for e in uret_evs} == {0x401140, 0x401280}
 
-    # 8b. Verify 0-byte SYN followed 50ms later by PSH,ACK data packet does NOT drop XDP/L3 or inflate L4 by SYN RTT
     syn_sport = 52199
     lib.sim_set_clock_ns(2_000_000_000)
     lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, syn_sport, dport, 5, 0, 1, 0, 0, 0, 1, 0, 1, 1)
     syn_evs = _drain_sim_events(lib, tracer_agent)
-    assert len(syn_evs) == 3
-    syn_req_id = syn_evs[0].req_id
-    # 50ms later (RTT = 50,000,000 ns), PSH+ACK data packet arrives
     lib.sim_set_clock_ns(2_050_000_000)
     lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, syn_sport, dport, 5, 128, 0, 1, 1, 0, 1, 0, 1, 1)
     data_evs = _drain_sim_events(lib, tracer_agent)
-    assert len(data_evs) == 3, f"Expected all 3 L2/L3/L4 events for PSH+ACK after SYN, got {len(data_evs)}"
-    assert data_evs[0].req_id != syn_req_id, "PSH+ACK after 0-byte SYN reused SYN req_id!"
-    assert data_evs[2].duration_ns < 1_000_000, f"L4 duration inflated by SYN RTT: {data_evs[2].duration_ns}"
+    assert len(syn_evs) == 3 and len(data_evs) == 3
+    assert data_evs[0].req_id != syn_evs[0].req_id and data_evs[2].duration_ns < 1_000_000
 
-    # 9. Focus Area 3: Verify Unified End-to-End Wire-to-Code C Pipeline -> RequestCorrelator -> Symbolicator
+
+def _adv_01_verify_always_on_hist_and_exemplars(lib, tracer_agent, saddr: int, daddr: int, dport: int) -> None:
+    for ns_val, exp_bucket in ((0, 0), (999, 0), (1_000, 1), (1_999, 1), (2_000, 2), (50_000_000, 16), (10**18, 31)):
+        assert lib.sim_latency_bucket(ns_val) == exp_bucket
+
+    lib.sim_reset_all()
+    lib.sim_configure_always_on(1, 15_000_000, 0)
+    for idx in range(40):
+        lib.sim_run_full_wire_to_code_pipeline(
+            10420, 10420, 10425, saddr, daddr, 55000 + idx, dport, 128, 64,
+            0x401100, 0x401200, 0x7F001000, 0x401300, 0x401400, 1,
+        )
+    assert lib.sim_pending_events_count() == 0, "Always-On fast requests must emit 0 RingBuf events"
+    st_fast = SimAlwaysOnStats()
+    lib.sim_get_always_on_stats(ctypes.byref(st_fast))
+    assert st_fast.total_observed >= 400 and st_fast.suppressed_events == st_fast.total_observed
+    assert st_fast.exemplar_emitted == 0 and st_fast.anomaly_emitted == 0
+    for layer_idx in range(7):
+        h = SimLayerHist()
+        lib.sim_get_layer_hist(layer_idx, ctypes.byref(h))
+        assert h.count >= 40 and sum(h.buckets[b] for b in range(32)) == h.count
+
+    lib.sim_run_full_wire_to_code_pipeline(
+        10420, 10420, 10425, saddr, daddr, 55999, dport, 128, 64,
+        0x401100, 0x401200, 0x7F001000, 0x401300, 0x401400, 0,
+    )
+    spike_evs = _drain_sim_events(lib, tracer_agent)
+    assert len(spike_evs) >= 6 and len({e.req_id for e in spike_evs if e.req_id != 0}) == 1
+    assert {4, 6}.issubset({int(e.layer_type) for e in spike_evs})
+    assert any(e.layer_type == 4 and e.ip == 0x401300 and e.duration_ns >= 15_000_000 for e in spike_evs)
+    assert any(e.layer_type in (1, 2, 3) for e in spike_evs), "Missing backfilled pre-spike layers"
+
+    st_mix = SimAlwaysOnStats()
+    lib.sim_get_always_on_stats(ctypes.byref(st_mix))
+    assert st_mix.suppressed_events / float(st_mix.total_observed) >= 0.95
+    assert st_mix.exemplar_emitted == len(spike_evs) and st_mix.anomaly_emitted == 0
+    h_l7 = SimLayerHist()
+    lib.sim_get_layer_hist(6, ctypes.byref(h_l7))
+    assert h_l7.max_ns >= 15_000_000
+
+
+def _adv_01_verify_always_on_anomalies_and_hist_math(lib, tracer_agent, saddr: int, daddr: int, dport: int) -> None:
+    lib.sim_configure_always_on(1, 50_000_000, 0)
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58900, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
+    assert lib.sim_pending_events_count() == 0
+    lib.sim_xdp_rst_packet(saddr, daddr, 58900, dport)
+    rst_ex = _drain_sim_events(lib, tracer_agent)
+    assert len(rst_ex) >= 1 and any((e.flags & tracer_agent.FLAG_TCP_RST) != 0 for e in rst_ex)
+
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58901, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
+    assert lib.sim_pending_events_count() == 0
+    lib.sim_kfree_skb_test(saddr, daddr, 58901, dport, 5, 2)
+    drop_ex = _drain_sim_events(lib, tracer_agent)
+    assert len(drop_ex) >= 1 and any((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in drop_ex)
+
+    st_anom = SimAlwaysOnStats()
+    lib.sim_get_always_on_stats(ctypes.byref(st_anom))
+    assert st_anom.anomaly_emitted == 2
+
+    h_empty = SimLayerHist()
+    assert lib.sim_hist_quantile_us(ctypes.byref(h_empty), 0.50) == 0.0
+    assert lib.sim_hist_quantile_us(ctypes.byref(h_empty), 0.99) == 0.0
+
+    h_b0 = SimLayerHist()
+    h_b0.buckets[0], h_b0.count, h_b0.sum_ns, h_b0.max_ns = 1, 1, 400, 400
+    assert abs(lib.sim_hist_quantile_us(ctypes.byref(h_b0), 0.50) - 0.4) < 1e-6
+    assert abs(lib.sim_hist_quantile_us(ctypes.byref(h_b0), 0.999) - 0.4) < 1e-6
+
+    h_interp = SimLayerHist()
+    h_interp.buckets[1], h_interp.buckets[16], h_interp.count, h_interp.max_ns = 50, 50, 100, 65_000_000
+    q50 = lib.sim_hist_quantile_us(ctypes.byref(h_interp), 0.50)
+    q95 = lib.sim_hist_quantile_us(ctypes.byref(h_interp), 0.95)
+    q99 = lib.sim_hist_quantile_us(ctypes.byref(h_interp), 0.99)
+    q999 = lib.sim_hist_quantile_us(ctypes.byref(h_interp), 0.999)
+    assert abs(q50 - 2.0) < 1e-6 and abs(q95 - 62259.2) < 1e-3 and abs(q99 - 64880.64) < 1e-2
+    assert q50 <= q95 <= q99 <= q999 <= 65000.0
+
+    h_ovf = SimLayerHist()
+    h_ovf.buckets[31], h_ovf.count, h_ovf.max_ns = 1, 1, 2_000_000_000_000
+    assert lib.sim_hist_quantile_us(ctypes.byref(h_ovf), 0.50) >= float(1 << 30)
+    assert lib.sim_hist_quantile_us(ctypes.byref(h_ovf), 0.999) <= 2_000_000_000.0
+
+    percpu_arr = (SimLayerHist * 2)(h_b0, h_interp)
+    h_agg = SimLayerHist()
+    lib.sim_hist_aggregate_percpu(percpu_arr, 2, ctypes.byref(h_agg))
+    assert (h_agg.count, h_agg.buckets[0], h_agg.buckets[1], h_agg.max_ns) == (101, 1, 50, 65_000_000)
+
+    layers_arr = (SimLayerHist * 7)()
+    layers_arr[6] = h_interp
+    json_buf = ctypes.create_string_buffer(4096)
+    assert lib.sim_hist_format_json_line(json_buf, len(json_buf), 15_000_000, ctypes.byref(st_anom), layers_arr) > 0
+    hist_doc = json.loads(json_buf.value.decode("utf-8"))
+    assert hist_doc["type"] == "kernel_histogram" and hist_doc["always_on"] is True
+    assert set(hist_doc["layers"].keys()) == {"L2_DATALINK", "L3_IP", "L4_TRANSPORT", "L4.5_SOCKET", "L5_SYSCALL", "L6_SCHED", "L7_APP"}
+
+
+def _adv_01_verify_always_on_edge_guards(lib, tracer_agent, saddr: int, daddr: int, dport: int) -> None:
+    st_pre_strip = SimAlwaysOnStats()
+    lib.sim_get_always_on_stats(ctypes.byref(st_pre_strip))
+    lib.sim_set_context(10420, 10425, 0)
+    lib.sim_emit_l7_stripped_event(0xDEAD1234, 0x7F002000, 200_000)
+    assert lib.sim_pending_events_count() == 0
+    st_post_strip = SimAlwaysOnStats()
+    lib.sim_get_always_on_stats(ctypes.byref(st_post_strip))
+    assert st_post_strip.anomaly_emitted == st_pre_strip.anomaly_emitted
+    assert st_post_strip.suppressed_events == st_pre_strip.suppressed_events + 1
+
+    lib.sim_configure_runtime(5000, 8080, 1, 1)
+    lib.sim_configure_always_on(1, 15_000_000, 0)
+    lib.sim_set_context(5000, 5000, 0)
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58910, dport, 5, 128, 0, 1, 1, 0, 1, 0, 1, 1)
+    lib.sim_tcp_recvmsg_call(saddr, daddr, 58910, dport, 128, 0)
+    eg_req_id = lib.sim_get_tid_req_id(5000)
+    lib.sim_uprobe_call(0x401300, 0x7FFFFFFFE000, 20_000_000, 1, 1)
+    assert lib.sim_has_req_exemplar(eg_req_id) == 1
+    lib.sim_tcp_egress_pipeline(daddr, saddr, dport, 58910, 64, 0)
+    assert lib.sim_has_req_exemplar(eg_req_id) == 0
+    _drain_sim_events(lib, tracer_agent)
+
+    lib.sim_configure_always_on(1, 50_000_000, 0x08)
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58920, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
+    lib.sim_xdp_rst_packet(saddr, daddr, 58920, dport)
+    assert lib.sim_pending_events_count() == 0
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58921, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
+    lib.sim_kfree_skb_test(saddr, daddr, 58921, dport, 5, 2)
+    drop_only_ex = _drain_sim_events(lib, tracer_agent)
+    assert len(drop_only_ex) >= 1 and any((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in drop_only_ex)
+
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58922, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
+    lib.sim_kfree_skb_test(saddr, daddr, 58922, dport, 97, 2)
+    assert lib.sim_pending_events_count() == 0
+    lib.sim_kfree_skb_test(saddr, daddr, 58922, dport, 11, 2)
+    real_drop_ex = _drain_sim_events(lib, tracer_agent)
+    assert len(real_drop_ex) >= 1 and any((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in real_drop_ex)
+
+    lib.sim_reset_all()
+    lib.sim_configure_runtime(6100, 18089, 1, 1)
+    lib.sim_configure_always_on(1, 10_000_000, 0)
+    lib.sim_set_context(6100, 6100, 0)
+    lib.sim_set_clock_ns(2_000_000_000)
+    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 44970, 18089, 5, 96, 0, 1, 1, 0, 0, 0, 1, 1)
+    lib.sim_set_clock_ns(2_000_020_000)
+    lib.sim_tcp_recvmsg_call(saddr, daddr, 44970, 18089, 96, 0)
+    lib.sim_set_clock_ns(2_000_025_000)
+    lib.sim_skb_copy_and_faults(96, 0)
+    assert lib.sim_pending_events_count() == 0
+    lib.sim_set_clock_ns(2_030_025_000)
+    lib.sim_tcp_egress_pipeline(daddr, saddr, 18089, 44970, 128, 0)
+    app_gap_evs = _drain_sim_events(lib, tracer_agent)
+    ingress_backfills = [e for e in app_gap_evs if e.layer_type in (2, 3)]
+    assert any(e.layer_type == 3 and e.call_depth == 5 for e in ingress_backfills)
+    assert all(e.src_port == 44970 and e.dst_port == 18089 for e in ingress_backfills)
+    h_sock, h_app = SimLayerHist(), SimLayerHist()
+    lib.sim_get_layer_hist(3, ctypes.byref(h_sock))
+    lib.sim_get_layer_hist(6, ctypes.byref(h_app))
+    assert h_sock.max_ns < 5_000_000 and h_app.max_ns >= 25_000_000
+    assert lib.sim_verify_zero_templates_untouched() == 1
+    lib.sim_configure_always_on(0, 0, 0)
+    lib.sim_reset_all()
+
+
+def test_adv_01_native_c_kernel_hook_emulation():
+    """ADV-TEST-01: Execute actual C hook functions compiled from tracer_kernel.c."""
+    _ensure_mock_binaries_built()
+    tracer_agent = _import_tracer_agent()
+    lib = _get_kernel_sim_lib()
+
+    assert lib.sim_test_percpu_template_poisoning(0, 3) == 0
+    assert lib.sim_test_map_capacity_and_flags() == 0
+
+    saddr, daddr, dport = 0x0100007F, 0x0100007F, 8080
+    _adv_01_verify_core_wire_to_code_hooks(lib, tracer_agent, saddr, daddr, dport)
+
     e2e_res = tracer_agent.run_c_harness_wire_to_code_pipeline(
         binary_path=str(MOCK_SERVER_BIN),
         lib_path=str(LIBCRYPTO_SO),
         port=8080,
         fast_mode=False,
     )
-    assert e2e_res["trace_count"] == 1
-    assert e2e_res["zero_templates_untouched"] is True
-    assert e2e_res["layers_seen"] == [1, 2, 3, 4, 5, 6]
-    assert e2e_res["osi_sublayers_seen"] == [2, 3, 4, 5, 6, 7, 8]
+    assert e2e_res["trace_count"] == 1 and e2e_res["zero_templates_untouched"] is True
+    assert e2e_res["layers_seen"] == [1, 2, 3, 4, 5, 6] and e2e_res["osi_sublayers_seen"] == [2, 3, 4, 5, 6, 7, 8]
     sym_fns = e2e_res["symbolicated_functions"]
     assert len(sym_fns) == 5
     assert sym_fns[0]["symbol_or_probe"] == "parse_http_request" and sym_fns[0]["stripped"] is False
@@ -1603,209 +1712,9 @@ def test_adv_01_native_c_kernel_hook_emulation():
     assert abs(sym_fns[3]["on_cpu_ms"] - 17.250) < 0.01 and abs(sym_fns[3]["off_cpu_ms"] - 4.275) < 0.01
     assert sym_fns[4]["symbol_or_probe"] == "format_http_response"
 
-    # 10. Focus Area 4: Always-On In-Kernel log2 Latency Histogram & Tail/Anomaly Exemplar Gate (DRAFT-3)
-    # 10a. Verify O(1) log2(us) bucket boundaries
-    assert lib.sim_latency_bucket(0) == 0
-    assert lib.sim_latency_bucket(999) == 0
-    assert lib.sim_latency_bucket(1_000) == 1
-    assert lib.sim_latency_bucket(1_999) == 1
-    assert lib.sim_latency_bucket(2_000) == 2
-    assert lib.sim_latency_bucket(50_000_000) == 16
-    assert lib.sim_latency_bucket(10**18) == 31
-
-    # 10b. Verify 40 fast requests (<15ms) produce 0 RingBuf events while populating all 7 layer histograms,
-    #      and 1 slow spike request (>=15ms) triggers Exemplar emission with multi-layer causal backfill.
-    lib.sim_reset_all()
-    lib.sim_configure_always_on(1, 15_000_000, 0)  # 15 ms tail threshold, default anomaly flags
-
-    for idx in range(40):
-        lib.sim_run_full_wire_to_code_pipeline(
-            10420, 10420, 10425,
-            saddr, daddr, 55000 + idx, dport,
-            128, 64,
-            0x401100, 0x401200, 0x7F001000, 0x401300, 0x401400,
-            1,  # fast_mode=1 (~3.5 ms total < 15 ms)
-        )
-
-    assert lib.sim_pending_events_count() == 0, "Always-On fast requests must emit 0 RingBuf events"
-    st_fast = SimAlwaysOnStats()
-    lib.sim_get_always_on_stats(ctypes.byref(st_fast))
-    assert st_fast.total_observed >= 400
-    assert st_fast.suppressed_events == st_fast.total_observed
-    assert st_fast.exemplar_emitted == 0
-    assert st_fast.anomaly_emitted == 0
-
-    for layer_idx in range(7):
-        h = SimLayerHist()
-        lib.sim_get_layer_hist(layer_idx, ctypes.byref(h))
-        assert h.count >= 40, f"Expected >= 40 histogram samples for layer_idx={layer_idx}, got {h.count}"
-        assert sum(h.buckets[b] for b in range(32)) == h.count
-
-    # Inject 1 slow spike request (fast_mode=0 -> ~26.5ms total, execute_storage_query ~21.5ms >= 15ms)
-    lib.sim_run_full_wire_to_code_pipeline(
-        10420, 10420, 10425,
-        saddr, daddr, 55999, dport,
-        128, 64,
-        0x401100, 0x401200, 0x7F001000, 0x401300, 0x401400,
-        0,  # fast_mode=0 (tail spike!)
-    )
-    spike_evs = _drain_sim_events(lib, tracer_agent)
-    assert len(spike_evs) >= 6, f"Expected multi-layer backfilled Exemplar events, got {len(spike_evs)}"
-    spike_req_ids = {e.req_id for e in spike_evs if e.req_id != 0}
-    assert len(spike_req_ids) == 1, f"Exemplar events should correlate to 1 spike req_id, got {spike_req_ids}"
-    spike_layers = {int(e.layer_type) for e in spike_evs}
-    assert 4 in spike_layers and 6 in spike_layers, f"Missing L7/Egress in Exemplar: {spike_layers}"
-    assert any(e.layer_type == 4 and e.ip == 0x401300 and e.duration_ns >= 15_000_000 for e in spike_evs)
-    # Causal backfill must include earlier ingress/socket/sched stages prior to the L7 spike
-    assert any(e.layer_type in (1, 2, 3) for e in spike_evs), "Missing backfilled pre-spike layers"
-
-    st_mix = SimAlwaysOnStats()
-    lib.sim_get_always_on_stats(ctypes.byref(st_mix))
-    sup_ratio = st_mix.suppressed_events / float(st_mix.total_observed)
-    assert sup_ratio >= 0.95, f"Expected >= 95% RingBuf suppression under 40 fast + 1 slow, got {sup_ratio * 100:.2f}%"
-    assert st_mix.exemplar_emitted == len(spike_evs)
-    assert st_mix.anomaly_emitted == 0
-
-    h_l7 = SimLayerHist()
-    lib.sim_get_layer_hist(6, ctypes.byref(h_l7))
-    assert h_l7.max_ns >= 15_000_000
-
-    # 10c. Verify Anomaly Bypass (TCP RST 0x02 & SKB Drop 0x08 bypass a strict 50ms latency threshold)
-    lib.sim_configure_always_on(1, 50_000_000, 0)
-    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58900, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
-    assert lib.sim_pending_events_count() == 0, "Fast pre-RST ingress must remain suppressed under 50ms threshold"
-    lib.sim_xdp_rst_packet(saddr, daddr, 58900, dport)
-    rst_ex = _drain_sim_events(lib, tracer_agent)
-    assert len(rst_ex) >= 1 and any((e.flags & tracer_agent.FLAG_TCP_RST) != 0 for e in rst_ex)
-
-    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58901, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
-    assert lib.sim_pending_events_count() == 0, "Fast pre-DROP ingress must remain suppressed under 50ms threshold"
-    lib.sim_kfree_skb_test(saddr, daddr, 58901, dport, 5, 2)
-    drop_ex = _drain_sim_events(lib, tracer_agent)
-    assert len(drop_ex) >= 1 and any((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in drop_ex)
-
-    st_anom = SimAlwaysOnStats()
-    lib.sim_get_always_on_stats(ctypes.byref(st_anom))
-    assert st_anom.anomaly_emitted == 2, f"Expected 2 anomaly bypass events (RST+DROP), got {st_anom.anomaly_emitted}"
-
-    # 10d. Verify daemon_hist.h pure-C quantile interpolation, per-CPU aggregation, and JSON formatting
-    h_empty = SimLayerHist()
-    assert lib.sim_hist_quantile_us(ctypes.byref(h_empty), 0.50) == 0.0
-    assert lib.sim_hist_quantile_us(ctypes.byref(h_empty), 0.99) == 0.0
-
-    h_b0 = SimLayerHist()
-    h_b0.buckets[0] = 1
-    h_b0.count = 1
-    h_b0.sum_ns = 400
-    h_b0.max_ns = 400  # 0.4 us (<1 us bucket clamped to max_us)
-    assert abs(lib.sim_hist_quantile_us(ctypes.byref(h_b0), 0.50) - 0.4) < 1e-6
-    assert abs(lib.sim_hist_quantile_us(ctypes.byref(h_b0), 0.999) - 0.4) < 1e-6
-
-    h_interp = SimLayerHist()
-    h_interp.buckets[1] = 50   # [1, 2) us
-    h_interp.buckets[16] = 50  # [32768, 65536) us
-    h_interp.count = 100
-    h_interp.max_ns = 65_000_000  # 65,000 us
-    q50 = lib.sim_hist_quantile_us(ctypes.byref(h_interp), 0.50)
-    q95 = lib.sim_hist_quantile_us(ctypes.byref(h_interp), 0.95)
-    q99 = lib.sim_hist_quantile_us(ctypes.byref(h_interp), 0.99)
-    q999 = lib.sim_hist_quantile_us(ctypes.byref(h_interp), 0.999)
-    assert abs(q50 - 2.0) < 1e-6 and abs(q95 - 62259.2) < 1e-3 and abs(q99 - 64880.64) < 1e-2
-    assert q50 <= q95 <= q99 <= q999 <= 65000.0
-
-    h_ovf = SimLayerHist()
-    h_ovf.buckets[31] = 1
-    h_ovf.count = 1
-    h_ovf.max_ns = 2_000_000_000_000  # 2e9 us (>= 2^30 us)
-    assert lib.sim_hist_quantile_us(ctypes.byref(h_ovf), 0.50) >= float(1 << 30)
-    assert lib.sim_hist_quantile_us(ctypes.byref(h_ovf), 0.999) <= 2_000_000_000.0
-
-    percpu_arr = (SimLayerHist * 2)(h_b0, h_interp)
-    h_agg = SimLayerHist()
-    lib.sim_hist_aggregate_percpu(percpu_arr, 2, ctypes.byref(h_agg))
-    assert h_agg.count == 101 and h_agg.buckets[0] == 1 and h_agg.buckets[1] == 50 and h_agg.max_ns == 65_000_000
-
-    layers_arr = (SimLayerHist * 7)()
-    layers_arr[6] = h_interp
-    json_buf = ctypes.create_string_buffer(4096)
-    n_json = lib.sim_hist_format_json_line(json_buf, len(json_buf), 15_000_000, ctypes.byref(st_anom), layers_arr)
-    assert n_json > 0
-    hist_doc = json.loads(json_buf.value.decode("utf-8"))
-    assert hist_doc["type"] == "kernel_histogram" and hist_doc["always_on"] is True
-    assert set(hist_doc["layers"].keys()) == {"L2_DATALINK", "L3_IP", "L4_TRANSPORT", "L4.5_SOCKET", "L5_SYSCALL", "L6_SCHED", "L7_APP"}
-
-    # 10e. L7 FLAG_STRIPPED_SYMBOL (0x02) must NOT falsely trigger TCP RST anomaly bypass
-    st_pre_strip = SimAlwaysOnStats()
-    lib.sim_get_always_on_stats(ctypes.byref(st_pre_strip))
-    lib.sim_set_context(10420, 10425, 0)
-    lib.sim_emit_l7_stripped_event(0xDEAD1234, 0x7F002000, 200_000)  # 200 us < 50 ms
-    assert lib.sim_pending_events_count() == 0, "Fast L7 FLAG_STRIPPED_SYMBOL event falsely bypassed Always-On gate!"
-    st_post_strip = SimAlwaysOnStats()
-    lib.sim_get_always_on_stats(ctypes.byref(st_post_strip))
-    assert st_post_strip.anomaly_emitted == st_pre_strip.anomaly_emitted
-    assert st_post_strip.suppressed_events == st_pre_strip.suppressed_events + 1
-
-    # 10f. is_final_egress (net_dev_xmit) deletes req_exemplar_map[req_id] upon request completion
-    lib.sim_configure_runtime(5000, 8080, 1, 1)
-    lib.sim_configure_always_on(1, 15_000_000, 0)
-    lib.sim_set_context(5000, 5000, 0)
-    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58910, dport, 5, 128, 0, 1, 1, 0, 1, 0, 1, 1)
-    lib.sim_tcp_recvmsg_call(saddr, daddr, 58910, dport, 128, 0)
-    eg_req_id = lib.sim_get_tid_req_id(5000)
-    lib.sim_uprobe_call(0x401300, 0x7FFFFFFFE000, 20_000_000, 1, 1)  # 20 ms spike triggers exemplar
-    assert lib.sim_has_req_exemplar(eg_req_id) == 1
-    lib.sim_tcp_egress_pipeline(daddr, saddr, dport, 58910, 64, 0)
-    assert lib.sim_has_req_exemplar(eg_req_id) == 0, "is_final_egress did not delete req_exemplar_map[req_id]!"
-    _drain_sim_events(lib, tracer_agent)
-
-    # 10g. Custom exemplar_flags_mask (KRAY_EXEMPLAR_FLAG_DROP=0x08 only): RST suppressed, DROP bypasses
-    lib.sim_configure_always_on(1, 50_000_000, 0x08)
-    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58920, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
-    lib.sim_xdp_rst_packet(saddr, daddr, 58920, dport)
-    assert lib.sim_pending_events_count() == 0, "TCP RST must stay suppressed when exemplar_flags_mask=DROP only"
-    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58921, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
-    lib.sim_kfree_skb_test(saddr, daddr, 58921, dport, 5, 2)
-    drop_only_ex = _drain_sim_events(lib, tracer_agent)
-    assert len(drop_only_ex) >= 1 and any((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in drop_only_ex)
-
-    # 10h. Benign SKB_DROP_REASON_QUEUE_PURGE (97) on normal close is filtered, while real NETFILTER_DROP (11) fires
-    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 58922, dport, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
-    lib.sim_kfree_skb_test(saddr, daddr, 58922, dport, 97, 2)
-    assert lib.sim_pending_events_count() == 0, "Benign SKB_DROP_REASON_QUEUE_PURGE (97) falsely emitted SKB drop!"
-    lib.sim_kfree_skb_test(saddr, daddr, 58922, dport, 11, 2)
-    real_drop_ex = _drain_sim_events(lib, tracer_agent)
-    assert len(real_drop_ex) >= 1 and any((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in real_drop_ex)
-
-    # 10i. Always-On triggered by L5:SOCKET_SEND (app gap without Uprobes) preserves ingress 4-tuple & L5:SOCKET_RECV backfill
-    lib.sim_reset_all()
-    lib.sim_configure_runtime(6100, 18089, 1, 1)
-    lib.sim_configure_always_on(1, 10_000_000, 0)
-    lib.sim_set_context(6100, 6100, 0)
-    lib.sim_set_clock_ns(2_000_000_000)
-    lib.sim_tcp_v4_ingress_pipeline(saddr, daddr, 44970, 18089, 5, 96, 0, 1, 1, 0, 0, 0, 1, 1)
-    lib.sim_set_clock_ns(2_000_020_000)  # +20 us sk_rcvbuf dwell
-    lib.sim_tcp_recvmsg_call(saddr, daddr, 44970, 18089, 96, 0)
-    lib.sim_set_clock_ns(2_000_025_000)
-    lib.sim_skb_copy_and_faults(96, 0)
-    assert lib.sim_pending_events_count() == 0, "Fast ingress must remain suppressed before app delay"
-    lib.sim_set_clock_ns(2_030_025_000)  # +30 ms userspace app processing gap (no Uprobe)
-    lib.sim_tcp_egress_pipeline(daddr, saddr, 18089, 44970, 128, 0)
-    app_gap_evs = _drain_sim_events(lib, tracer_agent)
-    ingress_backfills = [e for e in app_gap_evs if e.layer_type in (2, 3)]
-    assert any(e.layer_type == 3 and e.call_depth == 5 for e in ingress_backfills), "Missing L5:SOCKET_RECV backfill!"
-    assert all(e.src_port == 44970 and e.dst_port == 18089 for e in ingress_backfills), (
-        f"Reversed ingress backfill tuple: {[(e.layer_type, e.src_port, e.dst_port) for e in ingress_backfills]}"
-    )
-    h_sock = SimLayerHist()
-    h_app = SimLayerHist()
-    lib.sim_get_layer_hist(3, ctypes.byref(h_sock))
-    lib.sim_get_layer_hist(6, ctypes.byref(h_app))
-    assert h_sock.max_ns < 5_000_000, f"L4.5_SOCKET histogram polluted by 30ms app gap: {h_sock.max_ns}"
-    assert h_app.max_ns >= 25_000_000, f"L7_APP histogram missed 30ms app gap: {h_app.max_ns}"
-
-    assert lib.sim_verify_zero_templates_untouched() == 1, "zero_exemplar_map or zero template was mutated!"
-    lib.sim_configure_always_on(0, 0, 0)
-    lib.sim_reset_all()
+    _adv_01_verify_always_on_hist_and_exemplars(lib, tracer_agent, saddr, daddr, dport)
+    _adv_01_verify_always_on_anomalies_and_hist_math(lib, tracer_agent, saddr, daddr, dport)
+    _adv_01_verify_always_on_edge_guards(lib, tracer_agent, saddr, daddr, dport)
 
 
 # ==============================================================================
@@ -1900,77 +1809,58 @@ def test_adv_03_ebpf_verifier_stack_512b_loop_and_null_guards(tmp_path: Path):
     assert "BPF_PERCPU_ARRAY(zero_ring_map, struct handoff_ring_t, 1)" in src
     assert "BPF_PERCPU_ARRAY(zero_exemplar_map, struct kray_req_exemplar_t, 1)" in src
 
-    # Ensure every 'for (' loop in tracer_kernel.c has #pragma unroll immediately above it
+    # Ensure every 'for (' loop in tracer_kernel.c has #pragma unroll OR a strict compile-time constant bound
+    # (Linux 5.3+ BPF verifier natively proves bounded loops without bytecode bloat from 64x unrolling).
+    const_bound_re = re.compile(r"\bfor\s*\([^;]*;\s*\w+\s*<\s*(?:[0-9]+|[A-Z][A-Z0-9_]+)\s*;")
     lines = src.splitlines()
     for idx, line in enumerate(lines):
         if re.search(r"\bfor\s*\(", line):
             prev_window = "\n".join(lines[max(0, idx - 3):idx])
-            assert "#pragma unroll" in prev_window, f"Unbounded loop without #pragma unroll at line {idx + 1}"
+            has_unroll = "#pragma unroll" in prev_window
+            has_const_bound = bool(const_bound_re.search(line))
+            assert has_unroll or has_const_bound, (
+                f"Unbounded loop without #pragma unroll or constant bound at line {idx + 1}: {line.strip()}"
+            )
 
 
 # ==============================================================================
 # ADV-TEST-04: Synthetic Raw Packet Byte Frames & Multi-Protocol Fuzzing
 # ==============================================================================
-def test_adv_04_synthetic_raw_packet_vlan_ipv6_arp_and_malformed_fuzzing():
-    """
-    ADV-TEST-04: Synthesize raw wire packet bytes (Single VLAN 802.1Q, Double QinQ 802.1AD,
-    IPv4 options ihl=8, truncated/malformed headers) + execute C hooks for IPv6, Dual-Stack
-    ::ffff:, Unconnected UDP, ICMP, ARP, AF_UNIX, tcp_retransmit_skb, sched_process_fork,
-    ip6_output, and kfree_skb 3-stage drop resolution (Stages 1, 2, and 3).
-    """
-    tracer_agent = _import_tracer_agent()
-    lib = _get_kernel_sim_lib()
-    lib.sim_reset_all()
-    lib.sim_configure_runtime(0, 8080, 1, 1)
-
-    # Helper to invoke XDP with raw bytes
+def _adv_04_verify_xdp_malformed_and_qinq(lib, tracer_agent) -> None:
     def run_xdp_bytes(raw_bytes: bytes) -> int:
         arr = (ctypes.c_uint8 * len(raw_bytes)).from_buffer_copy(raw_bytes)
         return lib.sim_run_xdp_raw_frame(arr, len(raw_bytes))
 
-    # 1. Malformed / truncated packet fuzzing: must all return XDP_PASS (2) and emit 0 events
     malformed_frames = [
-        b"\x00" * 5,  # Shorter than Ethernet header (< 14B)
-        b"\x00" * 12 + struct.pack("!H", 0x8100) + b"\x00" * 2,  # Truncated 802.1Q VLAN header
-        b"\x00" * 12 + struct.pack("!H", 0x0800) + b"\x45\x00\x00\x28" + b"\x00" * 6,  # Truncated IPv4 header
-        # Forged IPv4 ihl=2 (< 20B minimum header length)
+        b"\x00" * 5,
+        b"\x00" * 12 + struct.pack("!H", 0x8100) + b"\x00" * 2,
+        b"\x00" * 12 + struct.pack("!H", 0x0800) + b"\x45\x00\x00\x28" + b"\x00" * 6,
         b"\x00" * 12 + struct.pack("!H", 0x0800) + b"\x42\x00\x00\x28" + b"\x00" * 36,
-        # Forged IPv4 ihl=15 (60B options exceeding packet end)
         b"\x00" * 12 + struct.pack("!H", 0x0800) + b"\x4f\x00\x00\x3c" + b"\x00" * 24,
-        # Valid IPv4 header but truncated TCP header (< 20B)
         b"\x00" * 12 + struct.pack("!H", 0x0800) + struct.pack("!BBHHHBBH4s4s", 0x45, 0, 40, 1, 0, 64, 6, 0, b"\x7f\x00\x00\x01", b"\x7f\x00\x00\x01") + b"\x00" * 8,
     ]
     for frame in malformed_frames:
-        rc = run_xdp_bytes(frame)
-        assert rc == 2  # XDP_PASS
-    assert lib.sim_pending_events_count() == 0, "Malformed frames must not emit events!"
+        assert run_xdp_bytes(frame) == 2
+    assert lib.sim_pending_events_count() == 0
 
-    # 2. Single VLAN 802.1Q (0x8100) + Double QinQ 802.1AD (0x88A8 -> 0x8100) + IPv4 Options (ihl=8, 32B)
     eth_dst_src = b"\xaa\xbb\xcc\xdd\xee\xff" * 2
     qinq_tag = struct.pack("!HHHHH", 0x88A8, 100, 0x8100, 200, 0x0800)
-    # IPv4 ihl=8 (32 bytes = 20B base + 12B options), tot_len = 32 + 20 + 16 = 68
     ip_hdr_opts = struct.pack("!BBHHHBBH4s4s", 0x48, 0, 68, 1, 0, 64, 6, 0, b"\x7f\x00\x00\x01", b"\x7f\x00\x00\x01") + (b"\x01" * 12)
     tcp_hdr = struct.pack("!HHIIBBHHH", 53000, 8080, 1, 1, (5 << 4), 0x18, 65535, 0, 0)
-    payload = b"GET /qinq HTTP/1.1"
-    qinq_frame = eth_dst_src + qinq_tag + ip_hdr_opts + tcp_hdr + payload
-
-    assert run_xdp_bytes(qinq_frame) == 2
+    assert run_xdp_bytes(eth_dst_src + qinq_tag + ip_hdr_opts + tcp_hdr + b"GET /qinq HTTP/1.1") == 2
     qinq_evs = _drain_sim_events(lib, tracer_agent)
-    assert len(qinq_evs) == 1
-    assert qinq_evs[0].src_port == 53000 and qinq_evs[0].dst_port == 8080
-    qinq_meta = tracer_agent.decode_event_metadata(qinq_evs[0])
-    assert qinq_meta["vlan_id"] == 200, f"Expected inner 802.1Q VLAN ID 200, got {qinq_meta['vlan_id']}"
+    assert len(qinq_evs) == 1 and qinq_evs[0].src_port == 53000 and qinq_evs[0].dst_port == 8080
+    assert tracer_agent.decode_event_metadata(qinq_evs[0])["vlan_id"] == 200
 
-    # 3. Execute C hooks for ARP, ICMP, Unconnected UDP, IPv6, Dual-Stack ::ffff:, AF_UNIX, and kfree_skb
-    # First prove port-filtered mode (target_port=8080, target_pid=0) drops unrelated ARP, ICMP (id!=8080), and background AF_UNIX!
+
+def _adv_04_verify_non_tcp_and_ipv6_hooks(lib, tracer_agent) -> None:
     lib.sim_arp_rcv_test(0x0101A8C0, 0xFE01A8C0)
-    assert len(_drain_sim_events(lib, tracer_agent)) == 0, "Port-filtered mode must suppress ARP noise"
+    assert len(_drain_sim_events(lib, tracer_agent)) == 0
     lib.sim_icmp_rcv_test(0x0100007F, 0x0100007F, 8, 0, 0x4321)
-    assert len(_drain_sim_events(lib, tracer_agent)) == 0, "Port-filtered mode must suppress non-matching ICMP echo_id"
+    assert len(_drain_sim_events(lib, tracer_agent)) == 0
     lib.sim_unix_stream_pipeline(0x1000, 0x2000)
-    assert len(_drain_sim_events(lib, tracer_agent)) == 0, "Port-filtered mode without target_pid must suppress background OS AF_UNIX sockets"
+    assert len(_drain_sim_events(lib, tracer_agent)) == 0
 
-    # Now test wildcard port=0 mode for ARP, ICMP, and AF_UNIX
     lib.sim_configure_runtime(0, 0, 1, 1)
     lib.sim_arp_rcv_test(0x0101A8C0, 0xFE01A8C0)
     arp_ev = _drain_sim_events(lib, tracer_agent)[0]
@@ -1980,97 +1870,90 @@ def test_adv_04_synthetic_raw_packet_vlan_ipv6_arp_and_malformed_fuzzing():
     icmp_ev = _drain_sim_events(lib, tracer_agent)[0]
     assert icmp_ev.src_port == (8 << 8) and icmp_ev.dst_port == 0x4321
 
-    # AF_UNIX sendmsg -> recvmsg pointer correlation (wildcard port=0)
     lib.sim_unix_stream_pipeline(0x1000, 0x2000)
     unix_evs = _drain_sim_events(lib, tracer_agent)
     assert len(unix_evs) == 1 and unix_evs[0].req_id != 0
 
-    # Restore target_port=8080 for UDP / IPv6 / TCP assertions
     lib.sim_configure_runtime(0, 8080, 1, 1)
-
     lib.sim_set_context(6000, 6000, 1)
     lib.sim_udp_unconnected_pipeline(0x0200007F, 0x0100007F, 55111, 8080, 48)
     udp_evs = _drain_sim_events(lib, tracer_agent)
-    assert len(udp_evs) == 3  # udp_rcv + kretprobe__udp_recvmsg + udp_sendmsg
-    assert udp_evs[0].req_id == udp_evs[1].req_id == udp_evs[2].req_id
-    # Finding 5 check: unconnected UDP sendmsg MUST preserve client peer IP (0x0200007F) and port (55111)!
-    assert udp_evs[2].dst_ip == 0x0200007F and udp_evs[2].dst_port == 55111
-    assert udp_evs[2].src_ip == 0x0100007F and udp_evs[2].src_port == 8080
+    assert len(udp_evs) == 3 and udp_evs[0].req_id == udp_evs[1].req_id == udp_evs[2].req_id
+    assert (udp_evs[2].dst_ip, udp_evs[2].dst_port, udp_evs[2].src_ip, udp_evs[2].src_port) == (0x0200007F, 55111, 0x0100007F, 8080)
 
-    # Verify sched_process_fork propagates req_id and parent_tid from parent (6000) to child (6005)
     lib.sim_sched_process_fork_test(6000, 6005)
     assert lib.sim_get_tid_req_id(6005) == udp_evs[0].req_id
 
-    s6 = (ctypes.c_uint32 * 4)(0x20010DB8, 0x00000000, 0x00000000, 0x00000001)
-    d6 = (ctypes.c_uint32 * 4)(0x20010DB8, 0x00000000, 0x00000000, 0x00000002)
+    s6 = (ctypes.c_uint32 * 4)(0x20010DB8, 0, 0, 1)
+    d6 = (ctypes.c_uint32 * 4)(0x20010DB8, 0, 0, 2)
     lib.sim_ipv6_tcp_pipeline(s6, d6, 56000, 8080, 96)
     v6_evs = _drain_sim_events(lib, tracer_agent)
     assert len(v6_evs) == 2 and v6_evs[0].req_id == v6_evs[1].req_id
-    assert v6_evs[0].src_ip == (0x20010DB8 ^ 1) and v6_evs[0].dst_ip == (0x20010DB8 ^ 2)
+    assert (v6_evs[0].src_ip, v6_evs[0].dst_ip) == (0x20010DB8 ^ 1, 0x20010DB8 ^ 2)
     v6_meta = tracer_agent.decode_event_metadata(v6_evs[1])
-    assert v6_meta["ttl"] == 64 and v6_meta["ihl_bytes"] == 40 and v6_meta["pkt_len"] == 96
+    assert (v6_meta["ttl"], v6_meta["ihl_bytes"], v6_meta["pkt_len"]) == (64, 40, 96)
 
-    # Verify kprobe__ip6_output (Finding 7)
     lib.sim_ip6_output_test(d6, s6, 8080, 56000, 120)
     ip6_out_evs = _drain_sim_events(lib, tracer_agent)
     assert len(ip6_out_evs) == 1 and ip6_out_evs[0].req_id == 0x66001122
     ip6_out_meta = tracer_agent.decode_event_metadata(ip6_out_evs[0])
-    assert ip6_out_meta["ttl"] == 64 and ip6_out_meta["ihl_bytes"] == 40 and ip6_out_meta["pkt_len"] == 120
+    assert (ip6_out_meta["ttl"], ip6_out_meta["ihl_bytes"], ip6_out_meta["pkt_len"]) == (64, 40, 120)
 
-    # Dual-Stack ::ffff:127.0.0.1 normalization test (AF_INET6 + skc_daddr != 0 -> AF_INET = 2)
     ds_key = SimFlowKey()
     lib.sim_dual_stack_sock_key_test(0x0100007F, 0x0100007F, 57000, 8080, ctypes.byref(ds_key))
-    assert ds_key.family == 2, f"Expected AF_INET (2) for Dual-Stack ::ffff: socket, got {ds_key.family}"
-
-    # Pure IPv6 socket with Rocky 9.8 LOOPBACK4_IPV6 (htonl(0x7f000006)) in skc_daddr -> must remain AF_INET6 (10)!
+    assert ds_key.family == 2
     v6_loop_key = SimFlowKey()
     lib.sim_pure_ipv6_loopback4_sock_key_test(s6, d6, 56000, 8080, ctypes.byref(v6_loop_key))
-    assert v6_loop_key.family == 10, f"Expected AF_INET6 (10) for Pure IPv6 with LOOPBACK4_IPV6, got {v6_loop_key.family}"
-    assert v6_loop_key.saddr == (0x20010DB8 ^ 1) and v6_loop_key.daddr == (0x20010DB8 ^ 2)
+    assert (v6_loop_key.family, v6_loop_key.saddr, v6_loop_key.daddr) == (10, 0x20010DB8 ^ 1, 0x20010DB8 ^ 2)
 
-    # Verify tcp_retransmit_skb (Finding 7) and kfree_skb Stages 1, 2, and 3
+
+def _adv_04_verify_retransmit_drops_and_tcp_state(lib, tracer_agent) -> None:
     lib.sim_tcp_v4_ingress_pipeline(0x0100007F, 0x0100007F, 58000, 8080, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
     _drain_sim_events(lib, tracer_agent)
     lib.sim_tcp_retransmit_skb_test(0x0100007F, 0x0100007F, 58000, 8080)
     retx_evs = _drain_sim_events(lib, tracer_agent)
     assert len(retx_evs) == 1 and (retx_evs[0].flags & tracer_agent.FLAG_TCP_RETRANSMIT) != 0
-    retx_meta = tracer_agent.decode_event_metadata(retx_evs[0])
-    assert retx_meta["retransmit_count"] == 1
+    assert tracer_agent.decode_event_metadata(retx_evs[0])["retransmit_count"] == 1
 
-    lib.sim_kfree_skb_test(0x0100007F, 0x0100007F, 58000, 8080, 1, 2)  # reason=1 ignored
+    lib.sim_kfree_skb_test(0x0100007F, 0x0100007F, 58000, 8080, 1, 2)
     assert lib.sim_pending_events_count() == 0
-    lib.sim_kfree_skb_test(0x0100007F, 0x0100007F, 58000, 8080, 4, 1)  # Stage 1 skb_egress_map drop
-    lib.sim_kfree_skb_test(0x0100007F, 0x0100007F, 58000, 8080, 5, 2)  # Stage 2 rx_sk drop
-    lib.sim_kfree_skb_test(0x0100007F, 0x0100007F, 58000, 8080, 7, 3)  # Stage 3 skb->head drop
+    for reason, stage in ((4, 1), (5, 2), (7, 3)):
+        lib.sim_kfree_skb_test(0x0100007F, 0x0100007F, 58000, 8080, reason, stage)
     drop_evs = _drain_sim_events(lib, tracer_agent)
-    assert len(drop_evs) == 3
-    assert all((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in drop_evs)
+    assert len(drop_evs) == 3 and all((e.flags & tracer_agent.FLAG_SKB_DROP) != 0 for e in drop_evs)
     assert [tracer_agent.decode_event_metadata(e)["skb_drop_reason"] for e in drop_evs] == [4, 5, 7]
 
-    # Verify 0-byte TCP RST eviction in xdp_ingress_filter (FLAG_TCP_RST = 0x02) & inet_sock_set_state TCP_CLOSE cleanup
     lib.sim_tcp_v4_ingress_pipeline(0x0100007F, 0x0100007F, 58100, 8080, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
     _drain_sim_events(lib, tracer_agent)
     lib.sim_xdp_rst_packet(0x0100007F, 0x0100007F, 58100, 8080)
     rst_evs = _drain_sim_events(lib, tracer_agent)
     assert len(rst_evs) == 1 and (rst_evs[0].flags & tracer_agent.FLAG_TCP_RST) != 0
-    rst_meta = tracer_agent.decode_event_metadata(rst_evs[0])
-    assert rst_meta["pkt_len"] == 54
+    assert tracer_agent.decode_event_metadata(rst_evs[0])["pkt_len"] == 54
 
-    # Verify standalone TCP state transitions (e.g. ESTABLISHED -> FIN_WAIT1) work without prior map state
     lib.sim_inet_sock_set_state_test(54321, 8080, 1, 4)
     fw_evs = _drain_sim_events(lib, tracer_agent)
     assert len(fw_evs) == 1 and (fw_evs[0].flags & tracer_agent.FLAG_TCP_FIN) != 0
     fw_meta = tracer_agent.decode_event_metadata(fw_evs[0])
-    assert fw_meta["old_tcp_state"] == 1 and fw_meta["new_tcp_state"] == 4 and fw_meta["pkt_len"] == 0
+    assert (fw_meta["old_tcp_state"], fw_meta["new_tcp_state"], fw_meta["pkt_len"]) == (1, 4, 0)
 
     lib.sim_tcp_v4_ingress_pipeline(0x0100007F, 0x0100007F, 58101, 8080, 5, 64, 0, 1, 1, 0, 1, 0, 1, 1)
     _drain_sim_events(lib, tracer_agent)
-    lib.sim_inet_sock_set_state_test(58101, 8080, 1, 7)  # TCP_ESTABLISHED -> TCP_CLOSE
+    lib.sim_inet_sock_set_state_test(58101, 8080, 1, 7)
     close_evs = _drain_sim_events(lib, tracer_agent)
     assert len(close_evs) == 1 and (close_evs[0].flags & tracer_agent.FLAG_TCP_FIN) != 0
     close_meta = tracer_agent.decode_event_metadata(close_evs[0])
-    assert close_meta["ttl"] == 64 and close_meta["ihl_bytes"] == 20 and close_meta["pkt_len"] == 0
-    assert close_meta["old_tcp_state"] == 1 and close_meta["new_tcp_state"] == 7
+    assert (close_meta["ttl"], close_meta["ihl_bytes"], close_meta["pkt_len"], close_meta["old_tcp_state"], close_meta["new_tcp_state"]) == (64, 20, 0, 1, 7)
+
+
+def test_adv_04_synthetic_raw_packet_vlan_ipv6_arp_and_malformed_fuzzing():
+    """ADV-TEST-04: Synthesize raw wire frames and verify multi-protocol C hooks and kfree_skb stages."""
+    tracer_agent = _import_tracer_agent()
+    lib = _get_kernel_sim_lib()
+    lib.sim_reset_all()
+    lib.sim_configure_runtime(0, 8080, 1, 1)
+    _adv_04_verify_xdp_malformed_and_qinq(lib, tracer_agent)
+    _adv_04_verify_non_tcp_and_ipv6_hooks(lib, tracer_agent)
+    _adv_04_verify_retransmit_drops_and_tcp_state(lib, tracer_agent)
 
 
 # ==============================================================================

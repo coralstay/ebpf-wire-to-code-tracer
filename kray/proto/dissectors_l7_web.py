@@ -41,6 +41,11 @@ _SENSITIVE_HTTP_HEADERS = frozenset(
         "x-api-key",
         "x-auth-token",
         "api-key",
+        "x-csrf-token",
+        "x-xsrf-token",
+        "x-access-token",
+        "x-session-id",
+        "x-kray-play-token",
     }
 )
 

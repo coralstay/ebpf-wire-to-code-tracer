@@ -328,12 +328,16 @@ def _run_daemon_and_traffic(
             stdout=log_file,
             stderr=err_file if options.json_mode else subprocess.STDOUT,
         )
-        wait_for_pinned_runtime_config_map(daemon_proc, max_polls=80)
-        if port_open or server_proc is not None:
-            _send_remote_http_traffic(daemon_proc, connect_host, srv_port, options.custom_url, options.json_mode)
-        elif udp_open:
-            _send_remote_udp_traffic(daemon_proc, int(srv_port), udp_v6)
-        daemon_proc.wait()
+        try:
+            wait_for_pinned_runtime_config_map(daemon_proc, max_polls=80)
+            if port_open or server_proc is not None:
+                _send_remote_http_traffic(daemon_proc, connect_host, srv_port, options.custom_url, options.json_mode)
+            elif udp_open:
+                _send_remote_udp_traffic(daemon_proc, int(srv_port), udp_v6)
+            daemon_proc.wait()
+        finally:
+            if daemon_proc.poll() is None:
+                stop_process_safely(daemon_proc, use_sudo=True, timeout_sec=3.0)
     return int(daemon_proc.returncode or 0)
 
 
@@ -352,12 +356,6 @@ def remote_trace(args: list[str], workspace_dir: Path) -> int:
         sys.stderr.write(f"[-] Error: {exc}\n")
         return 64
 
-    subprocess.run(
-        ["sudo", "ip", "link", "set", "dev", "lo", "xdpgeneric", "off"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
     _ensure_remote_binaries(options.json_mode)
     listener_state = _probe_remote_listeners(int(srv_port), options.proto_filter)
     port_open, _, udp_open, _ = listener_state

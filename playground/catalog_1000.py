@@ -45,7 +45,7 @@ PLAYGROUND_TRACKS: tuple[tuple[str, str, str], ...] = (
     ("L5", "L5 시스콜 · 메모리 복사 · 페이지 폴트 · 블록 I/O", "epoll_pwait · copy_to_user · handle_mm_fault · blk-mq"),
     ("L6", "L6 스케줄러 · futex 락 · 64슬롯 핸드오프 · 런큐", "futex 경합 · 스레드 핸드오프 · runqlat · 코어 이주 · cgroup v2"),
     ("L7", "L7 유저 함수 · Uprobe · ELF · Shadow Stack", ".symtab/.dynsym 자동 해석 · On/Off-CPU 분리 · ARM64 .eh_frame"),
-    ("Always-On", "Always-On 엔진 · log2 히스토그램 · Tail Exemplar", "7계층×32버킷 log2(µs) · 95%+ 억제 · 이상 플래그 통과 · [VERDICT]"),
+    ("Always-On", "Always-On 엔진 · log2 히스토그램 · Tail Exemplar", "7계층×32버킷 log2(µs) · 임계치 미만 고속 0 B 억제(통제 250+5 95.49% · 5건 84.4~91.5%) · 이상 플래그 통과 · [VERDICT]"),
     ("Proto", "와이어 프로토콜 30종 비트 해부 (오프라인 즉시 실행)", "HTTP/2 · TLS 1.3 · TCP · DNS · Redis · Postgres · Kafka · 802.1Q"),
     ("CLI", "CLI 표준 · BSD 종료코드 · 원격 SSH · 운영·감사", "kray doctor/completion/verify · POSIX/BSD sysexits · ref/prompts 검증"),
 )
@@ -277,10 +277,10 @@ def _build_l3_track() -> list[PlaygroundScenario]:
         ("IPv4 송신 라우팅 (ip_output)", "kprobe/ip_output + skb_egress_map", "송신 패킷이 라우팅 테이블과 OUTPUT Netfilter 훅을 통과하는 시점을 skb_egress_map에 연결합니다.", "송신 방화벽(iptables OUTPUT) 지연과 NAT 변환 지연을 분리할 수 있습니다.", "sudo kray trace -L 3 -p {port} -j -d {dur}", {"sim_layer": "l3", "expected_layer": "L3", "must_contain": ["network_layer_diagnostics", "req_id"], "proto_check": "ipv4"}),
         ("IPv6 송신 라우팅 (ip6_output)", "kprobe/ip6_output + skb_egress_map", "IPv6 송신 경로의 sk_buff를 req_id와 바인딩해 Egress 전 구간 인과성을 완성합니다.", "IPv6 아웃바운드 MTU/라우팅 문제를 요청 단위로 추적합니다.", "sudo kray trace -L 3 -p {port} -j -d {dur}", {"sim_layer": "l3", "expected_layer": "L3", "must_contain": ["network_layer_diagnostics", "IPv6"], "proto_check": "ipv6"}),
         ("IPv4 Path MTU 단편화(Fragmentation) 감지", "kprobe/ip_rcv (MF flag / frag_off)", "DF 플래그 미설정·단편 오프셋(frag_off != 0) 패킷을 감지해 MTU 불일치 지연을 포착합니다.", "터널(VXLAN/WireGuard) 환경의 MTU 1500 초과 단편화 재조립 병목을 식별합니다.", "sudo kray trace -L 3 -p {port} -d {dur}", {"sim_layer": "l3", "expected_layer": "L3", "must_contain": ["IPv4", "hop_timeline"], "proto_check": "ipv4"}),
-        ("ICMP 제어·오류 패킷 추적 (icmp_rcv)", "kprobe/icmp_rcv", "ICMP Echo Request/Reply 및 Destination Unreachable/Time Exceeded 제어 메시지를 계측합니다.", "Path MTU Discovery(Fragmentation Needed)나 방화벽 거부 ICMP를 즉시 확인합니다.", "sudo kray trace -L 3 --proto icmp -d {dur}", {"sim_layer": "l3", "expected_layer": "L3", "must_contain": ["ICMP", "req_id"], "proto_check": "icmp"}),
+        ("ICMP 제어·오류 패킷 추적 (icmp_rcv)", "kprobe/icmp_rcv", "ICMP Echo Request/Reply 및 Destination Unreachable/Time Exceeded 제어 메시지를 계측합니다.", "Path MTU Discovery(Fragmentation Needed)나 방화벽 거부 ICMP를 즉시 확인합니다.", "sudo kray trace -L 3 -p 0 -d {dur}", {"sim_layer": "l3", "expected_layer": "L3", "must_contain": ["ICMP", "req_id"], "proto_check": "icmp"}),
         ("ARP 이웃 주소 해석 추적 (arp_rcv)", "kprobe/arp_rcv", "L2 MAC 주소와 L3 IPv4 매핑을 갱신하는 ARP 요청·응답 패킷을 관측합니다.", "첫 연결 시 ARP 캐시 미스로 발생하는 수 ms 초기 지연을 설명합니다.", "sudo kray trace -L 3 -d {dur}", {"sim_layer": "l3", "expected_layer": "L3", "must_contain": ["ARP", "req_id"], "proto_check": "arp"}),
         ("Netfilter / iptables 규칙 평가 비용 분리", "kprobe/ip_rcv -> kprobe/tcp_v4_rcv", "ip_rcv에서 tcp_v4_rcv 도달까지의 델타로 수천 개 iptables/kube-proxy 규칙 평가 시간을 측정합니다.", "Kubernetes 서비스 수가 많아져 kube-proxy iptables 체인이 느려진 현상을 정량 진단합니다.", "sudo kray trace -L 3 -p {port} -d {dur}", {"sim_layer": "l3", "expected_layer": "L3", "must_contain": ["network_layer_diagnostics", "total_rtt_ms"], "proto_check": "ipv4"}),
-        ("IPv6 128비트 해시 충돌 방지 혼합 키", "kray_ipv6_hash_mix (jhash style)", "128비트 IPv6 주소를 단순 XOR 대신 비대칭 회전·소수 곱셈 혼합과 req_meta_map 전체 주소 저장으로 보존합니다.", "fd00::1과 fd00:0:1234:1234::1 같은 대칭 IPv6 주소의 해시 충돌 오매칭을 원천 차단합니다.", "sudo kray trace -L 3 -p {port} -j -d {dur}", {"sim_layer": "l3", "expected_layer": "L3", "must_contain": ["IPv6", "req_id"], "proto_check": "ipv6"}),
+        ("IPv6 128비트 32비트 XOR 폴딩 키 + 원본 맵 보존", "fold_ipv6_addr32 (4-word XOR) + ipv6_addr_map", "128비트 IPv6 주소를 32비트 XOR 폴딩 키로 압축하고 원본 128비트 주소는 ipv6_addr_map에 별도 보존합니다(대칭 주소 충돌 한계 존재).", "64B kray_event_t 제약을 지키며 IPv6 주소를 복원하는 방식과 대칭 주소 해시 충돌 경계를 이해합니다.", "sudo kray trace -L 3 -p {port} -j -d {dur}", {"sim_layer": "l3", "expected_layer": "L3", "must_contain": ["IPv6", "req_id"], "proto_check": "ipv6"}),
     )
     variants = (
         ("기본 포트 8080 · 3초 격리", {"port": 8080, "dur": 3, "proto": "tcp", "workload": "IPv4/v6 normal"}),
@@ -305,10 +305,10 @@ def _build_l4_track() -> list[PlaygroundScenario]:
         ("요청별 패킷 드롭 사유 귀속 (kfree_skb reason)", "tp/skb/kfree_skb (enum skb_drop_reason)", "Linux 5.17+ skb_drop_reason(reason > 2)을 읽어 어느 요청(req_id)이 무슨 사유로 버려졌는지 1:1 귀속합니다.", "netstat 전체 카운터와 달리 특정 장애 요청의 정확한 커널 드롭 원인(NETFILTER_DROP, SOCKET_RCVBUFF 등)을 특정합니다.", "sudo kray trace -L 4 -p {port} -j -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["drop_count", "req_id"], "proto_check": "tcp"}),
         ("TCP 재전송 1:1 귀속 (tcp_retransmit_skb)", "tp/tcp/tcp_retransmit_skb (CO-RE compat)", "RTO 만료나 Fast Retransmit 발생 시 FLAG_TCP_RETRANSMIT(0x04)를 해당 req_id에 부여합니다.", "200ms 단위 꼬리 지연이 앱 GC가 아니라 TCP 재전송 때문임을 즉각 입증합니다.", "sudo kray trace -L 4 -p {port} -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["TCP", "hop_timeline"], "proto_check": "tcp"}),
         ("TCP 송신 파이프라인 (__tcp_transmit_skb)", "kprobe/__tcp_transmit_skb + skb_egress_map", "TCP 세그먼트 조립 및 체크섬/시퀀스 부여 직후 Egress sk_buff를 req_id에 바인딩합니다.", "TCP 혼잡 윈도(cwnd)나 Nagle 지연으로 송출이 미뤄지는 구간을 포착합니다.", "sudo kray trace -L 4 -p {port} -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["sock_out_ms", "req_id"], "proto_check": "tcp"}),
-        ("UDP IPv4/IPv6 비연결 데이터그램 추적", "kprobe/udp_rcv · udpv6_rcv · udp_sendmsg", "연결 상태 없는 UDP 패킷을 4-튜플 기반으로 추적하고 UDP 소켓 드롭과 전송 지연을 격리합니다.", "DNS, QUIC/HTTP3, 메트릭(StatsD) 같은 UDP 워크로드의 손실 원인을 규명합니다.", "sudo kray trace -L 4 --proto udp -p {port} -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["UDP", "req_id"], "proto_check": "udp"}),
-        ("AF_UNIX 로컬 소켓 IPC 추적", "kprobe/unix_stream_recvmsg · unix_stream_sendmsg", "네트워크 스택을 타지 않는 로컬 도메인 소켓(Nginx<->PHP-FPM/Gunicorn, Docker 소켓)의 지연을 계측합니다.", "리버스 프록시와 로컬 워커 사이 Unix 소켓 대기열 병목을 가시화합니다.", "sudo kray trace -L 4 --proto unix -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["UNIX", "req_id"], "proto_check": "unix"}),
-        ("수신 소켓 rx_sk 역조회 (Linux 6.11 / RHEL 9.8)", "tp/skb/kfree_skb (rx_sk) + ingress_flow_map", "소켓 백로그/RCVBUF 포화 드롭 시 args->rx_sk로 정확한 수신 소켓과 요청을 역매칭합니다.", "커널 백포트 차이를 CO-RE로 흡수해 RHEL 9.8과 최신 Linux 6.12+ 모두에서 동작합니다.", "sudo kray trace -L 4 -p {port} -j -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["network_layer_diagnostics", "drop_count"], "proto_check": "tcp"}),
-        ("고빈도 L6 훅 우회 L4 단독 격리 (set_autoload)", "bpf_program__set_autoload(L6, false)", "-L 4 지정 시 sched_switch·futex를 커널 로드 단계부터 배제해 최소 오버헤드로 L4만 집중 관측합니다.", "Verifier 검증 시간과 종료 시 synchronize_rcu() 지연을 대폭 줄입니다.", "sudo kray trace -L 4 --proto {proto} -p {port} -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["total_rtt_ms", "req_id"], "proto_check": "tcp"}),
+        ("UDP IPv4/IPv6 비연결 데이터그램 추적", "kprobe/udp_rcv · udpv6_rcv · udp_sendmsg", "연결 상태 없는 UDP 패킷을 4-튜플 기반으로 추적하고 UDP 소켓 드롭과 전송 지연을 격리합니다.", "DNS, QUIC/HTTP3, 메트릭(StatsD) 같은 UDP 워크로드의 손실 원인을 규명합니다.", "sudo kray trace -L 4 -p {port} -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["UDP", "req_id"], "proto_check": "udp"}),
+        ("AF_UNIX 로컬 소켓 IPC 추적", "kprobe/unix_stream_recvmsg · unix_stream_sendmsg", "네트워크 스택을 타지 않는 로컬 도메인 소켓(Nginx<->PHP-FPM/Gunicorn, Docker 소켓)의 지연을 계측합니다.", "리버스 프록시와 로컬 워커 사이 Unix 소켓 대기열 병목을 가시화합니다.", "sudo kray trace -L 4 -p 0 -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["UNIX", "req_id"], "proto_check": "unix"}),
+        ("수신 소켓 rx_sk 역조회 (Linux 6.11 / RHEL 9.8 백포트)", "tp/skb/kfree_skb (rx_sk) + ingress_flow_map", "소켓 백로그/RCVBUF 포화 드롭 시 args->rx_sk로 정확한 수신 소켓과 요청을 역매칭합니다.", "RHEL/Rocky 9.5–9.8 (5.14 백포트) 기준 구현이며, 바닐라 Linux 5.8~6.10은 rx_sk 부재, 바닐라 6.11+는 tcp_recvmsg PARM5 가드(ADR-02 Step 0)가 필요합니다.", "sudo kray trace -L 4 -p {port} -j -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["network_layer_diagnostics", "drop_count"], "proto_check": "tcp"}),
+        ("고빈도 L6 훅 우회 L4 단독 격리 (set_autoload)", "bpf_program__set_autoload(L6, false)", "-L 4 지정 시 sched_switch·futex를 커널 로드 단계부터 배제해 최소 오버헤드로 L4만 집중 관측합니다.", "Verifier 검증 시간과 종료 시 synchronize_rcu() 지연을 대폭 줄입니다.", "sudo kray trace -L 4 -p {port} -d {dur}", {"sim_layer": "l4", "expected_layer": "L4", "must_contain": ["total_rtt_ms", "req_id"], "proto_check": "tcp"}),
     )
     variants = (
         ("HTTP 8080 정상 3-Way Handshake", {"port": 8080, "dur": 3, "proto": "tcp", "workload": "Clean TCP connect"}),
@@ -360,7 +360,7 @@ def _build_l5_track() -> list[PlaygroundScenario]:
         ("요구 페이징·페이지 폴트 귀속 (handle_mm_fault)", "kprobe/handle_mm_fault", "요청 처리 도중 새 힙 메모리 접근·스왑 인으로 발생하는 페이지 폴트 횟수를 req_id에 누적합니다.", "Jackson/Pydantic 대용량 직렬화 중 메모리 할당 스파이크로 인한 미세 스톨을 포착합니다.", "sudo kray trace -L 5 -m {min_us} -p {port} -d {dur}", {"sim_layer": "l5", "expected_layer": "L5", "must_contain": ["req_id", "hop_timeline"]}),
         ("블록 디스크 I/O (blk-mq insert->issue->complete)", "tp/block/block_rq_insert · issue · complete", "요청 스레드가 발생시킨 디스크 읽기·쓰기가 블록 큐에 들어가 디바이스 완료까지 걸린 시간을 귀속합니다.", "동기 로깅(Logback fsync), SQLite/RocksDB WAL 플러시로 인한 꼬리 지연을 네트워크 지연과 분리합니다.", "sudo kray trace -L 5 -m {min_us} -p {port} -d {dur}", {"sim_layer": "l5", "expected_layer": "L5", "must_contain": ["bottleneck_summary", "total_rtt_ms"]}),
         ("read / write 시스템 콜 진입·복귀 추적", "tp/syscalls/sys_enter_read · sys_enter_write", "소켓·파일 디스크립터 읽기/쓰기 시스템 콜 빈도와 요청 컨텍스트 연계를 관찰합니다.", "불필요하게 1바이트씩 수천 번 write()를 호출하는 버퍼링 누락(N+1 syscall) 안티패턴을 탐지합니다.", "sudo kray trace -L 5 -p {port} -d {dur}", {"sim_layer": "l5", "expected_layer": "L5", "must_contain": ["req_id", "sock_out_ms"]}),
-        ("UDP 수신/송신 시스콜 경계 (udp_recvmsg/sendmsg)", "kprobe/udp_recvmsg · kretprobe/udp_recvmsg", "UDP 데이터그램의 커널->유저 복사 및 비동기 DNS/캐시 호출의 시스템 콜 지연을 측정합니다.", "DNS 리졸버 지연이 전체 HTTP 응답 시간을 잡아먹는 현상을 L5에서 분리합니다.", "sudo kray trace -L 5 --proto udp -p {port} -d {dur}", {"sim_layer": "l5", "expected_layer": "L5", "must_contain": ["req_id", "total_rtt_ms"]}),
+        ("UDP 수신/송신 시스콜 경계 (udp_recvmsg/sendmsg)", "kprobe/udp_recvmsg · kretprobe/udp_recvmsg", "UDP 데이터그램의 커널->유저 복사 및 비동기 DNS/캐시 호출의 시스템 콜 지연을 측정합니다.", "DNS 리졸버 지연이 전체 HTTP 응답 시간을 잡아먹는 현상을 L5에서 분리합니다.", "sudo kray trace -L 5 -p {port} -d {dur}", {"sim_layer": "l5", "expected_layer": "L5", "must_contain": ["req_id", "total_rtt_ms"]}),
         ("동기 파일 로깅(fsync/O_SYNC) 스톨 규명", "block_rq_issue -> block_rq_complete + active_ctx_map", "요청 처리 스레드가 동기 디스크 플러시를 호출할 때 발생하는 멀티-ms 블록 I/O 대기를 동일 req_id에 묶습니다.", "비동기 로거(AsyncAppender) 전환 전후 지연 감소 효과를 정량 검증합니다.", "sudo kray trace -L 5 -p {port} -j -d {dur}", {"sim_layer": "l5", "expected_layer": "L5", "must_contain": ["total_rtt_ms", "bottleneck_summary"]}),
         ("Zero-Copy(sendfile) vs 일반 copy_to_user 비교", "skb_copy_datagram_iter vs tcp_sendmsg", "정적 파일 서빙에서 유저 공간 복사 경로와 커널 직접 송신 경로의 복사 바이트·지연 차이를 비교합니다.", "Nginx sendfile on/off 튜닝의 실제 커널 효과를 수치로 확인합니다.", "sudo kray trace -L 5 -p {port} -d {dur}", {"sim_layer": "l5", "expected_layer": "L5", "must_contain": ["sock_out_ms", "req_id"]}),
         ("메모리 압박·메이저 페이지 폴트 경보", "kprobe/handle_mm_fault + cgroup memory.current", "컨테이너 메모리 한계 근접 시 파일 캐시 축출 후 재적재되는 메이저 폴트 급증을 추적합니다.", "OOM Kill 직전 성능 급락 구간을 사전 탐지하는 지표로 활용합니다.", "sudo kray trace -L 5 -p {port} -d {dur}", {"sim_layer": "l5", "expected_layer": "L5", "must_contain": ["hop_timeline", "total_rtt_ms"]}),
@@ -719,6 +719,35 @@ def get_track_counts() -> dict[str, int]:
     return counts
 
 
+def _normalize_filter(value: str | None) -> str | None:
+    if not value:
+        return None
+    lowered = value.lower()
+    return None if lowered == "all" else lowered
+
+
+def _scenario_matches_filters(
+    item: PlaygroundScenario,
+    track_filter: str | None,
+    category_filter: str | None,
+    mode_filter: str | None,
+    query_lower: str,
+) -> bool:
+    if track_filter is not None and item.track.lower() != track_filter:
+        return False
+    if category_filter is not None and item.category.lower() != category_filter:
+        return False
+    if mode_filter is not None and item.exec_mode != mode_filter:
+        return False
+    if not query_lower:
+        return True
+    haystack = (
+        f"{item.scenario_id} {item.track} {item.category} {item.title} "
+        f"{item.concept} {item.kernel_hook} {item.command} {item.learning_point}"
+    ).lower()
+    return query_lower in haystack
+
+
 def search_catalog(
     *,
     track: str | None = None,
@@ -727,24 +756,15 @@ def search_catalog(
     exec_mode: str | None = None,
 ) -> list[PlaygroundScenario]:
     """Filter scenarios by track, category, exec_mode, and case-insensitive keyword."""
-    q = (query or "").strip().lower()
-    out: list[PlaygroundScenario] = []
-    for item in get_catalog():
-        if track and track.lower() != "all" and item.track.lower() != track.lower():
-            continue
-        if category and category.lower() != "all" and item.category.lower() != category.lower():
-            continue
-        if exec_mode and exec_mode.lower() != "all" and item.exec_mode != exec_mode:
-            continue
-        if q:
-            haystack = (
-                f"{item.scenario_id} {item.track} {item.category} {item.title} "
-                f"{item.concept} {item.kernel_hook} {item.command} {item.learning_point}"
-            ).lower()
-            if q not in haystack:
-                continue
-        out.append(item)
-    return out
+    query_lower = (query or "").strip().lower()
+    track_filter = _normalize_filter(track)
+    category_filter = _normalize_filter(category)
+    mode_filter = _normalize_filter(exec_mode)
+    return [
+        item
+        for item in get_catalog()
+        if _scenario_matches_filters(item, track_filter, category_filter, mode_filter, query_lower)
+    ]
 
 
 # ======== 노트 ========

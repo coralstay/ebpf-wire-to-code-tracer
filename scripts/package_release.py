@@ -21,9 +21,11 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import os
 import platform
+import re
 import shutil
 import stat
 import sys
@@ -45,6 +47,8 @@ _ARCH_MAP: dict[str, str] = {
     "arm64": "arm64",
     "universal": "universal",
 }
+_ALLOWED_TARGET_ARCHES = frozenset({"amd64", "arm64", "universal"})
+_VERSION_TAG_RE = re.compile(r"^v?[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 
 
 def normalize_version(raw: str) -> str:
@@ -52,7 +56,7 @@ def normalize_version(raw: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
         raise ValueError("Version tag must not be empty")
-    if any(ch in cleaned for ch in ("/", "\\", "..", " ", "\n", "\r")):
+    if ".." in cleaned or not _VERSION_TAG_RE.match(cleaned):
         raise ValueError(f"Unsafe version tag: {raw!r}")
     return cleaned if cleaned.startswith("v") else f"v{cleaned}"
 
@@ -101,7 +105,6 @@ def _stage_release_tree(
 
     if daemon_bin is not None:
         _copy_executable(daemon_bin, bin_dir / "kray-daemon")
-        os.symlink("kray-daemon", bin_dir / "tracer_daemon")
 
     for target_dir, filename, shell_name in (
         (zsh_dir, "_kray", "zsh"),
@@ -124,23 +127,39 @@ def _stage_release_tree(
     (stage_root / "RELEASE_INFO.txt").write_text("\n".join(info_lines) + "\n", encoding="utf-8")
 
 
+def _resolve_source_date_epoch() -> int:
+    raw = os.environ.get("SOURCE_DATE_EPOCH", "0").strip()
+    if raw.isascii() and raw.isdigit():
+        return int(raw)
+    return 0
+
+
 def _normalize_tarinfo(info: tarfile.TarInfo) -> tarfile.TarInfo:
     info.uid = 0
     info.gid = 0
     info.uname = "root"
     info.gname = "root"
+    info.mtime = _resolve_source_date_epoch()
     return info
 
 
 def _write_tarball(stage_root: Path, archive_path: Path, top_name: str) -> None:
     archive_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_archive = archive_path.with_suffix(".gz.tmp")
+    fd, tmp_name = tempfile.mkstemp(prefix=".kray_pkg_", suffix=".tar.gz.tmp", dir=str(archive_path.parent))
+    os.close(fd)
+    tmp_archive = Path(tmp_name)
     entries = sorted(stage_root.rglob("*"), key=lambda p: p.relative_to(stage_root).as_posix())
+    mtime = _resolve_source_date_epoch()
     try:
-        with tarfile.open(tmp_archive, mode="w:gz", format=tarfile.PAX_FORMAT) as tf:
+        with (
+            tmp_archive.open("wb") as raw_fh,
+            gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=mtime) as gz_fh,
+            tarfile.open(fileobj=gz_fh, mode="w", format=tarfile.PAX_FORMAT) as tf,
+        ):
             for item in entries:
                 arcname = f"{top_name}/{item.relative_to(stage_root).as_posix()}"
                 tf.add(item, arcname=arcname, recursive=False, filter=_normalize_tarinfo)
+        os.chmod(tmp_archive, 0o644)
         os.replace(tmp_archive, archive_path)
     finally:
         if tmp_archive.exists():
@@ -157,11 +176,24 @@ def compute_sha256(file_path: Path) -> str:
 
 
 def write_checksums_file(out_dir: Path) -> Path:
-    """Write sorted SHA256SUMS for all kray-*.tar.gz archives in out_dir."""
-    archives = sorted(out_dir.glob("kray-*.tar.gz"), key=lambda p: p.name)
+    """Atomically write sorted SHA256SUMS for regular kray-*.tar.gz archives in out_dir."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    archives = sorted(
+        (p for p in out_dir.glob("kray-*.tar.gz") if p.is_file() and not p.is_symlink()),
+        key=lambda p: p.name,
+    )
     lines = [f"{compute_sha256(arc)}  {arc.name}" for arc in archives]
     sums_path = out_dir / "SHA256SUMS"
-    sums_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".SHA256SUMS.", dir=str(out_dir))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + ("\n" if lines else ""))
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, sums_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
     return sums_path
 
 
@@ -177,14 +209,22 @@ def build_release_archive(
     """Package a release tar.gz archive and optional SHA256SUMS, returning (path, sha256)."""
     norm_ver = normalize_version(version)
     norm_os = target_os.strip().lower()
-    norm_arch = _ARCH_MAP.get(target_arch.strip().lower(), target_arch.strip().lower())
+    raw_arch = target_arch.strip().lower()
+    norm_arch = _ARCH_MAP.get(raw_arch, "")
     if norm_os not in {"linux", "darwin"}:
         raise ValueError(f"Unsupported target OS: {target_os!r} (expected linux or darwin)")
+    if norm_arch not in _ALLOWED_TARGET_ARCHES:
+        raise ValueError(
+            f"Unsupported target architecture: {target_arch!r} (expected one of {sorted(_ALLOWED_TARGET_ARCHES)})"
+        )
     if daemon_bin is not None and not (daemon_bin.is_file() and os.access(daemon_bin, os.X_OK)):
         raise FileNotFoundError(f"Daemon binary is missing or not executable: {daemon_bin}")
 
     top_name = f"kray-{norm_ver}-{norm_os}-{norm_arch}"
-    archive_path = out_dir / f"{top_name}.tar.gz"
+    out_resolved = out_dir.resolve()
+    archive_path = (out_resolved / f"{top_name}.tar.gz").resolve()
+    if archive_path.parent != out_resolved:
+        raise ValueError(f"Refusing archive path escaping output directory: {archive_path}")
     with tempfile.TemporaryDirectory(prefix="kray_release_stage_") as td:
         stage_root = Path(td) / top_name
         stage_root.mkdir(parents=True)

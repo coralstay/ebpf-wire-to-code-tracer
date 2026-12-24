@@ -48,10 +48,9 @@ __all__ = [
 ]
 
 
-class KrayRuntimeCfg(ctypes.Structure):
-    """16-byte packed BPF runtime configuration matching struct kray_runtime_cfg."""
+class KrayRuntimeCfg(ctypes.LittleEndianStructure):
+    """16-byte naturally aligned BPF runtime configuration matching struct kray_runtime_cfg_t."""
 
-    _pack_ = 1
     _fields_ = [
         ("target_pid", ctypes.c_uint32),
         ("target_port", ctypes.c_uint16),
@@ -61,10 +60,9 @@ class KrayRuntimeCfg(ctypes.Structure):
     ]
 
 
-class KrayEvent(ctypes.Structure):
-    """64-byte packed telemetry event matching struct kray_event in progs/kray_common.h."""
+class KrayEvent(ctypes.LittleEndianStructure):
+    """64-byte naturally aligned telemetry event matching struct kray_event_t in progs/kray_abi.h."""
 
-    _pack_ = 1
     _fields_ = [
         ("req_id", ctypes.c_uint64),
         ("ip", ctypes.c_uint64),

@@ -49,9 +49,11 @@ from site_data import (
 from kray import VERSION
 from kray.catalog_100 import SCENARIOS_100
 from kray.proto.catalog import REGISTRY
+from kray.transport.ssh_transport import build_remote_ssh_command, validate_ssh_host
 
 SAMPLES_PATH = ROOT_DIR / "docs" / "assets" / "captured-samples.json"
 VERIFY_100_PATH = ROOT_DIR / "docs" / "assets" / "verify_100_live_report.json"
+KRAY_BIN = ROOT_DIR / "bin" / "kray"
 
 
 def _atomic_write_text(target: Path, content: str) -> None:
@@ -68,16 +70,17 @@ def _atomic_write_text(target: Path, content: str) -> None:
         raise
 
 
-def _run_shell_capture(
-    cmd: str,
+def _run_argv_capture(
+    argv: Sequence[str],
     *,
     timeout: float = 35.0,
     env: dict[str, str] | None = None,
     check: bool = True,
-) -> str:
+    merge_stderr: bool = False,
+) -> tuple[int, str]:
     merged_env = {**os.environ, "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}
     proc = subprocess.run(
-        ["zsh", "-c", cmd],
+        list(argv),
         cwd=str(ROOT_DIR),
         env=merged_env,
         capture_output=True,
@@ -87,81 +90,198 @@ def _run_shell_capture(
     )
     if check and proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(f"Capture command failed (rc={proc.returncode}): {cmd}\n{detail}")
-    combined = (proc.stdout or "")
-    if not combined.strip() and proc.stderr:
-        combined = proc.stderr
-    return sanitize_public_text(combined).strip()
+        raise RuntimeError(f"Capture command failed (rc={proc.returncode}): {list(argv)}\n{detail}")
+    if merge_stderr:
+        combined = f"{proc.stdout or ''}{proc.stderr or ''}"
+    else:
+        combined = proc.stdout or ""
+        if not combined.strip() and proc.stderr:
+            combined = proc.stderr
+    return proc.returncode, sanitize_public_text(combined).strip()
+
+
+def _kray_argv(*args: str) -> list[str]:
+    return [sys.executable, str(KRAY_BIN), *args]
+
+
+def _workload_argv(action: str, host: str, port: int) -> list[str]:
+    return [sys.executable, str(SCRIPTS_DIR / "showcase_workload.py"), action, "--host", host, "--port", str(port)]
+
+
+def _filter_native_uprobe_jsonl(raw_jsonl: str, limit: int = 12) -> str:
+    filtered_lines: list[str] = []
+    for line in raw_jsonl.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            event = json.loads(stripped)
+        except ValueError:
+            continue
+        osi = event.get("osi")
+        dur_ns = event.get("duration_ns", 0)
+        if osi == 7 or (osi == 6 and isinstance(dur_ns, (int, float)) and dur_ns >= 8_000_000):
+            ms = round((float(dur_ns) / 1e6) * 100.0) / 100.0
+            compact = {
+                "req_id": event.get("req_id"),
+                "osi": osi,
+                "is_ret": event.get("is_ret"),
+                "ms": ms,
+            }
+            filtered_lines.append(json.dumps(compact, ensure_ascii=False, separators=(",", ":")))
+            if len(filtered_lines) >= limit:
+                break
+    return "\n".join(filtered_lines)
 
 
 def _capture_live_samples(host: str) -> dict[str, str]:
     """Capture real, sanitized CLI and live-kernel outputs for all 8 showcase scenarios."""
+    safe_host = validate_ssh_host(host)
     samples: dict[str, str] = {}
-    samples["01-doctor-and-version"] = _run_shell_capture(
-        f"kray --version && echo '' && kray doctor --host {host}"
-    )
 
-    _run_shell_capture(f"python3 scripts/showcase_workload.py start-node --host {host} --port 18201")
+    _, version_out = _run_argv_capture(_kray_argv("--version"))
+    _, doctor_out = _run_argv_capture(_kray_argv("doctor", "--host", safe_host))
+    samples["01-doctor-and-version"] = f"{version_out}\n\n{doctor_out}".strip()
+
+    _run_argv_capture(_workload_argv("start-node", safe_host, 18201))
     try:
-        samples["02-always-on-node-keepalive"] = _run_shell_capture(
-            f"kray --host {host} trace --always-on -p 18201 -m 10000 -d 4 2>&1",
+        _, out_node = _run_argv_capture(
+            _kray_argv("--host", safe_host, "trace", "--always-on", "-p", "18201", "-m", "10000", "-d", "4"),
+            timeout=55.0,
+            merge_stderr=True,
+        )
+        samples["02-always-on-node-keepalive"] = out_node
+    finally:
+        _run_argv_capture(_workload_argv("stop-node", safe_host, 18201), check=False)
+
+    _run_argv_capture(_workload_argv("start-jvm", safe_host, 18204), timeout=55.0)
+    try:
+        _, out_jvm = _run_argv_capture(
+            _kray_argv("--host", safe_host, "trace", "--always-on", "-p", "18204", "-m", "10000", "-d", "4"),
+            timeout=55.0,
+            merge_stderr=True,
+        )
+        samples["03-jvm-runtime-always-on"] = out_jvm
+    finally:
+        _run_argv_capture(_workload_argv("stop-jvm", safe_host, 18204), check=False)
+
+    _run_argv_capture(_workload_argv("start-c", safe_host, 18202), timeout=45.0)
+    try:
+        _, raw_c_json = _run_argv_capture(
+            _kray_argv(
+                "--host",
+                safe_host,
+                "trace",
+                "-p",
+                "18202",
+                "-b",
+                "/tmp/kray_vhs_c_app",
+                "-s",
+                "real_app_compute",
+                "-j",
+                "-d",
+                "4",
+            ),
             timeout=55.0,
         )
+        samples["04-native-c-uprobe-json"] = _filter_native_uprobe_jsonl(raw_c_json, limit=12)
     finally:
-        _run_shell_capture(f"python3 scripts/showcase_workload.py stop-node --host {host} --port 18201", check=False)
-
-    _run_shell_capture(f"python3 scripts/showcase_workload.py start-jvm --host {host} --port 18204", timeout=55.0)
-    try:
-        samples["03-jvm-runtime-always-on"] = _run_shell_capture(
-            f"kray --host {host} trace --always-on -p 18204 -m 10000 -d 4 2>&1",
-            timeout=55.0,
-        )
-    finally:
-        _run_shell_capture(f"python3 scripts/showcase_workload.py stop-jvm --host {host} --port 18204", check=False)
-
-    _run_shell_capture(f"python3 scripts/showcase_workload.py start-c --host {host} --port 18202", timeout=45.0)
-    try:
-        samples["04-native-c-uprobe-json"] = _run_shell_capture(
-            f"kray --host {host} trace -p 18202 -b /tmp/kray_vhs_c_app -s real_app_compute -j -d 4 "
-            "| jq --unbuffered -c 'select(.osi == 7 or (.osi == 6 and .duration_ns >= 8000000)) "
-            "| {req_id, osi, is_ret, ms: ((.duration_ns/1e6)*100|round/100)}' | head -n 12",
-            timeout=55.0,
-        )
-    finally:
-        _run_shell_capture(f"python3 scripts/showcase_workload.py stop-c --host {host} --port 18202", check=False)
+        _run_argv_capture(_workload_argv("stop-c", safe_host, 18202), check=False)
 
     with tempfile.TemporaryDirectory(prefix="kray_site_agent_") as tmp_dir:
-        _run_shell_capture(f"python3 scripts/showcase_workload.py start-py --host {host} --port 18203")
+        _run_argv_capture(_workload_argv("start-py", safe_host, 18203))
         try:
             ai_json = Path(tmp_dir) / "ai.json"
             dash_html = Path(tmp_dir) / "dash.html"
             out_pref = Path(tmp_dir) / "trace"
-            samples["05-agent-live-diagnosis"] = _run_shell_capture(
-                f"KRAY_HOST={host} kray agent --mode live --port 18203 --iface lo "
-                f"--out {out_pref} --ai-report {ai_json} --html-out {dash_html} >/dev/null && "
-                f"jq '{{req_id, total_rtt_ms, drop_count, hops: (.hop_timeline | length), bottleneck: .bottleneck_summary}}' {ai_json}",
+            _run_argv_capture(
+                _kray_argv(
+                    "agent",
+                    "--mode",
+                    "live",
+                    "--port",
+                    "18203",
+                    "--iface",
+                    "lo",
+                    "--out",
+                    str(out_pref),
+                    "--ai-report",
+                    str(ai_json),
+                    "--html-out",
+                    str(dash_html),
+                ),
                 timeout=55.0,
+                env={"KRAY_HOST": safe_host},
             )
+            diag_data = json.loads(ai_json.read_text(encoding="utf-8"))
+            summary_agent = {
+                "req_id": diag_data.get("req_id"),
+                "total_rtt_ms": diag_data.get("total_rtt_ms"),
+                "drop_count": diag_data.get("drop_count"),
+                "hops": len(diag_data.get("hop_timeline") or []),
+                "bottleneck": diag_data.get("bottleneck_summary"),
+            }
+            samples["05-agent-live-diagnosis"] = sanitize_public_text(
+                json.dumps(summary_agent, ensure_ascii=False, indent=2)
+            ).strip()
         finally:
-            _run_shell_capture(f"python3 scripts/showcase_workload.py stop-py --host {host} --port 18203", check=False)
+            _run_argv_capture(_workload_argv("stop-py", safe_host, 18203), check=False)
 
-    samples["06-verify-live-100-and-always-on"] = _run_shell_capture(
-        f"NO_COLOR=1 kray --host {host} verify 59 --live && echo '' && "
-        f"jq '{{host, kernel, total, passed, breakdown}}' {VERIFY_100_PATH}",
+    _, verify_59_out = _run_argv_capture(
+        _kray_argv("--host", safe_host, "verify", "59", "--live"),
         timeout=55.0,
     )
-    samples["07-selftest-and-proto-pipe"] = _run_shell_capture(
-        f"ssh -o LogLevel=ERROR {host} 'cd ~/ebpf-wire-to-code-tracer && sudo ./test_progs all' | tail -n 14 "
-        "&& echo '' && kray proto list --json | jq '{tool, verdict, total: .summary.total, sample: [.items[:3][] | {id, name, osi}]}' "
-        "&& echo '' && kray proto inspect http2 | head -n 10",
+    verify_100_data = json.loads(VERIFY_100_PATH.read_text(encoding="utf-8")) if VERIFY_100_PATH.is_file() else {}
+    verify_100_summary = {
+        "host": verify_100_data.get("host"),
+        "kernel": verify_100_data.get("kernel"),
+        "total": verify_100_data.get("total"),
+        "passed": verify_100_data.get("passed"),
+        "breakdown": verify_100_data.get("breakdown"),
+    }
+    samples["06-verify-live-100-and-always-on"] = sanitize_public_text(
+        f"{verify_59_out}\n\n{json.dumps(verify_100_summary, ensure_ascii=False, indent=2)}"
+    ).strip()
+
+    _, selftest_raw = _run_argv_capture(
+        build_remote_ssh_command("cd -- ~/ebpf-wire-to-code-tracer && sudo ./test_progs all", host=safe_host),
         timeout=55.0,
     )
-    samples["08-cli-guardrails-and-doctor-json"] = _run_shell_capture(
-        f"(kray trace -p 8080 --proto tcp 2>&1; printf 'exit_code=%s\\n' \"$?\") "
-        f"&& echo '' && kray doctor --host {host} --json | jq '{{ready, checks: (.checks | length)}}' "
-        "&& echo '' && kray verify 1 | head -n 14",
-        timeout=35.0,
+    selftest_tail = "\n".join(selftest_raw.splitlines()[-14:])
+    _, proto_list_raw = _run_argv_capture(_kray_argv("proto", "list", "--json"))
+    proto_list_obj = json.loads(proto_list_raw)
+    proto_summary = {
+        "tool": proto_list_obj.get("tool"),
+        "verdict": proto_list_obj.get("verdict"),
+        "total": (proto_list_obj.get("summary") or {}).get("total"),
+        "sample": [
+            {"id": item.get("id"), "name": item.get("name"), "osi": item.get("osi")}
+            for item in (proto_list_obj.get("items") or [])[:3]
+        ],
+    }
+    _, proto_h2_raw = _run_argv_capture(_kray_argv("proto", "inspect", "http2"))
+    proto_h2_head = "\n".join(proto_h2_raw.splitlines()[:10])
+    samples["07-selftest-and-proto-pipe"] = sanitize_public_text(
+        f"{selftest_tail}\n\n{json.dumps(proto_summary, ensure_ascii=False, indent=2)}\n\n{proto_h2_head}"
+    ).strip()
+
+    guard_rc, guard_out = _run_argv_capture(
+        _kray_argv("trace", "-p", "8080", "--proto", "tcp"),
+        check=False,
+        merge_stderr=True,
     )
+    _, doctor_json_raw = _run_argv_capture(_kray_argv("doctor", "--host", safe_host, "--json"))
+    doctor_obj = json.loads(doctor_json_raw)
+    doctor_summary = {
+        "ready": doctor_obj.get("ready"),
+        "checks": len(doctor_obj.get("checks") or []),
+    }
+    _, verify_1_raw = _run_argv_capture(_kray_argv("verify", "1"))
+    verify_1_head = "\n".join(verify_1_raw.splitlines()[:14])
+    samples["08-cli-guardrails-and-doctor-json"] = sanitize_public_text(
+        f"{guard_out}\nexit_code={guard_rc}\n\n{json.dumps(doctor_summary, ensure_ascii=False, indent=2)}\n\n{verify_1_head}"
+    ).strip()
+
     empty_ids = [sid for sid, val in samples.items() if not val.strip()]
     if empty_ids:
         raise RuntimeError(f"Captured empty sample output for scenario(s): {', '.join(empty_ids)}")

@@ -1,38 +1,38 @@
 # 프로젝트 학습 커리큘럼 및 기술 명세 허브 (`docs/`)
 
-> **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 최상단 실행 환경 및 `M:N` 미지원 한계 명시, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · 네이티브 C · Python · `100`대 검증 · `7`계층 셀프테스트), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`대 랩(`100/100 PASS` 증빙) 탐색기, 3단계(`이론 → 사용하기 → 제작하기`) 학습 문서 뷰어를 제공합니다.
+> **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 최상단 실행 환경 및 `M:N` 미지원 한계 명시, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · 네이티브 C · Python · `100`개 시나리오 · `7`계층 셀프테스트), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`개 시나리오(모의 서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 탐색기, 3단계(`이론 → 사용하기 → 제작하기`) 학습 문서 뷰어를 제공합니다.
 >
-> **정본 코드 기준 (`v2.0.4` · `GPL-2.0-only`)**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` `6`개 커널 마이크로 모듈(`54`개 프로그램) · `24`개 커널 맵 · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `100`대 실무 검증 랩(`100/100` 실커널 전수 통과) · `6`단계 비모의(Non-Mock) 실사용 종단 간 (End-to-End) 게이트(Node.js · `OpenJDK 25` 자바 가상 머신 · Python · 네이티브 C) · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
+> **정본 코드 기준 (`v2.0.4` · `GPL-2.0-only`)**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` `6`개 커널 마이크로 모듈(`54`개 프로그램) · `24`개 커널 맵 · `GNU C Library (glibc 2.34+)` C 데몬 · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `100`개 검증 시나리오(모의 서버 실커널 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) · `6`단계 비모의 미니 서버 종단 간 게이트 · 전수 검증 근거 허브([`references/README.md`](../references/README.md)) · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
 
 ---
 
-## 1. 리뉴얼 eBPF 학습 커리큘럼 (`docs/learning/` — 3단계 `이론 → 사용하기 → 제작하기` 9장)
+## 1. 리뉴얼 eBPF 학습 커리큘럼 (`docs/learning/` — 패킷 흐름 기반 3단계 9장 · 1문단 1주제)
 
-이론 설명, 실전 사용, 내부 제작이 뒤섞이지 않도록 **Stage 1 · 이론 (`01`~`03`) → Stage 2 · 사용하기 (`04`~`06`) → Stage 3 · 제작하기 (`07`~`09`)** 의 일관된 3단계 선형 구조로 편성했습니다.
+패킷 한 장의 물리 흐름(`L2 수신 -> L3 IP -> L4 TCP/UDP -> L4.5 소켓 체류 -> L5 시스콜 -> L6 스케줄러 -> L7 Uprobe -> Egress 송신 -> 링버퍼 -> 데몬 -> 제어 평면 -> 검증`)에 맞춰 **Stage 1 · 이론 (`01`~`03`) -> Stage 2 · 사용하기 (`04`~`06`) -> Stage 3 · 제작하기 (`07`~`09`)** 9장을 1문단 1주제(300~500자) 형식으로 편성했습니다.
 
 ### Stage 1 · 이론 (`01` ➔ `03`)
 
 | 장 | 문서 | 핵심 내용 |
 | :-: | :--- | :--- |
-| **01** | [[이론 01] 왜 유령 지연이 생기는가: Extended Berkeley Packet Filter (eBPF) 핵심 원리와 kray 설계 경계](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 4대 사각지대, eBPF 핵심 7선, 이원화 경량 아키텍처, `v2.0.4` 구현 범위 vs **`M:N` 사용자 공간 다중화 아직 미지원 (`ADR-02 Proposed`)** 경계 |
-| **02** | [[이론 02] L2~L7 커널 물리 경로, 문맥 인계 및 64바이트 바이너리 인터페이스 정본](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `24`맵, 패킷 입구→출구 단일 `req_id` 인계 및 3가지 정직한 예외, `progs/kray_abi.h` 64바이트 정본 규격, `L5` vs `L7 App Processing Gap` 분리 |
-| **03** | [[이론 03] Always-On 히스토그램, ARM64 하드닝, 서비스 수준 협약 (Service Level Agreement, SLA) 및 실커널 8대 포스트모템](learning/03_theory_always_on_arm64_and_postmortems.md) | `7×32` 무잠금 `log2` 히스토그램, 7슬롯 스냅샷 역추적, Keep-Alive 분할 쓰기, `Control Group v2 (cgroup v2)`, ARM64 `dmb ishld`/`.eh_frame`, 실사용 8대 포스트모템 |
+| **01** | [[이론 01] 패킷 한 장의 일생으로 보는 유령 지연과 200개 파일 전체 지도](learning/01_theory_ebpf_and_phantom_latency.md) | 유령 지연 출발점, 패킷 8구간 계측 여정, `200`개 실행·테스트 파일(`progs/` 28 · `daemon/` 18 · `kray/` 93 + `bin/kray`), `M:N` 미지원 등 4대 적용 한계 |
+| **02** | [[이론 02] 패킷 입구(L2)부터 출구(Egress)까지의 문맥 인계와 바이너리 정본 규격](learning/02_theory_l2_to_l7_and_64b_abi.md) | 6모듈 `54`훅 · `24`맵, `L2 -> L3 -> L4 -> L4.5 -> L5 -> L6 -> L7 -> Egress` 문맥 인계, `64 B` `kray_event_t`와 `200 B` `kray_pkt_sample_t` 정본 규격 |
+| **03** | [[이론 03] 링버퍼 이후의 상시 관측, glibc 데몬, ARM64 하드닝과 실전 결함 교훈](learning/03_theory_always_on_arm64_and_postmortems.md) | `7×32` `log2` 히스토그램, 전역 약결합(`weak`) 서브프로그램과 정렬 쓰기, `GNU C Library (glibc 2.34+)`, `r2048`·ARM64 `.eh_frame`·`cgroup v2`, 5대 결함 교훈 |
 
 ### Stage 2 · 사용하기 (`04` ➔ `06`)
 
 | 장 | 문서 | 핵심 실습 |
 | :-: | :--- | :--- |
-| **04** | [[사용하기 04] 실행 환경 구성, 설치, 커널 진단 (kray doctor) 및 오프라인 프로토콜 해부](learning/04_use_setup_doctor_and_offline.md) | Track A(리눅스 직접) vs Track B(macOS 제어 + UTM 가상 머신 `ebpf-wire-to-code-tracer`), 설치(`--system`/`--user`), `kray doctor`, 오프라인 `kray proto`, `EX_USAGE(64)` |
-| **05** | [[사용하기 05] 4대 비모의 (Non-Mock) 실제 런타임 추적 실습 (Node.js · 자바 가상 머신 · 네이티브 C · Python)](learning/05_use_live_runtimes_node_jvm_py_c.md) | **모의 서버 없이** 실제 Node.js `v24`, **자바 가상 머신 (`OpenJDK 25.0.5 LTS`)**, 즉석 컴파일 네이티브 C Uprobe, Python `agent --mode live` 완결 추적 + 해석표 + `M:N` 미지원 경계 |
-| **06** | [[사용하기 06] 100대 검증 랩 전수 실행, 6단계 비모의 종단 간 (End-to-End) 게이트, 7계층 셀프테스트 및 서비스 수준 협약 벤치마크](learning/06_use_verify_100_selftest_and_e2e.md) | `kray verify all-100 --live` **100/100** 실커널 전수 검증(계층별 정직 분류) vs 비모의 **6단계 종단 간 게이트**, `sudo ./test_progs all` `7/7`, `kray bench --remote` |
+| **04** | [[사용하기 04] 실행 환경 준비, glibc 빌드, 커널 진단과 오프라인 패킷 바이트 해부](learning/04_use_setup_doctor_and_offline.md) | Track A(리눅스 직접) vs Track B(macOS 원격 제어), `glibc` 로컬 빌드·하드닝 검증, `kray doctor`, 오프라인 `kray proto`, `EX_USAGE(64)` |
+| **05** | [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](learning/05_use_live_runtimes_node_jvm_py_c.md) | 비모의 Node.js `v24`, OpenJDK `25.0.5 LTS`, 즉석 네이티브 C `Uprobe`, `-P`/`--packets` 실시간 패킷 마스킹 디스플레이, Python `agent --mode live` |
+| **06** | [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](learning/06_use_verify_100_selftest_and_e2e.md) | 5대 검증 체계 정직한 경계, 실커널 9종 입출력 패킷 검증(`verify_live_kernel_packets.py`), `mock_server` 10종 분기, `SLA` `p99.9 +104.78%`, `FAIL-01~08` |
 
 ### Stage 3 · 제작하기 (`07` ➔ `09`)
 
 | 장 | 문서 | 핵심 제작 실습 |
 | :-: | :--- | :--- |
-| **07** | [[제작하기 07] 커널 Extended Berkeley Packet Filter (eBPF) 프로브와 맵 직접 설계·빌드하기](learning/07_build_kernel_bpf_probe_and_maps.md) | `vmlinux.h` `BPF Type Format (BTF)` 덤프, `64`B ABI · `320`B 스택 회피 맵, SoftIRQ➔프로세스 인계, `Compile Once - Run Everywhere (CO-RE)` `QUEUE_PURGE`, `clang -target bpf` 및 `bpftool gen skeleton` |
-| **08** | [[제작하기 08] 정적 사용자 공간 C 데몬 (musl -static)과 ARM64 안전 Uprobe 제작하기](learning/08_build_static_daemon_and_uprobe.md) | `autoload` 프루닝, `cgroup v2` 축소, AArch64 `dmb ishld`·`.eh_frame` `RET` Uprobe, `musl -static -Wl,-z,noexecstack` 빌드, `test_progs` C 검증기 |
-| **09** | [[제작하기 09] 무의존 Python 제어 평면과 4중 검증 게이트 직접 구축하기](learning/09_build_python_cli_and_verification_gates.md) | `Python 3.9+` 표준 라이브러리 계층 분리(아키텍처 적합도 함수 `FF-01..09`), `EX_USAGE(64)` 실패 닫힘, `ctypes` 64B ABI, 4중 검증 게이트(`E2E` · `vhs` · `build_site` · `test_scen_105`) |
+| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 28개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + 공통 헤더 9개 + 패킷 경로(`L2 -> L7`) `progs/` 28개 C17 파일(`6,035`줄, 파일당 `<= 391`줄 · 전방 선언 · CC `<= 18`), `progs/Makefile` |
+| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 데몬 18개 파일과 하네스 따라치기](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 18개 C17 파일(`4,259`줄, 파일당 `<= 387`줄 · `main()` 최상단 전방 선언 · CC `<= 15`), 200B 패킷 포매팅, `glibc 2.34+` 빌드, `tests/native/` 5파일 |
+| **09** | [[제작하기 09] 무의존 Python 제어 평면 94개 파일과 전체 게이트(총 200개 파일) 따라치기](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 93 `.py` + `bin/kray`(`94`파일 · `26,333`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 9개 + `playground/` 5개 + `tests/` 15개(`FF-10 <= 400`줄 포함) |
 
 ---
 
@@ -90,7 +90,7 @@ docs/
 2. **엄격한 3계층 생명주기 분리**: 연결 상태(SYN/FIN), 요청 생명주기(단일 `req_id`), 커널 미세 사건(`64`B `kray_event_t`)을 분리합니다.
 3. **물리 커널 인과 순서 준수**: 송신 경로에서 `net_dev_xmit`은 `tcp_sendmsg` 내부에서 실행되어 항상 `kretprobe__tcp_sendmsg`보다 먼저 발생합니다.
 4. **실행 문맥 안전성**: `SoftIRQ` 수신 경로에서는 `bpf_get_current_pid_tgid()`를 신뢰하지 않고 4-튜플 맵(`ingress_flow_map`)으로 인계한 뒤 `tcp_recvmsg`에서 프로세스 문맥에 바인딩합니다.
-5. **단일 실측 환경 및 명시적 한계 정직 표기 (`v2.0.4`)**: 모든 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu는 로컬 가상 머신 미보유로 미검증), **`M:N` 사용자 공간 다중화**(Go `goroutine`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux/Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio/FastAPI/Uvicorn` 동시 코루틴)와 **HTTP/2 단일 소켓 다중 스트림 인터리빙**은 아직 미지원·보류(`ADR-02 Proposed`)입니다. 또한 L7 Uprobe는 네이티브 ELF 전용이며, `skb:kfree_skb rx_sk` 백포트가 없는 바닐라 `Linux 5.8~6.10` 커널에서는 적재가 실패할 수 있습니다.
+5. **단일 실측 환경 및 명시적 한계 정직 표기 (`v2.0.4`)**: 모든 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu는 로컬 가상 머신 미보유로 미검증), **`M:N` 사용자 공간 다중화**(Go `goroutine`, Rust `Tokio`, Java 21+ `Virtual Thread`, Java `WebFlux/Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio/FastAPI/Uvicorn` 동시 코루틴)와 **HTTP/2 단일 소켓 다중 스트림 인터리빙**은 아직 미지원·보류(`ADR-02 Proposed`)입니다. 또한 L7 Uprobe는 네이티브 ELF 전용이며, `skb:kfree_skb.rx_sk`(업스트림 Linux 6.11+ 커밋 `c53795d48ee8` · RHEL 9.5+ 백포트)와 `tcp_recvmsg` `PARM5`(<5.19)를 함께 참조해 비수정 원형은 RHEL/Rocky 9.5–9.8(`5.14` 백포트) 기준입니다(바닐라 `Linux 5.8~6.10` 및 `6.11+`에는 CO-RE 가드 추가 필요).
 
 ---
 
@@ -103,4 +103,4 @@ docs/
 | **1. 실운영 타겟 연동 (`DRAFT-4`)** | 외부 실운영 멀티티어 서비스(`react-next-spring-postgresql-terraform-aws`: Spring Boot · PostgreSQL 18 · Rocky Linux 가상 머신/`k3s`)에 타겟 코드 수정 없이 비침습 부착하고 `R_net` · `R_tail` · `R_verdict` 3대 지표와 `L2~L7` 분위수를 단일 `JSON` 스냅샷으로 집계 | **미착수 (`DRAFT-4`)** | [`backlog/drafts/`](../backlog/drafts/) |
 | **2. `M:N` 사용자 공간 다중화 (`ADR-02` 및 범위 외 장기 보류)** | **1차 대상 (`ADR-02 Proposed`)**: Java 21+ `Virtual Thread (가상 스레드)` · Java `WebFlux / Netty`, Node.js `libuv` 동시 인터리빙, Python `asyncio / FastAPI / Uvicorn` 동시 코루틴(1단계 `L2–L5` 소켓 교차 오염 차단 + 2단계 `OTEP 4947`). **별도 장기 보류 (`ADR-02` 범위 외)**: Go `goroutine (runtime.g)` · Rust `Tokio` | **보류 (`ADR-02 Proposed` / 범위 외)** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |
 | **3. 단일 소켓 다중 스트림 · 라이브 `TLS`** | `HTTP/2` · `gRPC` 단일 TCP 소켓 다중 스트림 분리(`sock_req_map` 1:1 제약 해제) 및 라이브 커널 `Transport Layer Security (TLS)` 평문 경계 연계 검토 | **보류** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md), [`01_protocol_rfcs_and_framing.md`](specifications/01_protocol_rfcs_and_framing.md) |
-| **4. 추가 커널·배포판 검증 및 장기 요청 정책** | `Ubuntu` (`Linux 6.11+` 업스트림 `rx_sk` 포함 커널 · 멀티 커널 `CO-RE` 이식성 `Step 0`) 실가상 머신 교차 실측(`verify_real_usage_e2e.py` · `verify all-100 --live`) 확대 및 `sock_req_map` `5초 -> 60초` TTL 확장 정책 검토 | **미착수 (`ADR-02 Step 0`)** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |
+| **4. 추가 커널·배포판 검증 및 장기 요청 정책** | `Ubuntu` (업스트림 `Linux 6.11+`에서 `tcp_recvmsg` `PARM5`·`rx_sk` `CO-RE` 이식성 가드 적용 `Step 0`) 실가상 머신 교차 실측(`verify_real_usage_e2e.py` · `verify all-100 --live`) 확대 및 `sock_req_map` `5초 -> 60초` TTL 확장 정책 검토 | **미착수 (`ADR-02 Step 0`)** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |

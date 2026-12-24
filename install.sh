@@ -23,7 +23,7 @@ SCRIPT_DIR=""
 case "$0" in
     */*)
         if [ -f "$0" ]; then
-            SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || true)"
+            SCRIPT_DIR="$(if CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null; then pwd; fi)"
         fi
         ;;
 esac
@@ -164,6 +164,39 @@ if [ -z "$PREFIX" ]; then
     fi
 fi
 
+_LF='
+'
+_CR="$(printf '\r')"
+
+validate_prefix_path() {
+    case "$PREFIX" in
+        ""|"/"|-*|*'$'*|*'`'*|*"$_LF"*|*"$_CR"*)
+            echo "Error: Unsafe --prefix path '$PREFIX' (must be an absolute non-root path without shell metacharacters)." >&2
+            exit 2
+            ;;
+        /*) ;;
+        *)
+            echo "Error: --prefix must be an absolute path (got '$PREFIX')." >&2
+            exit 2
+            ;;
+    esac
+    case "/$PREFIX/" in
+        *"/../"*)
+            echo "Error: --prefix must not contain '..' segments (got '$PREFIX')." >&2
+            exit 2
+            ;;
+    esac
+    while [ "$PREFIX" != "/" ] && [ "${PREFIX%/}" != "$PREFIX" ]; do
+        PREFIX="${PREFIX%/}"
+    done
+    if [ "$PREFIX" = "/" ]; then
+        echo "Error: Refusing root directory '/' as --prefix." >&2
+        exit 2
+    fi
+}
+
+validate_prefix_path
+
 case "$METHOD" in
     auto|prefix|pip) ;;
     *)
@@ -196,11 +229,11 @@ if [ "$EFFECTIVE_SOURCE" = "local" ] && [ "$IS_LOCAL_CHECKOUT" -ne 1 ]; then
 fi
 
 uninstall_prefix_files() {
-    rm -f "$PREFIX/bin/kray" "$PREFIX/bin/krayctl" "$PREFIX/bin/kray-daemon" "$PREFIX/bin/tracer_daemon"
-    rm -rf "$PREFIX/lib/kray"
-    rm -f "$PREFIX/share/zsh/site-functions/_kray" \
-          "$PREFIX/share/bash-completion/completions/kray" \
-          "$PREFIX/share/fish/vendor_completions.d/kray.fish"
+    rm -f -- "$PREFIX/bin/kray" "$PREFIX/bin/krayctl" "$PREFIX/bin/kray-daemon" "$PREFIX/bin/tracer_daemon"
+    rm -rf -- "$PREFIX/lib/kray"
+    rm -f -- "$PREFIX/share/zsh/site-functions/_kray" \
+             "$PREFIX/share/bash-completion/completions/kray" \
+             "$PREFIX/share/fish/vendor_completions.d/kray.fish"
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -247,7 +280,7 @@ resolve_release_target() {
 
 validate_release_inputs() {
     case "$REPO" in
-        *[!A-Za-z0-9._/-]*|*..*|/*|*/)
+        *[!A-Za-z0-9._/-]*|*..*|/*|*/|-*|*/-*|.*|*/.*|*/*/*)
             echo "Error: Invalid --repo value '$REPO'" >&2
             exit 2
             ;;
@@ -259,7 +292,7 @@ validate_release_inputs() {
     esac
     case "$VERSION" in
         latest) ;;
-        *[!A-Za-z0-9._+-]*|*..*)
+        *[!A-Za-z0-9._+-]*|*..*|-*)
             echo "Error: Invalid --version value '$VERSION'" >&2
             exit 2
             ;;
@@ -268,19 +301,90 @@ validate_release_inputs() {
             VERSION="v$VERSION"
             ;;
     esac
+    if [ -n "$RELEASE_BASE_URL" ]; then
+        case "$RELEASE_BASE_URL" in
+            https://*|http://127.0.0.1*|http://localhost*|file://*) ;;
+            *)
+                echo "Error: Refusing unsafe KRAY_RELEASE_BASE_URL '$RELEASE_BASE_URL' (expected https:// or local test URL)." >&2
+                exit 2
+                ;;
+        esac
+        case "$RELEASE_BASE_URL" in
+            *"$_LF"*|*"$_CR"*|*" "*)
+                echo "Error: Invalid whitespace/control character in KRAY_RELEASE_BASE_URL." >&2
+                exit 2
+                ;;
+        esac
+    fi
+}
+
+check_python_runtime() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "Error: python3 (>= 3.9) is required to run kray CLI." >&2
+        exit 1
+    fi
+    if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'; then
+        echo "Error: python3 >= 3.9 is required (found $(python3 --version 2>&1))." >&2
+        exit 1
+    fi
+}
+
+check_linux_glibc_runtime() {
+    if [ "$OS_NAME" != "Linux" ] || [ "$INSTALL_DAEMON" != "1" ]; then
+        return 0
+    fi
+    if command -v ldd >/dev/null 2>&1; then
+        _ldd_out="$(ldd --version 2>&1 || true)"
+        case "$_ldd_out" in
+            *musl*)
+                echo "Error: Prebuilt kray-daemon targets GNU C Library (glibc >= 2.34); musl libc detected." >&2
+                echo "Hint: Use --no-daemon for CLI-only installation." >&2
+                exit 1
+                ;;
+        esac
+    fi
+    if command -v getconf >/dev/null 2>&1; then
+        _glibc_ver="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}' || true)"
+        if [ -n "$_glibc_ver" ]; then
+            if ! python3 -c 'import sys; p=[int(x) for x in sys.argv[1].split(".")[:2]]; sys.exit(0 if tuple(p) >= (2, 34) else 1)' "$_glibc_ver" 2>/dev/null; then
+                echo "Error: Prebuilt kray-daemon requires glibc >= 2.34 (detected glibc $_glibc_ver)." >&2
+                exit 1
+            fi
+        fi
+    fi
 }
 
 download_file() {
     _url="$1"
     _dest="$2"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$_url" -o "$_dest"
+        case "$_url" in
+            https://*)
+                curl --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 -fsSL -o "$_dest" -- "$_url"
+                ;;
+            *)
+                curl --connect-timeout 15 --max-time 120 -fsSL -o "$_dest" -- "$_url"
+                ;;
+        esac
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$_dest" "$_url"
+        wget --timeout=30 --tries=2 -qO "$_dest" -- "$_url"
     else
         echo "Error: Neither 'curl' nor 'wget' is available to download release files." >&2
         exit 1
     fi
+}
+
+atomic_install_file() {
+    _src="$1"
+    _dst="$2"
+    _mode="$3"
+    _dir="$(dirname -- "$_dst")"
+    _base="$(basename -- "$_dst")"
+    _tmp="$_dir/.${_base}.tmp.$$"
+    mkdir -p -- "$_dir"
+    cp -- "$_src" "$_tmp"
+    chmod -- "$_mode" "$_tmp"
+    mv -f -- "$_tmp" "$_dst"
 }
 
 compute_file_sha256() {
@@ -318,17 +422,13 @@ install_from_release() {
         exit 0
     fi
 
-    if ! command -v python3 >/dev/null 2>&1; then
-        echo "Error: python3 (>= 3.9) is required to run kray CLI." >&2
-        exit 1
-    fi
-    if ! command -v tar >/dev/null 2>&1; then
-        echo "Error: 'tar' is required to extract release archives." >&2
-        exit 1
-    fi
+    check_python_runtime
+    check_linux_glibc_runtime
 
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kray-install.XXXXXX")"
-    trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+    trap 'rm -rf -- "$TMP_DIR"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     _sums_file="$TMP_DIR/SHA256SUMS"
     echo "[*] Downloading release checksum manifest..."
@@ -384,16 +484,61 @@ install_from_release() {
     fi
     echo "[+] Verified SHA-256 checksum for $_asset_name."
 
-    if tar -tzf "$_archive_path" | awk '/^\// || /(^|\/)\.\.(\/|$)/ { exit 1 }'; then
-        :
-    else
-        echo "Error: Refusing archive containing unsafe path traversal entries." >&2
+    _extract_dir="$TMP_DIR/extract"
+    mkdir -p -- "$_extract_dir"
+    if ! python3 - "$_archive_path" "$_extract_dir" <<'PYEOF'
+import os
+import posixpath
+import shutil
+import stat
+import sys
+import tarfile
+from pathlib import Path
+
+archive_path = Path(sys.argv[1])
+dest_root = Path(sys.argv[2]).resolve()
+
+with tarfile.open(archive_path, "r:gz") as tf:
+    members = tf.getmembers()
+    for member in members:
+        raw_name = member.name
+        if not raw_name or "\x00" in raw_name or raw_name.startswith("/"):
+            sys.stderr.write(f"Error: Refusing archive containing unsafe path traversal entry: {raw_name!r}\n")
+            sys.exit(1)
+        norm_rel = posixpath.normpath(raw_name)
+        parts = norm_rel.split("/")
+        if norm_rel in (".", "..") or norm_rel.startswith("../") or ".." in parts:
+            sys.stderr.write(f"Error: Refusing archive containing unsafe path traversal entry: {raw_name!r}\n")
+            sys.exit(1)
+        if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+            sys.stderr.write(f"Error: Refusing archive containing unsafe path traversal link/special entry: {raw_name!r}\n")
+            sys.exit(1)
+        if not (member.isdir() or member.isfile()):
+            sys.stderr.write(f"Error: Refusing unsupported archive entry type: {raw_name!r}\n")
+            sys.exit(1)
+        target_path = (dest_root / norm_rel).resolve()
+        try:
+            target_path.relative_to(dest_root)
+        except ValueError:
+            sys.stderr.write(f"Error: Refusing archive containing unsafe path traversal target: {raw_name!r}\n")
+            sys.exit(1)
+        if member.isdir():
+            target_path.mkdir(parents=True, exist_ok=True)
+            os.chmod(target_path, 0o755)
+        else:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            src_fh = tf.extractfile(member)
+            if src_fh is None:
+                sys.stderr.write(f"Error: Failed to read archive entry: {raw_name!r}\n")
+                sys.exit(1)
+            with src_fh, open(target_path, "wb") as dst_fh:
+                shutil.copyfileobj(src_fh, dst_fh)
+            safe_mode = 0o755 if (member.mode & stat.S_IXUSR) else 0o644
+            os.chmod(target_path, safe_mode)
+PYEOF
+    then
         exit 1
     fi
-
-    _extract_dir="$TMP_DIR/extract"
-    mkdir -p "$_extract_dir"
-    tar -xzf "$_archive_path" -C "$_extract_dir"
 
     _top_name="${_asset_name%.tar.gz}"
     _stage_dir="$_extract_dir/$_top_name"
@@ -402,30 +547,40 @@ install_from_release() {
         exit 1
     fi
 
-    mkdir -p "$PREFIX/bin" "$PREFIX/lib/kray"
-    rm -rf "$PREFIX/lib/kray/kray"
-    cp -R "$_stage_dir/lib/kray/kray" "$PREFIX/lib/kray/kray"
-    cp "$_stage_dir/bin/kray" "$PREFIX/bin/kray"
-    chmod 0755 "$PREFIX/bin/kray"
+    if [ "$OS_NAME" = "Linux" ] && [ "$INSTALL_DAEMON" = "1" ] && [ ! -f "$_stage_dir/bin/kray-daemon" ]; then
+        echo "Error: Linux release archive is missing required binary bin/kray-daemon." >&2
+        exit 1
+    fi
 
-    if [ "$OS_NAME" = "Linux" ] && [ "$INSTALL_DAEMON" = "1" ] && [ -f "$_stage_dir/bin/kray-daemon" ]; then
-        cp "$_stage_dir/bin/kray-daemon" "$PREFIX/bin/kray-daemon"
-        chmod 0755 "$PREFIX/bin/kray-daemon"
-        ln -sf kray-daemon "$PREFIX/bin/tracer_daemon"
+    mkdir -p -- "$PREFIX/bin" "$PREFIX/lib/kray"
+    _lib_new="$PREFIX/lib/kray/.kray.new.$$"
+    _lib_old="$PREFIX/lib/kray/.kray.old.$$"
+    rm -rf -- "$_lib_new" "$_lib_old"
+    cp -R -- "$_stage_dir/lib/kray/kray" "$_lib_new"
+    if [ -e "$PREFIX/lib/kray/kray" ]; then
+        mv -f -- "$PREFIX/lib/kray/kray" "$_lib_old"
+    fi
+    mv -f -- "$_lib_new" "$PREFIX/lib/kray/kray"
+    rm -rf -- "$_lib_old"
+
+    atomic_install_file "$_stage_dir/bin/kray" "$PREFIX/bin/kray" 0755
+
+    if [ "$OS_NAME" = "Linux" ] && [ "$INSTALL_DAEMON" = "1" ]; then
+        atomic_install_file "$_stage_dir/bin/kray-daemon" "$PREFIX/bin/kray-daemon" 0755
+        _alias_tmp="$PREFIX/bin/.tracer_daemon.tmp.$$"
+        ln -sf -- kray-daemon "$_alias_tmp"
+        mv -f -- "$_alias_tmp" "$PREFIX/bin/tracer_daemon"
         echo "[+] Installed prebuilt CO-RE eBPF daemon to $PREFIX/bin/kray-daemon (alias: tracer_daemon)"
     fi
 
     if [ -f "$_stage_dir/share/zsh/site-functions/_kray" ]; then
-        mkdir -p "$PREFIX/share/zsh/site-functions"
-        cp "$_stage_dir/share/zsh/site-functions/_kray" "$PREFIX/share/zsh/site-functions/_kray"
+        atomic_install_file "$_stage_dir/share/zsh/site-functions/_kray" "$PREFIX/share/zsh/site-functions/_kray" 0644
     fi
     if [ -f "$_stage_dir/share/bash-completion/completions/kray" ]; then
-        mkdir -p "$PREFIX/share/bash-completion/completions"
-        cp "$_stage_dir/share/bash-completion/completions/kray" "$PREFIX/share/bash-completion/completions/kray"
+        atomic_install_file "$_stage_dir/share/bash-completion/completions/kray" "$PREFIX/share/bash-completion/completions/kray" 0644
     fi
     if [ -f "$_stage_dir/share/fish/vendor_completions.d/kray.fish" ]; then
-        mkdir -p "$PREFIX/share/fish/vendor_completions.d"
-        cp "$_stage_dir/share/fish/vendor_completions.d/kray.fish" "$PREFIX/share/fish/vendor_completions.d/kray.fish"
+        atomic_install_file "$_stage_dir/share/fish/vendor_completions.d/kray.fish" "$PREFIX/share/fish/vendor_completions.d/kray.fish" 0644
     fi
 }
 
@@ -469,14 +624,11 @@ install_from_local_checkout() {
     if [ "$DRY_RUN" -eq 1 ]; then
         echo "[dry-run] Target bin dir: $PREFIX/bin (kray$([ "$OS_NAME" = "Linux" ] && [ "$INSTALL_DAEMON" = "1" ] && printf ', kray-daemon, tracer_daemon'))"
         echo "[dry-run] Target lib dir: $PREFIX/lib/kray"
-        echo "[dry-run] Completions:    $PREFIX/share/zsh/site-functions/_kray, $PREFIX/share/bash-completion/completions/kray"
+        echo "[dry-run] Completions:    $PREFIX/share/zsh/site-functions/_kray, $PREFIX/share/bash-completion/completions/kray, $PREFIX/share/fish/vendor_completions.d/kray.fish"
         exit 0
     fi
 
-    if ! command -v python3 >/dev/null 2>&1; then
-        echo "Error: python3 (>= 3.9) is required to run kray CLI." >&2
-        exit 1
-    fi
+    check_python_runtime
 
     if [ "$METHOD" != "pip" ] && ! command -v make >/dev/null 2>&1; then
         echo "Error: 'make' is required for --method $METHOD (or retry with --method pip)." >&2

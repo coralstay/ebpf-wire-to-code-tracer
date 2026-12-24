@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * progs/kray_maps.h — 24 BPF Maps, Socket/Flow Helpers & Lock-Free Handoff Ring
+ * progs/kray_maps.h — 24 Shared BPF Map Declarations & Core Guard Helpers
  * ==============================================================================
  * Kernel / KRAY_USER_SIM only (omitted when KRAY_USER_DAEMON is defined).
- * All helpers are marked static __always_inline for BPF verifier predictability
- * and <320B kernel stack safety.
+ * Declares all 24 BPF maps in one Single Source of Truth, plus recursion and
+ * runtime pause/packet-capture flag checks, then includes the focused helper
+ * headers:
+ *   - progs/kray_pkt_sample.h   : Opt-in 200B wire/payload packet previews
+ *   - progs/kray_sock_handoff.h : Filters, socket 4-tuple & 64-slot handoff ring
  * ==============================================================================
  */
 #ifndef PROGS_KRAY_MAPS_H
@@ -46,264 +49,55 @@ BPF_PERCPU_ARRAY(zero_exemplar_map, struct kray_req_exemplar_t, 1);
 BPF_PERCPU_ARRAY(always_on_scratch_map, struct kray_always_on_scratch_t, 1);
 #endif /* KRAY_ALWAYS_ON_MAPS_DECLARED */
 
-static __always_inline int kprobe_enter_guard(void) {
+/* Forward declarations (core guard & runtime flag predicates) */
+static __always_inline int kprobe_enter_guard(void);
+static __always_inline void kprobe_exit_guard(void);
+static __always_inline u64 kray_safe_delta_ns(u64 now, u64 prev);
+static __always_inline bool is_capture_paused(void);
+static __always_inline bool is_packet_capture_enabled(void);
+
+static __always_inline int kprobe_enter_guard(void)
+{
     u32 zero = 0;
     u32 *val = kprobe_recursion_guard.lookup(&zero);
-    if (!val) return 0;
-    if (*val >= 4) return -1;
+    if (!val)
+        return 0;
+    if (*val >= 4)
+        return -1;
     (*val)++;
     return 0;
 }
 
-static __always_inline void kprobe_exit_guard(void) {
+static __always_inline void kprobe_exit_guard(void)
+{
     u32 zero = 0;
     u32 *val = kprobe_recursion_guard.lookup(&zero);
-    if (val && *val > 0) (*val)--;
+    if (val && *val > 0)
+        (*val)--;
 }
 
-static __always_inline u16 get_target_port(void) {
+static __always_inline u64 kray_safe_delta_ns(u64 now, u64 prev)
+{
+    return (prev != 0ULL && now > prev) ? (now - prev) : 0ULL;
+}
+
+static __always_inline bool is_capture_paused(void)
+{
     u32 idx = 0;
     struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&idx);
-    if (cfg && cfg->capture_enabled == 0 && cfg->config_epoch > 0)
-        return 0xFFFF;
-    if (cfg && cfg->config_epoch > 0)
-        return cfg->target_port;
-    return (u16)__TARGET_PORT__;
+    return (cfg != NULL && cfg->capture_enabled == 0 && cfg->config_epoch > 0);
 }
 
-static __always_inline u32 get_target_pid(void) {
+static __always_inline bool is_packet_capture_enabled(void)
+{
     u32 idx = 0;
     struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&idx);
-    if (cfg && cfg->target_pid != 0)
-        return cfg->target_pid;
-    return (u32)__TARGET_PID__;
+    return (cfg != NULL && cfg->config_epoch > 0 &&
+            (cfg->filter_flags & KRAY_FILTER_CAPTURE_PACKETS) != 0);
 }
 
-static __always_inline u8 extract_tcp_flags(struct tcphdr *tcph) {
-    u8 flags = 0;
-    if (tcph->syn) flags |= FLAG_TCP_SYN;
-    if (tcph->ack) flags |= FLAG_TCP_ACK;
-    if (tcph->psh) flags |= FLAG_TCP_PSH;
-    if (tcph->fin) flags |= FLAG_TCP_FIN;
-    if (tcph->rst) flags |= FLAG_TCP_RST;
-    return flags;
-}
-
-static __always_inline void record_meta_maps(
-    u64 req_id, u32 saddr, u32 daddr, u16 sport, u16 dport, u8 family, u8 proto)
-{
-    struct kray_flow_meta_t meta = {
-        .family = family,
-        .proto  = proto,
-        .pad    = 0,
-    };
-    if (req_id != 0)
-        req_meta_map.update(&req_id, &meta);
-    if ((saddr | daddr) != 0 || (sport | dport) != 0) {
-        struct kray_flow_tuple_t t = {
-            .src_ip   = saddr,
-            .dst_ip   = daddr,
-            .src_port = sport,
-            .dst_port = dport,
-            .pad      = 0,
-        };
-        flow_meta_map.update(&t, &meta);
-    }
-}
-
-static __always_inline void populate_sock_flow_key(
-    struct sock *sk, struct flow_key_t *key, u8 proto, int is_egress)
-{
-    u16 family = 0, local_port = 0, rem_port_be = 0;
-    u32 rem_ip4 = 0, loc_ip4 = 0;
-    bpf_probe_read_kernel(&family, sizeof(family), &sk->__sk_common.skc_family);
-    bpf_probe_read_kernel(&local_port, sizeof(local_port), &sk->__sk_common.skc_num);
-    bpf_probe_read_kernel(&rem_port_be, sizeof(rem_port_be), &sk->__sk_common.skc_dport);
-    bpf_probe_read_kernel(&rem_ip4, sizeof(rem_ip4), &sk->__sk_common.skc_daddr);
-    bpf_probe_read_kernel(&loc_ip4, sizeof(loc_ip4), &sk->__sk_common.skc_rcv_saddr);
-
-    u16 rem_port = bpf_ntohs(rem_port_be);
-    key->proto = proto;
-
-    if (family == AF_INET6) {
-        struct kray_ipv6_addr_t rem6 = {};
-        struct kray_ipv6_addr_t loc6 = {};
-        bpf_probe_read_kernel(rem6.addr, sizeof(rem6.addr), &sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32);
-        bpf_probe_read_kernel(loc6.addr, sizeof(loc6.addr), &sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32);
-        int v6_non_zero = (rem6.addr[0] | rem6.addr[1] | rem6.addr[2] | rem6.addr[3]) != 0;
-        int is_v4_mapped = (rem6.addr[0] == 0 && rem6.addr[1] == 0 && rem6.addr[2] == bpf_htonl(0x0000ffff));
-        if (rem_ip4 == 0 || rem_ip4 == bpf_htonl(0x7f000006) || (v6_non_zero && !is_v4_mapped)) {
-            u32 rem_hash = fold_ipv6_addr32(rem6.addr);
-            u32 loc_hash = fold_ipv6_addr32(loc6.addr);
-            if ((rem6.addr[0] | rem6.addr[1] | rem6.addr[2] | rem6.addr[3]) != 0)
-                ipv6_addr_map.update(&rem_hash, &rem6);
-            if ((loc6.addr[0] | loc6.addr[1] | loc6.addr[2] | loc6.addr[3]) != 0)
-                ipv6_addr_map.update(&loc_hash, &loc6);
-            key->saddr  = is_egress ? loc_hash : rem_hash;
-            key->daddr  = is_egress ? rem_hash : loc_hash;
-            key->family = AF_INET6;
-        } else {
-            key->saddr  = is_egress ? loc_ip4 : rem_ip4;
-            key->daddr  = is_egress ? rem_ip4 : loc_ip4;
-            key->family = AF_INET;
-        }
-    } else {
-        key->saddr  = is_egress ? loc_ip4 : rem_ip4;
-        key->daddr  = is_egress ? rem_ip4 : loc_ip4;
-        key->family = AF_INET;
-    }
-    key->sport = is_egress ? local_port : rem_port;
-    key->dport = is_egress ? rem_port : local_port;
-}
-
-static __always_inline void record_sock_req(
-    struct sock *sk, u64 req_id, u64 now, u32 tgid, u32 tid,
-    u32 ptid, u32 otid, u8 proto, u8 family)
-{
-    if (!sk || !req_id)
-        return;
-    u64 sk_key = (u64)sk;
-    struct sock_req_state_t sreq = {};
-    sreq.req_id      = req_id;
-    sreq.ts          = now;
-    sreq.pid         = tgid;
-    sreq.tid         = tid;
-    sreq.parent_tid  = ptid;
-    sreq.origin_tid  = otid;
-    sreq.flow_proto  = proto;
-    sreq.flow_family = family;
-    sock_req_map.update(&sk_key, &sreq);
-}
-
-static __always_inline void publish_handoff_slot_ex(
-    u32 tgid, u64 req_id, u64 now, u64 req_start_ts, u32 waker_tid,
-    u32 saddr, u32 daddr, u16 sport, u16 dport, u8 cpu_id,
-    u8 flow_proto, u8 flow_family)
-{
-    struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
-    if (!ring) {
-        u32 zero_idx = 0;
-        struct handoff_ring_t *zero_ring = zero_ring_map.lookup(&zero_idx);
-        if (!zero_ring)
-            return;
-        pending_handoff_map.update(&tgid, zero_ring);
-        ring = pending_handoff_map.lookup(&tgid);
-        if (!ring)
-            return;
-    }
-    if (ring->write_idx > 0) {
-        u32 prev_idx = (ring->write_idx - 1) & HANDOFF_RING_MASK;
-        if (ring->slots[prev_idx].req_id == req_id) {
-            if (ring->slots[prev_idx].claimed == 0) {
-                ring->slots[prev_idx].wakeup_ts    = now;
-                ring->slots[prev_idx].req_start_ts = req_start_ts;
-                ring->slots[prev_idx].waker_tid    = waker_tid;
-                ring->slots[prev_idx].prev_cpu_id  = cpu_id;
-                ring->slots[prev_idx].flow_proto   = flow_proto;
-                ring->slots[prev_idx].flow_family  = flow_family;
-            }
-            return;
-        }
-    }
-    u32 w_idx = __sync_fetch_and_add(&ring->write_idx, 1);
-    if ((u32)(w_idx + 1 - ring->read_idx) > HANDOFF_RING_SIZE) {
-        ring->read_idx = w_idx - (HANDOFF_RING_SIZE - 1);
-    }
-    u32 slot_idx = w_idx & HANDOFF_RING_MASK;
-    ring->slots[slot_idx].claimed      = 1;
-    ring->slots[slot_idx].req_id       = req_id;
-    ring->slots[slot_idx].wakeup_ts    = now;
-    ring->slots[slot_idx].req_start_ts = req_start_ts;
-    ring->slots[slot_idx].waker_tid    = waker_tid;
-    ring->slots[slot_idx].saddr        = saddr;
-    ring->slots[slot_idx].daddr        = daddr;
-    ring->slots[slot_idx].sport        = sport;
-    ring->slots[slot_idx].dport        = dport;
-    ring->slots[slot_idx].prev_cpu_id  = cpu_id;
-    ring->slots[slot_idx].flow_proto   = flow_proto;
-    ring->slots[slot_idx].flow_family  = flow_family;
-    ring->slots[slot_idx].pad_slot[0]  = 0;
-#if defined(__aarch64__) && !defined(__BPF__) && !defined(KRAY_BPF_CORE)
-    asm volatile("dmb ish" ::: "memory");
-#elif defined(__BPF__) || defined(KRAY_BPF_CORE)
-    barrier();
-#else
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-#endif
-    ring->slots[slot_idx].claimed     = 0;
-}
-
-static __always_inline bool claim_handoff_slot(
-    u32 tgid, u32 tid, u64 now, bool allow_same_waker, struct handoff_slot_t *out)
-{
-    struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
-    if (!ring || !out)
-        return false;
-    u32 r_start = ring->read_idx;
-    u32 w_snap  = ring->write_idx;
-    if ((s32)(w_snap - r_start) <= 0)
-        return false;
-    if ((u32)(w_snap - r_start) > HANDOFF_RING_SIZE)
-        r_start = w_snap - HANDOFF_RING_SIZE;
-
-#ifdef __clang__
-    #pragma unroll
-#endif
-    for (u32 step = 0; step < HANDOFF_RING_SIZE; step++) {
-        u32 w = ring->write_idx;
-        u32 cur = r_start + step;
-        if ((s32)(w - cur) <= 0)
-            break;
-        u32 idx = cur & HANDOFF_RING_MASK;
-        struct handoff_slot_t *sl = &ring->slots[idx];
-        u64 wts = sl->wakeup_ts;
-        if (sl->req_id == 0 || sl->claimed != 0 || now < wts || (now - wts) >= 2000000000ULL) {
-            if (cur == ring->read_idx) {
-                (void)__sync_val_compare_and_swap(&ring->read_idx, cur, cur + 1);
-            }
-            continue;
-        }
-        if (!allow_same_waker && sl->waker_tid == tid)
-            continue;
-        if (__sync_fetch_and_add(&sl->claimed, 1) == 0) {
-            *out = *sl;
-            if (cur == ring->read_idx) {
-                (void)__sync_val_compare_and_swap(&ring->read_idx, cur, cur + 1);
-            }
-            return true;
-        }
-    }
-    return false;
-}
-
-static __always_inline void publish_handoff_slot(
-    u32 tgid, u64 req_id, u64 now, u32 waker_tid,
-    u32 saddr, u32 daddr, u16 sport, u16 dport, u8 cpu_id)
-{
-    publish_handoff_slot_ex(tgid, req_id, now, now, waker_tid,
-                            saddr, daddr, sport, dport, cpu_id, 0, 0);
-}
-
-static __always_inline void retire_handoff_slot(u32 tgid, u64 req_id)
-{
-    if (!req_id)
-        return;
-    struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
-    if (!ring)
-        return;
-#ifdef __clang__
-    #pragma unroll
-#endif
-    for (int i = 0; i < HANDOFF_RING_SIZE; i++) {
-        if (ring->slots[i].req_id == req_id && ring->slots[i].claimed == 0) {
-            (void)__sync_fetch_and_add(&ring->slots[i].claimed, 1);
-            u32 cur_r = ring->read_idx;
-            if ((cur_r & HANDOFF_RING_MASK) == (u32)i && (s32)(ring->write_idx - cur_r) > 0) {
-                (void)__sync_val_compare_and_swap(&ring->read_idx, cur_r, cur_r + 1);
-            }
-        }
-    }
-}
+#include "kray_pkt_sample.h"
+#include "kray_sock_handoff.h"
 
 #endif /* KRAY_COMMON_MAPS_DECLARED */
 #endif /* !KRAY_USER_DAEMON */

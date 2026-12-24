@@ -88,7 +88,10 @@ def _resolve_dwarf_location(binary_path: Path, symbol_name: str) -> tuple[Path |
         return None, None
     try:
         nm_output = subprocess.check_output(
-            [nm_executable, "-C", "--", str(binary_path)], text=True, stderr=subprocess.DEVNULL
+            [nm_executable, "-C", "--", str(binary_path)],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=15.0,
         )
         sym_addr_hex = _find_nm_symbol_hex(nm_output, symbol_name)
         if not sym_addr_hex:
@@ -97,6 +100,7 @@ def _resolve_dwarf_location(binary_path: Path, symbol_name: str) -> tuple[Path |
             [addr2line_executable, "-e", str(binary_path.resolve()), "--", sym_addr_hex],
             text=True,
             stderr=subprocess.DEVNULL,
+            timeout=15.0,
         ).strip()
         if ":" in addr2line_out and not addr2line_out.startswith("??"):
             src_part, line_part = addr2line_out.rsplit(":", 1)
@@ -154,14 +158,23 @@ def _read_cached_source_evidence(
     return None
 
 
-def _direct_source_candidates(binary_path: Path) -> list[Path]:
+def _is_repo_mock_server_binary(binary_path: Path) -> bool:
+    try:
+        return binary_path.resolve() == (ROOT_DIR / "mock_server").resolve()
+    except OSError:
+        return False
+
+
+def _direct_source_candidates(binary_path: Path, *, explicit_binary: bool = False) -> list[Path]:
     candidates = [
         binary_path.with_suffix(".cpp"),
         binary_path.with_suffix(".cc"),
         binary_path.with_suffix(".c"),
         ROOT_DIR / f"{binary_path.name}.cpp",
     ]
-    if binary_path.name == "mock_server":
+    if binary_path.name == "mock_server" and (
+        not explicit_binary or _is_repo_mock_server_binary(binary_path)
+    ):
         candidates.append(ROOT_DIR / "tests" / "native" / "mock_server.cpp")
         candidates.append(ROOT_DIR / "mock_server.cpp")
     return candidates
@@ -179,7 +192,7 @@ def _resolve_source_path_and_line(
     )
     if cpp_path is None:
         cpp_path = next((path for path in direct_candidates if path.exists()), None)
-    if cpp_path is None and (not explicit_binary or binary_path.name == "mock_server"):
+    if cpp_path is None and not explicit_binary:
         native_mock = ROOT_DIR / "tests" / "native" / "mock_server.cpp"
         cpp_path = native_mock if native_mock.exists() else (ROOT_DIR / "mock_server.cpp")
     return cpp_path, dwarf_line
@@ -218,7 +231,7 @@ def extract_cpp_source_evidence(
     explicit_binary: bool = False,
 ) -> dict[str, Any]:
     """Extract confined C/C++ source path, line number, and snippet for symbol_name."""
-    direct_candidates = _direct_source_candidates(binary_path)
+    direct_candidates = _direct_source_candidates(binary_path, explicit_binary=explicit_binary)
     bin_fp = compute_file_fingerprint(binary_path)
     cand_fps = tuple(
         (str(path), compute_file_fingerprint(path)) for path in direct_candidates if path.exists()

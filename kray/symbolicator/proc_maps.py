@@ -29,11 +29,16 @@ def parse_proc_maps(maps_text: str) -> list[dict[str, Any]]:
         line = raw_line.strip()
         if not line:
             continue
-        parts = line.split()
+        parts = line.split(None, 5)
         if len(parts) < 6:
             continue
-        addr_range, perms, file_off_hex, module_path = parts[0], parts[1], parts[2], parts[5]
-        if "x" not in perms or "-" not in addr_range:
+        addr_range, perms, file_off_hex = parts[0], parts[1], parts[2]
+        raw_module_path = parts[5].strip()
+        if raw_module_path.endswith(" (deleted)"):
+            module_path = raw_module_path[: -len(" (deleted)")].strip()
+        else:
+            module_path = raw_module_path
+        if not module_path or "x" not in perms or "-" not in addr_range:
             continue
         start_hex, end_hex = addr_range.split("-", 1)
         try:
@@ -41,6 +46,8 @@ def parse_proc_maps(maps_text: str) -> list[dict[str, Any]]:
             vm_end = int(end_hex, 16)
             file_offset = int(file_off_hex, 16)
         except ValueError:
+            continue
+        if vm_start >= vm_end:
             continue
         segments.append(
             {

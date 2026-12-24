@@ -171,11 +171,13 @@ struct arphdr {
 struct sk_buff {
     unsigned char *head;
     unsigned char *data;
+    u16 mac_header;
     u16 network_header;
     u16 transport_header;
     u16 protocol;
     u16 vlan_tci;
     u32 len;
+    u32 data_len;
 };
 
 struct sock_common {
@@ -204,6 +206,8 @@ struct socket {
 struct msghdr {
     void *msg_name;
     int   msg_namelen;
+    const void *sim_iov_base;
+    size_t      sim_iov_len;
 };
 
 struct net {
@@ -226,9 +230,11 @@ struct pt_regs {
 #define PT_REGS_IP(ctx)    ((ctx)->pc)
 #define PT_REGS_SP(ctx)    ((ctx)->sp)
 
+static u64 g_sim_attach_cookie   = 0ULL;
+
 static inline u64 bpf_get_attach_cookie(void *ctx) {
     (void)ctx;
-    return 0ULL;
+    return g_sim_attach_cookie;
 }
 
 /* ============================================================================
@@ -296,6 +302,7 @@ typedef struct { u32 dev; u64 sector; u32 nr_sector; int error; } tp_args_block_
 #define KRAY_SIM_MAX_CPUS 16
 
 static u64 g_sim_clock_ns        = 1000000000ULL;
+static int g_sim_clock_step_ns   = 1000;
 static u64 g_sim_pid_tgid        = ((1000ULL << 32) | 1000ULL);
 static u32 g_sim_cpu_id          = 0;
 static int g_sim_ringbuf_full    = 0;
@@ -303,7 +310,12 @@ static u64 g_sim_lru_seq         = 1ULL;
 
 static inline u64 bpf_ktime_get_ns(void) {
     u64 cur = g_sim_clock_ns;
-    g_sim_clock_ns += 1000ULL;
+    if (g_sim_clock_step_ns >= 0) {
+        g_sim_clock_ns += (u64)g_sim_clock_step_ns;
+    } else {
+        u64 back = (u64)(-(int64_t)g_sim_clock_step_ns);
+        g_sim_clock_ns = (g_sim_clock_ns > back) ? (g_sim_clock_ns - back) : 0ULL;
+    }
     return cur;
 }
 
@@ -335,6 +347,10 @@ static inline int bpf_probe_read_kernel(void *dst, u32 size, const void *unsafe_
     return 0;
 }
 
+static inline int bpf_probe_read_user(void *dst, u32 size, const void *unsafe_ptr) {
+    return bpf_probe_read_kernel(dst, size, unsafe_ptr);
+}
+
 /* ============================================================================
  * In-Memory BPF Map & RingBuffer Emulation Macros (True LRU, Capacity & Flags)
  * ============================================================================ */
@@ -359,9 +375,25 @@ static inline int bpf_probe_read_kernel(void *dst, u32 size, const void *unsafe_
         } \
         return NULL; \
     } \
+    static int __sim_pick_insert_slot_##name(int cap) { \
+        for (int i = 0; i < cap; i++) { \
+            if (!__sim_store_##name[i].used) \
+                return i; \
+        } \
+        if (!__sim_is_lru_##name) \
+            return KRAY_ERR_E2BIG; \
+        int victim = 0; \
+        u64 min_seq = __sim_store_##name[0].last_used; \
+        for (int i = 1; i < cap; i++) { \
+            if (__sim_store_##name[i].last_used < min_seq) { \
+                min_seq = __sim_store_##name[i].last_used; \
+                victim = i; \
+            } \
+        } \
+        return victim; \
+    } \
     static int __sim_update_flags_##name(const key_t *k, const val_t *v, u64 flags) { \
-        if (!k || !v) return KRAY_ERR_EINVAL; \
-        if (flags > BPF_EXIST) return KRAY_ERR_EINVAL; \
+        if (!k || !v || flags > BPF_EXIST) return KRAY_ERR_EINVAL; \
         int cap = (__sim_cap_##name > 0 && __sim_cap_##name <= (max_entries)) ? __sim_cap_##name : (max_entries); \
         for (int i = 0; i < cap; i++) { \
             if (__sim_store_##name[i].used && memcmp(&__sim_store_##name[i].key, k, sizeof(key_t)) == 0) { \
@@ -374,30 +406,13 @@ static inline int bpf_probe_read_kernel(void *dst, u32 size, const void *unsafe_
         } \
         if (flags == BPF_EXIST) \
             return KRAY_ERR_ENOENT; \
-        for (int i = 0; i < cap; i++) { \
-            if (!__sim_store_##name[i].used) { \
-                __sim_store_##name[i].used = 1; \
-                __sim_store_##name[i].last_used = ++g_sim_lru_seq; \
-                memcpy(&__sim_store_##name[i].key, k, sizeof(key_t)); \
-                memcpy(&__sim_store_##name[i].val, v, sizeof(val_t)); \
-                return 0; \
-            } \
-        } \
-        if (!__sim_is_lru_##name) \
-            return KRAY_ERR_E2BIG; \
-        /* True LRU eviction: find entry with minimum last_used sequence */ \
-        int victim = 0; \
-        u64 min_seq = __sim_store_##name[0].last_used; \
-        for (int i = 1; i < cap; i++) { \
-            if (__sim_store_##name[i].last_used < min_seq) { \
-                min_seq = __sim_store_##name[i].last_used; \
-                victim = i; \
-            } \
-        } \
-        __sim_store_##name[victim].used = 1; \
-        __sim_store_##name[victim].last_used = ++g_sim_lru_seq; \
-        memcpy(&__sim_store_##name[victim].key, k, sizeof(key_t)); \
-        memcpy(&__sim_store_##name[victim].val, v, sizeof(val_t)); \
+        int slot = __sim_pick_insert_slot_##name(cap); \
+        if (slot < 0) \
+            return slot; \
+        __sim_store_##name[slot].used = 1; \
+        __sim_store_##name[slot].last_used = ++g_sim_lru_seq; \
+        memcpy(&__sim_store_##name[slot].key, k, sizeof(key_t)); \
+        memcpy(&__sim_store_##name[slot].val, v, sizeof(val_t)); \
         return 0; \
     } \
     static int __sim_update_##name(const key_t *k, const val_t *v) { \
@@ -513,8 +528,20 @@ static inline int bpf_probe_read_kernel(void *dst, u32 size, const void *unsafe_
     static unsigned char __sim_rb_buf_##name[KRAY_SIM_RINGBUF_MAX_EVENTS][64]; \
     static u32 __sim_rb_write_##name = 0; \
     static u32 __sim_rb_read_##name  = 0; \
+    static unsigned char __sim_rb_pkt_buf_##name[256][256]; \
+    static u32 __sim_rb_pkt_write_##name = 0; \
+    static u32 __sim_rb_pkt_read_##name  = 0; \
     static void *__sim_rb_reserve_##name(u64 size) { \
-        if (g_sim_ringbuf_full || size > 64) \
+        if (g_sim_ringbuf_full) \
+            return NULL; \
+        if (size > 64 && size <= 256) { \
+            if ((__sim_rb_pkt_write_##name - __sim_rb_pkt_read_##name) >= 256) \
+                return NULL; \
+            u32 pidx = __sim_rb_pkt_write_##name % 256; \
+            memset(__sim_rb_pkt_buf_##name[pidx], 0xAA, 256); \
+            return (void *)__sim_rb_pkt_buf_##name[pidx]; \
+        } \
+        if (size > 64) \
             return NULL; \
         if ((__sim_rb_write_##name - __sim_rb_read_##name) >= KRAY_SIM_RINGBUF_MAX_EVENTS) \
             return NULL; \
@@ -523,9 +550,15 @@ static inline int bpf_probe_read_kernel(void *dst, u32 size, const void *unsafe_
         return (void *)__sim_rb_buf_##name[idx]; \
     } \
     static void __sim_rb_submit_##name(void *data, u64 flags) { \
-        (void)data; \
         (void)flags; \
-        __sim_rb_write_##name++; \
+        u32 idx = __sim_rb_write_##name % KRAY_SIM_RINGBUF_MAX_EVENTS; \
+        if (data == (void *)__sim_rb_buf_##name[idx]) { \
+            __sim_rb_write_##name++; \
+            return; \
+        } \
+        u32 pidx = __sim_rb_pkt_write_##name % 256; \
+        if (data == (void *)__sim_rb_pkt_buf_##name[pidx]) \
+            __sim_rb_pkt_write_##name++; \
     } \
     struct __sim_rb_ops_##name { \
         void *(*ringbuf_reserve)(u64); \

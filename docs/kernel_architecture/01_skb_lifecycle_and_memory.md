@@ -41,5 +41,5 @@
 ## 3. `skb_clone`, `kfree_skb` 및 정상 소켓 종료(`QUEUE_PURGE`) 필터링
 
 - `skb_clone()`은 `sk_buff` 서술자만 복제하고 데이터 버퍼를 공유하므로 eBPF 추적기는 패킷 데이터를 수정하지 않고 읽기 전용으로만 관측합니다.
-- Linux 5.17+ (및 RHEL/Rocky 9 백포트)의 `tracepoint/skb/kfree_skb`는 `args->reason` (`enum skb_drop_reason`)을 제공하며, 수신 소켓 포인터 `args->rx_sk`는 업스트림 `Linux 6.11+` 또는 RHEL/Rocky 9 백포트가 필요합니다(`rx_sk` 백포트가 없는 바닐라 `Linux 5.8~6.10` 커널에서는 적재 불가).
-- [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c#L641-L664)는 `reason <= 2`(`SKB_CONSUMED` 등)뿐 아니라 정상 TCP 종료 시 소켓 수신 큐를 정리하며 발생하는 **`SKB_DROP_REASON_QUEUE_PURGE`** (`bpf_core_enum_value()` 조회)도 제외해, 실제 드롭(`NETFILTER_DROP`, `SOCKET_RCVBUFF` 등)만 `FLAG_SKB_DROP`으로 집계합니다.
+- Linux 5.17+ (및 RHEL/Rocky 9 백포트)의 `tracepoint/skb/kfree_skb`는 `args->reason` (`enum skb_drop_reason`)을 제공하며, 수신 소켓 포인터 `args->rx_sk`는 업스트림 `Linux 6.11+` 또는 RHEL/Rocky 9.5+ 백포트가 필요합니다(`rx_sk` 백포트가 없는 바닐라 `Linux 5.8~6.10` 커널에서는 적재 불가하며, 비수정 원형 전체는 L5 `tcp_recvmsg` `PT_REGS_PARM5` `<5.19` 시그니처까지 결합되어 RHEL/Rocky 9.5–9.8 기준입니다).
+- [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c#L265-L281)는 `reason <= 2`(`SKB_CONSUMED` 등)뿐 아니라 정상 TCP 종료 시 소켓 수신 큐를 정리하며 발생하는 **`SKB_DROP_REASON_QUEUE_PURGE`** (`bpf_core_enum_value()` 조회)도 제외해, 실제 드롭(`NETFILTER_DROP`, `SOCKET_RCVBUFF` 등)만 `FLAG_SKB_DROP`으로 집계합니다.

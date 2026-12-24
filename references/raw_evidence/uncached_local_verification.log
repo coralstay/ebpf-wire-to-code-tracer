@@ -1,0 +1,44 @@
+# Round 40 Clean-Room Uncached Verification Snapshot (macOS arm64 / Python 3.15.3 / Apple clang)
+# Date: 2026-12-23
+# Environment: Offline sandbox (no live Linux kernel / no SSH / no loopback socket bind)
+
+[1/7] Cache purge:
+  find . -maxdepth 5 ( -name '__pycache__' -o -name '.ruff_cache' -o -name '.pytest_cache' ) -exec rm -rf {} + -> rc=0
+
+[2/7] Native C simulator & mock binaries (PYTHONDONTWRITEBYTECODE=1 make clean && make sim-lib mock-binaries):
+  libtracer_kernel_sim.dylib (-std=gnu11 -O2 -Wall -Werror): PASS (0 warnings)
+  libcrypto_mock.so (-std=c++17 -Wall -Werror + strip -x): PASS (0 warnings)
+  mock_server (-std=c++17 -Wall -Werror -pthread): PASS (0 warnings)
+
+[3/7] Static linter (ruff check --no-cache kray scripts tests playground):
+  All checks passed (rc=0)
+
+[4/7] Full offline unit, security, release-gate, site, property, architectural-fitness, and doc-parity suites
+      (PYTHONDONTWRITEBYTECODE=1 python3 -B -W error::DeprecationWarning -m unittest ...):
+  Ran 168 tests in 92.953s -> OK (168/168 PASS, 0 failures, 0 errors, 0 deprecation warnings)
+  Suites included:
+    - tests/test_unit_abi_proto_symbolicator.py
+    - tests/test_unit_runtime_gateway_correlator.py
+    - tests/test_unit_transport_and_sla.py
+    - tests/test_round5_security_regressions.py (F01..F20)
+    - tests/test_cli_installable.py (glibc ELF + Full RELRO + Dockerfile + badge + ref manifest)
+    - tests/test_showcase_site.py
+    - tests/test_property_and_regression.py
+    - tests/test_advanced_quality.py (FF-01..FF-09 architectural fitness)
+    - tests.test_all_command_scenarios.TestAllCommandScenarios.test_scen_105_documentation_consistency_and_clickable_links
+
+[5/7] Local failure conditions suite (PYTHONDONTWRITEBYTECODE=1 python3 -B tests/test_failure_conditions.py):
+  8/8 FAILURE CONDITIONS VERIFIED & MITIGATED (100% PASS)
+  20-iteration repeatability snapshot archived in references/raw_evidence/failure_conditions_20_iterations_report.json (160/160 deterministic checks)
+
+[6/7] Static showcase strict check (PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/build_site.py --check --strict --json):
+  verdict=PASS, findings=0 (bpf_modules=6, bpf_programs=54, bpf_maps=24, ref_sources=116, core_protocols=22, catalog_protocols=30, labs_total=100, scenarios=8, learning_chapters=9)
+
+[7/7] Repository metadata & header gates:
+  docsync check --strict . -> verdict=PASS, findings=0
+  source-header lint --strict -> rc=0 (0 findings)
+
+[Unverified in Offline macOS Sandbox]:
+  - Live Linux kernel BPF verifier load (make bpf tracer_daemon test_progs / sudo ./test_progs all): unverified on macOS host
+  - GitHub Actions rockylinux:9 / debian:12-slim / ubuntu:24.04 container builds: unverified without Docker/network
+  - Live socket / remote SSH tests (tests/test_live_packets.py, tests/test_cli_standards.py, remote scenarios in test_all_command_scenarios.py): blocked by sandbox network/socket boundary

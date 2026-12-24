@@ -288,8 +288,7 @@ class RestRequestProcessor:
                 errors="replace",
             )
             if safe_html is not None:
-                served_html = safe_html.replace("__KRAY_API_TOKEN__", self.api_token)
-                return 200, "text/html; charset=utf-8", served_html.encode("utf-8")
+                return 200, "text/html; charset=utf-8", safe_html.encode("utf-8")
         return 200, "text/html; charset=utf-8", b"<html><body>OK</body></html>"
 
     def handle_put(
@@ -370,64 +369,83 @@ class RestRequestProcessor:
             return _json_response({"error": str(exc)}, status=400)
 
 
-def _create_rest_handler(processor: RestRequestProcessor) -> type[BaseHTTPRequestHandler]:
-    class RestHandler(BaseHTTPRequestHandler):
-        timeout = 10.0
+class _RestRequestHandlerBase(BaseHTTPRequestHandler):
+    timeout = 10.0
+    processor: RestRequestProcessor
 
-        def log_message(self, format: str, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _write_reply(self, reply: tuple[int, str, bytes]) -> None:
+        status, content_type, body = reply
+        self.send_response(status)
+        for hdr_name, hdr_value in _SECURITY_HEADERS:
+            self.send_header(hdr_name, hdr_value)
+        if status != 204:
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _dispatch_body_request(self, handler_fn: Any) -> None:
+        length, err = _parse_content_length(self.headers)
+        if err is not None:
+            self._write_reply(err)
             return
+        raw = self.rfile.read(length) if length else b""
+        self._write_reply(handler_fn(self.path, raw, self.headers))
 
-        def _write_reply(self, reply: tuple[int, str, bytes]) -> None:
-            status, content_type, body = reply
-            self.send_response(status)
-            for hdr_name, hdr_value in _SECURITY_HEADERS:
-                self.send_header(hdr_name, hdr_value)
-            if status != 204:
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            if body:
-                self.wfile.write(body)
+    def do_GET(self) -> None:
+        self._write_reply(self.processor.handle_get(self.path, self.headers))
 
-        def _read_bounded_body(self) -> tuple[bytes | None, tuple[int, str, bytes] | None]:
-            length, err = _parse_content_length(self.headers)
-            if err is not None or length is None:
-                return None, err
-            raw = self.rfile.read(length) if length > 0 else b""
-            return raw, None
+    def do_PUT(self) -> None:
+        self._dispatch_body_request(self.processor.handle_put)
 
-        def do_GET(self) -> None:
-            self._write_reply(processor.handle_get(self.path, self.headers))
+    def do_POST(self) -> None:
+        self._dispatch_body_request(self.processor.handle_post)
 
-        def do_PUT(self) -> None:
-            raw, err = self._read_bounded_body()
-            if err is not None or raw is None:
-                self._write_reply(err or _json_response({"error": "Bad request"}, status=400))
-                return
-            self._write_reply(processor.handle_put(self.path, raw, self.headers))
 
-        def do_POST(self) -> None:
-            raw, err = self._read_bounded_body()
-            if err is not None or raw is None:
-                self._write_reply(err or _json_response({"error": "Bad request"}, status=400))
-                return
-            self._write_reply(processor.handle_post(self.path, raw, self.headers))
+def _create_rest_handler(processor: RestRequestProcessor) -> type[BaseHTTPRequestHandler]:
+    return type("RestHandler", (_RestRequestHandlerBase,), {"processor": processor})
 
-    return RestHandler
+
+_MAX_CONCURRENT_REST_THREADS = 64
 
 
 class _HighConcurrencyHTTPServer(ThreadingHTTPServer):
     request_queue_size = 128
     allow_reuse_address = True
+    daemon_threads = True
     api_token: str = ""
+
+    def __init__(self, server_address: tuple[str, int], handler_cls: type[BaseHTTPRequestHandler]) -> None:
+        self._concurrency_gate = threading.BoundedSemaphore(_MAX_CONCURRENT_REST_THREADS)
+        super().__init__(server_address, handler_cls)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        acquired = self._concurrency_gate.acquire(timeout=2.0)
+        if not acquired:
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._concurrency_gate.release()
 
 
 def start_background_rest_server(
     host: str,
     port: int,
     mcp_gateway: MCPGatewayServer,
+    *,
+    allow_non_loopback: bool = False,
 ) -> ThreadingHTTPServer:
-    """Start a threaded HTTP REST/Web gateway server in a background daemon thread."""
+    """Start a threaded loopback HTTP REST/Web gateway server in a background daemon thread."""
+    if not allow_non_loopback and str(host).strip().lower() not in _LOOPBACK_HOSTS:
+        raise ValueError(
+            f"REST gateway is loopback-only by default (got {host!r}; pass allow_non_loopback=True explicitly)"
+        )
     mcp_gateway.warmup_local_runtime()
     processor = RestRequestProcessor(mcp_gateway, bound_port=port if port > 0 else None)
     http_server = _HighConcurrencyHTTPServer((host, port), _create_rest_handler(processor))

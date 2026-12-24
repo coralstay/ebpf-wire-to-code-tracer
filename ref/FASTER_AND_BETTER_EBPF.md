@@ -1,6 +1,6 @@
 # 더 빠르고 나은 eBPF 시스템을 만들기 위한 시행착오 복기 및 핵심 지식 플레이북
 
-> 본 문서는 `ebpf-wire-to-code-tracer (kray)`의 `L2 ~ L7` 7계층 커널 계측 엔진(54개 Extended Berkeley Packet Filter 프로그램, 24개 맵, ARM64·x86_64 멀티 아키텍처, `musl` 정적 바이너리 배포)을 직접 구현·디버깅·벤치마크하며 겪은 **9가지 핵심 시행착오**를 복기하고, **"이 지식·커널 기능·오픈소스 도구를 미리 알았더라면 훨씬 빠르고 단단한 결과를 만들 수 있었다"** 는 실무 지식을 공식 원전 및 로컬 저장소(`ref/snapshots/`, `ref/oss/`)와 1:1로 묶어 정리한 문서입니다.
+> 본 문서는 `ebpf-wire-to-code-tracer (kray)`의 `L2 ~ L7` 7계층 커널 계측 엔진(54개 Extended Berkeley Packet Filter 프로그램, 24개 맵, ARM64·x86_64 멀티 아키텍처, `GNU C Library (glibc 2.34+)` 바이너리 배포)을 직접 구현·디버깅·벤치마크하며 겪은 **9가지 핵심 시행착오**를 복기하고, **"이 지식·커널 기능·오픈소스 도구를 미리 알았더라면 훨씬 빠르고 단단한 결과를 만들 수 있었다"** 는 실무 지식을 공식 원전 및 로컬 저장소(`ref/snapshots/`, `ref/oss/`)와 1:1로 묶어 정리한 문서입니다.
 
 ---
 
@@ -15,7 +15,7 @@
 | **5** | 총 24개 BPF 맵(그중 `LRU_HASH` 12개) 수동 관리, 퇴거(Eviction)·좀비 스위퍼 구현, 18맵 기준선 `21.21 MiB` 고정 메모리 소모 | 커널이 자동 회수(Garbage Collection)하는 **`BPF_MAP_TYPE_SK_STORAGE`** · **`BPF_MAP_TYPE_TASK_STORAGE`** + **`BPF_PROG_TYPE_SOCK_OPS`** | `kernel_map_sk_storage`, `ebpfio_map_task_storage`, `ebpfio_prog_sock_ops` |
 | **6** | `512 B` 스택 상한, Verifier 1M 명령어 압박, 64-슬롯 링 초기화(`zero_ring_map`)·수동 루프 언롤링 | `.rodata` `const volatile` 기반 **Verifier 죽은 코드 제거 (Dead-Code Elimination)** + **`bpf_loop()`** + **`kfuncs`** + **`RFC 9669` BPF 명령어 집합 표준** | `nakryiko_core_reference`, `ebpfio_helper_bpf_loop`, `kernel_bpf_kfuncs`, `rfc9669_bpf_isa` |
 | **7** | VM 부팅·`rsync`·빌드·재실행의 긴 피드백 루프와 관측자 효과(`+2.9ms Δp99.9`) 튜닝 | **`bpftrace`** 30초 가설 검증 ➔ **`BPF_PROG_RUN` (`BPF_PROG_TEST_RUN`)** 밀리초 단위 테스트 ➔ **`virtme-ng`** 2초 멀티 커널 부팅 + `veristat` | `oss_bpftrace`, `kernel_bpf_prog_run`, `oss_virtme_ng` |
-| **8** | `glibc` 배포판 종속, `PT_GNU_STACK RWE`, `sudo` 루트 소유 `__pycache__`로 제거 실패 | Alpine `musl` 정적 빌드·링커 하드닝·3-게이트 CI·`SLSA` 증명, 그리고 다음 프로젝트용 **`cilium/ebpf` (Go)** · **`aya` (Rust)** 선택 기준 | `alpine_about`, `slsa_overview`, `oss_cilium_ebpf`, `oss_aya` |
+| **8** | `glibc` 배포판 종속·이중 C 런타임 괴리, `PT_GNU_STACK RWE`, `sudo` 루트 소유 `__pycache__`로 제거 실패 | `Rocky Linux 9` `GNU C Library (glibc 2.34+)` 단일화(`libbpf.a` 정적 내장)·링커 하드닝(`NX/RELRO`)·3-게이트 CI·`SLSA` 증명, 그리고 다음 프로젝트용 **`cilium/ebpf` (Go)** · **`aya` (Rust)** 선택 기준 | `binutils_ld_options`, `slsa_overview`, `oss_cilium_ebpf`, `oss_aya` |
 | **9** | OS 스레드(`TID`) 기준 추적이 `Go goroutine`·`asyncio`에서 오염(`Context Bleed`) & TLS 페이로드 불투명 | **`Grafana Beyla`** · **`OpenTelemetry eBPF`** · **`Coroot`** · **`Cilium Tetragon`** 의 코루틴 레지스터 추적 및 `SSL_read`/`SSL_write` 평문 Uprobe | `oss_grafana_beyla`, `oss_otel_ebpf`, `oss_coroot_node_agent`, `oss_cilium_tetragon` |
 
 ---
@@ -128,7 +128,7 @@
 ## 시행착오 8. 정적 배포 · 공급망 검증과 언어 스택 선택 (`C libbpf` vs `Go cilium/ebpf` vs `Rust aya`)
 
 ### 우리가 겪은 문제 (Actual Pain)
-- `kray`는 `C (libbpf)` 커널 데몬 + `Python 3.9+` 제어 평면의 2계층 구조로 시작했기 때문에, 배포 단계에서 (a) 호스트 `glibc` 버전 불일치 ➔ Alpine `musl -static` 전환, (b) `PT_GNU_STACK RWE` ➔ `-Wl,-z,noexecstack`, (c) `sudo` 실행 시 루트 소유 `__pycache__` 생성으로 비권한 제거 실패 ➔ `sys.dont_write_bytecode = True`, (d) 3-게이트 배포 전 CI 및 `SLSA` 증명 파이프라인 구축까지 적지 않은 패키징 엔지니어링이 필요했습니다.
+- `kray`는 `C (libbpf)` 커널 데몬 + `Python 3.9+` 제어 평면의 2계층 구조로 시작했기 때문에, 배포 단계에서 (a) 과거 Alpine `musl -static` 실험과 로컬 `glibc` 빌드 간 이중 런타임 괴리 ➔ `Rocky Linux 9` `GNU C Library (glibc 2.34+)` + `libbpf.a` 정적 내장 단일화, (b) `PT_GNU_STACK RWE` ➔ `-Wl,-z,noexecstack -Wl,-z,relro,-z,now`, (c) `sudo` 실행 시 루트 소유 `__pycache__` 생성으로 비권한 제거 실패 ➔ `sys.dont_write_bytecode = True`, (d) 3-게이트 배포 전 CI 및 `SLSA` 증명 파이프라인 구축까지 적지 않은 패키징 엔지니어링이 필요했습니다.
 
 ### 다음 eBPF 프로젝트의 언어·로더 선택 비교 (`Why · How · Verify · Limit`)
 
@@ -136,7 +136,7 @@
 
 | 선택지 | 어떻게 동작하는가 (`How`) | 무엇으로 확인하는가 (`Verify`) | 대가 · 한계 (`Limit & Trade-off`) | 로컬 오픈소스 참조 |
 | :--- | :--- | :--- | :--- | :--- |
-| **A안: `C (libbpf)` + `Python CLI` (현재 `kray`)** | `bpftool gen skeleton`으로 생성한 `.skel.h`를 Alpine `musl` 정적 C 데몬에 링크하고, Python 제어 평면이 바이너리를 호출 | `readelf -l/-d` 정적·NX 검사, 3종 배포판 E2E, `test_cli_installable.py`, `gh attestation verify` | 가장 작은 데몬(`1.9 MiB`)과 커널 업스트림 100% 1차 지원. 대신 타겟에 Python 3.9+가 필요하고 C 문자열/ELF 파싱을 직접 안전 관리해야 함 | `ref/oss/oss_libbpf/`, `ref/oss/oss_libbpf_bootstrap/` |
+| **A안: `C (libbpf)` + `Python CLI` (현재 `kray`)** | `bpftool gen skeleton`으로 생성한 `.skel.h`를 `Rocky Linux 9` `GNU C Library (glibc 2.34+)` C 데몬(`libbpf.a`/`libelf.a`/`libz.a`/`libzstd.a` 정적 내장)에 링크하고, Python 제어 평면이 바이너리를 호출 | `readelf -l/-d/-V` `glibc <= 2.34`·`NX/RELRO` 검사, 3종 `glibc` 배포판 E2E, `test_cli_installable.py`, `gh attestation verify` | 작은 데몬 크기와 커널 업스트림 100% 1차 지원. 대신 타겟에 Python 3.9+ 및 `glibc 2.34+`가 필요하고(`Alpine musl` 미지원) C 문자열/ELF 파싱을 직접 안전 관리해야 함 | `ref/oss/oss_libbpf/`, `ref/oss/oss_libbpf_bootstrap/` |
 | **B안: `Go (cilium/ebpf)` 단일 바이너리** *(프로덕션 에이전트 추천)* | `bpf2go`가 `.bpf.o` 바이트코드를 Go 소스 안에 `embed`하고 순수 Go 로더가 `CO-RE` 리로케이션 수행 (`CGO_ENABLED=0`) | `go test` + `BPF_PROG_TEST_RUN` + `ldd` (`not a dynamic executable`) | **단일 정적 바이너리(Python·libbpf·CGO 0의존)** 로 배포·HTTP/gRPC/Prometheus/OTLP 연동이 압도적으로 빠름. 대신 바이너리 크기가 `10~20 MiB`로 커지고 Go GC 메모리 점유가 발생 | `ref/oss/oss_cilium_ebpf/`, `ref/oss/oss_grafana_beyla/`, `ref/oss/oss_coroot_node_agent/` |
 | **C안: `Rust (aya)` 커널+유저 통합** | 커널 BPF와 사용자 공간 로더 모두를 Rust로 작성(`aya-ebpf` + `aya`), `musl` 타겟으로 단일 정적 바이너리 빌드 | `cargo test`, `clippy`, `BPF_PROG_TEST_RUN` | 메모리 안전성과 초저오버헤드(GC 0)를 동시에 달성. 대신 Rust nightly/LLVM BPF 툴체인 학습 곡선이 높고 커널 최신 `CO-RE` 매크로 반영이 `libbpf`보다 한 박자 느릴 수 있음 | `ref/oss/oss_aya/` |
 

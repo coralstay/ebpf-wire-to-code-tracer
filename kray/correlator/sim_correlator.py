@@ -149,13 +149,25 @@ def _select_completed_traces(events: list[KrayEvent]) -> dict[int, list[KrayEven
     return _group_uncorrelated_events(events)
 
 
+_MAX_PROC_MAPS_BYTES = 16 * 1024 * 1024
+
+
+def _read_bounded_proc_maps(maps_path: Path) -> str:
+    try:
+        with maps_path.open("rb") as handle:
+            raw = handle.read(_MAX_PROC_MAPS_BYTES)
+        return raw.decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
 def _load_proc_maps_text(
     symbolicator: Any,
     effective_target_pid: int,
     mode: str,
     proc_maps_text: str,
 ) -> str:
-    live_maps = proc_maps_text
+    live_maps = proc_maps_text[:_MAX_PROC_MAPS_BYTES] if proc_maps_text else ""
     if not live_maps:
         maps_path = (
             Path(f"/proc/{effective_target_pid}/maps")
@@ -165,10 +177,7 @@ def _load_proc_maps_text(
         if not maps_path.exists() and mode != "live":
             maps_path = Path("/proc/self/maps")
         if maps_path.exists():
-            try:
-                live_maps = maps_path.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                live_maps = ""
+            live_maps = _read_bounded_proc_maps(maps_path)
 
     extra_segments: list[str] = []
     if mode != "live":
@@ -188,6 +197,8 @@ def _build_symbolicated_func(
     resolved: dict[str, Any],
     entry_ts: int,
     worker_bio_ns: int,
+    *,
+    mode: str = "simulate",
 ) -> dict[str, Any]:
     on_cpu_ns = int(event.duration_ns)
     effective_entry = (
@@ -202,7 +213,7 @@ def _build_symbolicated_func(
     )
     off_cpu_ns = (
         max(worker_bio_ns, measured_off_cpu_ns)
-        if resolved["symbol"] == "execute_storage_query"
+        if (mode != "live" and resolved["symbol"] == "execute_storage_query")
         else measured_off_cpu_ns
     )
     total_dur_ns = on_cpu_ns + off_cpu_ns
@@ -232,6 +243,8 @@ def _symbolicate_trace_events(
     segments: list[dict[str, Any]],
     symbol_table: dict[tuple[str, int], str],
     worker_tid: int,
+    *,
+    mode: str = "simulate",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     worker_bio_ns = sum(
         int(ev.duration_ns)
@@ -242,7 +255,7 @@ def _symbolicate_trace_events(
     )
     decoded_hops: list[dict[str, Any]] = []
     symbolicated_functions: list[dict[str, Any]] = []
-    uprobe_entry_ts: dict[tuple[int, int], int] = {}
+    uprobe_entry_stacks: dict[tuple[int, int, int], list[int]] = {}
 
     for event in trace_events:
         decoded_hops.append(
@@ -259,35 +272,62 @@ def _symbolicate_trace_events(
         )
         if int(event.layer_type) != LAYER_USER_FUNC:
             continue
+        key = (int(event.tid), int(event.call_depth), int(event.ip))
         if int(event.is_return) == 0:
-            uprobe_entry_ts[(int(event.tid), int(event.call_depth))] = int(event.timestamp)
+            uprobe_entry_stacks.setdefault(key, []).append(int(event.timestamp))
             continue
         resolved = symbolicator.resolve_runtime_ip(int(event.ip), segments, symbol_table)
-        entry_ts = uprobe_entry_ts.pop((int(event.tid), int(event.call_depth)), 0)
+        stack = uprobe_entry_stacks.get(key)
+        entry_ts = stack.pop() if stack else 0
         symbolicated_functions.append(
-            _build_symbolicated_func(event, resolved, entry_ts, worker_bio_ns)
+            _build_symbolicated_func(event, resolved, entry_ts, worker_bio_ns, mode=mode)
         )
     return decoded_hops, symbolicated_functions
 
 
-def _compute_exclusive_self_durations(symbolicated_functions: list[dict[str, Any]]) -> None:
-    """Subtract direct child durations from nested call-tree parents."""
+def _index_children_by_tid_depth(
+    symbolicated_functions: list[dict[str, Any]],
+) -> dict[tuple[int, int], tuple[list[int], list[dict[str, Any]]]]:
+    by_tid_depth: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for func_entry in symbolicated_functions:
-        parent_tid = func_entry["tid"]
-        parent_depth = func_entry["call_depth"]
-        parent_entry_ts = func_entry["entry_ts"]
-        parent_exit_ts = func_entry["exit_ts"]
-        if parent_entry_ts <= 0 or parent_exit_ts < parent_entry_ts:
+        entry_ts = func_entry["entry_ts"]
+        if entry_ts > 0 and func_entry["exit_ts"] >= entry_ts:
+            by_tid_depth.setdefault((func_entry["tid"], func_entry["call_depth"]), []).append(func_entry)
+    indexed: dict[tuple[int, int], tuple[list[int], list[dict[str, Any]]]] = {}
+    for key, entries in by_tid_depth.items():
+        entries.sort(key=lambda item: item["entry_ts"])
+        indexed[key] = ([item["entry_ts"] for item in entries], entries)
+    return indexed
+
+
+def _sum_direct_child_ns(
+    func_entry: dict[str, Any],
+    starts: list[int],
+    children: list[dict[str, Any]],
+) -> int:
+    from bisect import bisect_left
+
+    parent_exit_ts = func_entry["exit_ts"]
+    idx = bisect_left(starts, func_entry["entry_ts"])
+    child_ns = 0
+    while idx < len(children) and starts[idx] <= parent_exit_ts:
+        child_func = children[idx]
+        if child_func is not func_entry and child_func["exit_ts"] <= parent_exit_ts:
+            child_ns += child_func["total_dur_ns"]
+        idx += 1
+    return child_ns
+
+
+def _compute_exclusive_self_durations(symbolicated_functions: list[dict[str, Any]]) -> None:
+    """Subtract direct child durations from nested call-tree parents in O(M log M)."""
+    indexed_children = _index_children_by_tid_depth(symbolicated_functions)
+    for func_entry in symbolicated_functions:
+        if func_entry["entry_ts"] <= 0 or func_entry["exit_ts"] < func_entry["entry_ts"]:
             continue
-        child_ns = sum(
-            child_func["total_dur_ns"]
-            for child_func in symbolicated_functions
-            if child_func is not func_entry
-            and child_func["tid"] == parent_tid
-            and child_func["call_depth"] == parent_depth + 1
-            and child_func["entry_ts"] >= parent_entry_ts
-            and child_func["exit_ts"] <= parent_exit_ts
-        )
+        child_bucket = indexed_children.get((func_entry["tid"], func_entry["call_depth"] + 1))
+        if child_bucket is None:
+            continue
+        child_ns = _sum_direct_child_ns(func_entry, child_bucket[0], child_bucket[1])
         self_ns = max(0, func_entry["total_dur_ns"] - child_ns)
         func_entry["self_duration_ms"] = round(self_ns / 1_000_000.0, 3)
 
@@ -324,7 +364,7 @@ def correlate_and_symbolicate_sim_events(
     segments = symbolicator.parse_proc_maps(maps_text)
     symbol_table = symbolicator.load_elf_symbol_table(mode=mode)
     decoded_hops, symbolicated_functions = _symbolicate_trace_events(
-        trace_events, symbolicator, segments, symbol_table, topology.worker_tid
+        trace_events, symbolicator, segments, symbol_table, topology.worker_tid, mode=mode
     )
     _compute_exclusive_self_durations(symbolicated_functions)
 

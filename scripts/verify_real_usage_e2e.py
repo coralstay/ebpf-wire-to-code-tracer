@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -134,7 +135,7 @@ _NODE_KEEPALIVE_JS = (
 )
 
 _PY_HTTP_SERVER = (
-    "import http.server,time;"
+    "import http.server,time\n"
     "class H(http.server.BaseHTTPRequestHandler):\n"
     " def do_GET(self):\n"
     "  time.sleep(0.025)\n"
@@ -201,9 +202,13 @@ def _stop_proc(proc: subprocess.Popen[str] | None) -> None:
 
 
 def _drive_remote_curl(host: str, urls: list[str], delay_sec: float = 1.6) -> None:
-    time.sleep(delay_sec)
+    time.sleep(min(delay_sec, 0.8))
     joined = " ".join(f"'{u}'" for u in urls)
-    _run_ssh(host, f"curl -s --max-time 6 {joined} >/dev/null 2>&1 || true", timeout=20.0)
+    wait_and_curl = (
+        "for _i in $(seq 1 40); do sudo -n test -e /sys/fs/bpf/kray_runtime_config_map && break; sleep 0.15; done; "
+        f"sleep 0.2; curl -s --max-time 6 {joined} >/dev/null 2>&1 || true"
+    )
+    _run_ssh(host, wait_and_curl, timeout=25.0)
 
 
 def _gate_1_doctor(host: str, out_dir: Path) -> dict[str, Any]:
@@ -333,7 +338,7 @@ def _gate_jvm_http_always_on(host: str, out_dir: Path) -> dict[str, Any]:
 
 def _gate_3_python_http_agent_live(host: str, out_dir: Path) -> dict[str, Any]:
     py_src = _PY_HTTP_SERVER.replace("__PORT__", str(PY_PORT))
-    srv = _start_remote_bg(host, f"exec python3 -c {json.dumps(py_src)}")
+    srv = _start_remote_bg(host, f"exec python3 -c {shlex.quote(py_src)}")
     ai_json = out_dir / "agent_live_ai.json"
     html_out = out_dir / "agent_live_dash.html"
     out_prefix = out_dir / "agent_live_trace"
@@ -378,7 +383,7 @@ def _gate_3_python_http_agent_live(host: str, out_dir: Path) -> dict[str, Any]:
     html_txt = html_out.read_text(encoding="utf-8")
     if float(diag.get("total_rtt_ms", 0)) <= 0 or not diag.get("hop_timeline"):
         raise RuntimeError(f"Gate 3 invalid ai_diagnosis.json: {diag}")
-    for token in ("<svg", "filterLayer(", "KRAY_API_TOKEN"):
+    for token in ("<svg", "filterLayer(", "kray-api-token"):
         if token not in html_txt:
             raise RuntimeError(f"Gate 3 dashboard HTML missing {token!r}")
     return {
@@ -389,22 +394,38 @@ def _gate_3_python_http_agent_live(host: str, out_dir: Path) -> dict[str, Any]:
     }
 
 
+def _is_valid_req_id(record: dict[str, Any]) -> bool:
+    return record.get("req_id") not in (None, "0x0")
+
+
+def _is_uprobe_entry(record: dict[str, Any]) -> bool:
+    return record.get("layer_type") == 4 and record.get("is_ret") == 0
+
+
+def _is_positive_uprobe_exit(record: dict[str, Any]) -> bool:
+    return record.get("layer_type") == 4 and record.get("is_ret") == 1 and int(record.get("duration_ns", 0)) > 0
+
+
+def _is_net_record_with_req(record: dict[str, Any]) -> bool:
+    return record.get("layer_type") in (2, 3) and _is_valid_req_id(record)
+
+
+def _is_off_cpu_sched_event(record: dict[str, Any]) -> bool:
+    return record.get("osi") == 6 and int(record.get("duration_ns", 0)) >= 8_000_000 and _is_valid_req_id(record)
+
+
+def _collect_matching_req_ids(records: list[dict[str, Any]], predicate: Any) -> set[str]:
+    return {r["req_id"] for r in records if predicate(r) and _is_valid_req_id(r)}
+
+
 def _verify_native_uprobe_jsonl(stdout_text: str) -> tuple[int, list[str]]:
     records = [json.loads(line) for line in stdout_text.splitlines() if line.strip()]
-    uprobe_entries = [r for r in records if r.get("layer_type") == 4 and r.get("is_ret") == 0]
-    uprobe_exits = [
-        r for r in records if r.get("layer_type") == 4 and r.get("is_ret") == 1 and int(r.get("duration_ns", 0)) > 0
-    ]
-    if not uprobe_entries or not uprobe_exits:
+    has_uprobe_entry = any(_is_uprobe_entry(r) for r in records)
+    uprobe_ids = _collect_matching_req_ids(records, _is_positive_uprobe_exit)
+    if not has_uprobe_entry or not uprobe_ids:
         raise RuntimeError(f"Gate 4 missing L7 Uprobe entry/exit events (records={len(records)})")
-    valid_id = lambda r: r.get("req_id") not in (None, "0x0")
-    uprobe_ids = {r["req_id"] for r in uprobe_exits if valid_id(r)}
-    net_ids = {r["req_id"] for r in records if r.get("layer_type") in (2, 3) and valid_id(r)}
-    off_cpu_ids = {
-        r["req_id"]
-        for r in records
-        if r.get("osi") == 6 and int(r.get("duration_ns", 0)) >= 8_000_000 and valid_id(r)
-    }
+    net_ids = _collect_matching_req_ids(records, _is_net_record_with_req)
+    off_cpu_ids = _collect_matching_req_ids(records, _is_off_cpu_sched_event)
     shared_ids = sorted(uprobe_ids & net_ids & off_cpu_ids)
     if not shared_ids:
         raise RuntimeError(

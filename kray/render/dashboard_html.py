@@ -61,6 +61,7 @@ _DASHBOARD_CONTROLS = """    <div class="hot-reload-bar" style="display:flex;gap
       <button class="pill active" onclick="triggerTraceAction('baseline')">Run Baseline Trace</button>
       <button class="pill" onclick="triggerTraceAction('fast')">Run Optimized (--fast-mode) Trace</button>
       <button class="pill" onclick="triggerTraceAction('overflow')">Simulate RingBuf Overflow (128 Drops)</button>
+      <label style="font-size:12px;">Token: <input id="kray-api-token" type="password" autocomplete="off" placeholder="Bearer token" style="width:120px;background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:3px 6px;font-size:12px;" /></label>
       <span id="dashboard-status" style="font-size:12px;color:#93c5fd;"></span>
     </div>"""
 
@@ -75,8 +76,7 @@ _DASHBOARD_PILLS = """  <div class="pill-bar" id="layer-filter-pills">
     <button class="pill" data-layer="L7" onclick="filterLayer('L7')">L7: App ALU</button>
   </div>"""
 
-_DASHBOARD_SCRIPT_TAIL = """    const KRAY_API_TOKEN = "__KRAY_API_TOKEN__";
-    let SELECTED_HOP_SYMBOL = DIAGNOSIS_DATA.bottleneck_summary.primary_suspect;
+_DASHBOARD_SCRIPT_TAIL = """    let SELECTED_HOP_SYMBOL = DIAGNOSIS_DATA.bottleneck_summary.primary_suspect;
     let HOP_BY_NODE_ID = new Map();
 
     function setDashboardStatus(message) {
@@ -86,8 +86,10 @@ _DASHBOARD_SCRIPT_TAIL = """    const KRAY_API_TOKEN = "__KRAY_API_TOKEN__";
 
     function apiHeaders() {
       const hdrs = { "Content-Type": "application/json" };
-      if (KRAY_API_TOKEN && KRAY_API_TOKEN !== "__KRAY_API_" + "TOKEN__") {
-        hdrs["Authorization"] = "Bearer " + KRAY_API_TOKEN;
+      const tokenInput = document.getElementById("kray-api-token");
+      const tokenVal = tokenInput ? tokenInput.value.trim() : "";
+      if (tokenVal) {
+        hdrs["Authorization"] = "Bearer " + tokenVal;
       }
       return hdrs;
     }
@@ -243,6 +245,15 @@ def _safe_json_for_script(payload: Any) -> str:
     )
 
 
+def _render_captured_packets_html(diag: dict[str, Any]) -> str:
+    packets_payload = diag.get("captured_packets", [])
+    if not packets_payload:
+        return html_lib.escape(
+            "No live packet samples captured (pass -P / --packets to capture Ingress/Egress wire & L7 previews)."
+        )
+    return html_lib.escape(json.dumps(packets_payload, indent=2))
+
+
 def render_interactive_dashboard_html(
     diag: dict[str, Any],
     svg_content: str,
@@ -264,6 +275,7 @@ def render_interactive_dashboard_html(
     timeline_html = html_lib.escape(json.dumps(diag["hop_timeline"], indent=2))
     nld_html = html_lib.escape(json.dumps(nld, indent=2))
     comp_html = html_lib.escape(comp_json_str)
+    packets_html = _render_captured_packets_html(diag)
 
     html_doc = (
         '<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n'
@@ -294,7 +306,9 @@ def render_interactive_dashboard_html(
         "(L2 -> L3 -> L4 -> Socket -> Syscall/MM/BlockIO -> L6 Sched Gate -> L7 ALU)</h3>\n"
         f"    <pre>{nld_html}</pre>\n"
         "    <h3>Tab 3: Before vs After Patch Comparison (--compare)</h3>\n"
-        f"    <pre>{comp_html}</pre>\n  </div>\n\n  <script>\n"
+        f"    <pre>{comp_html}</pre>\n"
+        "    <h3>Tab 4: Live Captured Wire &amp; L7 Packets (Ingress / Egress, Credential-Redacted)</h3>\n"
+        f'    <pre id="captured-packets-view">{packets_html}</pre>\n  </div>\n\n  <script>\n'
         f"    const DIAGNOSIS_DATA = {diag_json_str};\n"
         f"{_DASHBOARD_SCRIPT_TAIL}\n  </script>\n</body>\n</html>\n"
     )

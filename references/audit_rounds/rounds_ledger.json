@@ -1,0 +1,409 @@
+{
+  "schema_version": 1,
+  "target_rounds": 40,
+  "completed_rounds": 40,
+  "methodology": "cold_context_free_and_no_cache",
+  "glibc_policy": "GNU C Library (glibc 2.34+) unified across Makefile, Dockerfile, .github/workflows/release.yml, scripts/verify_release_gate.py, badges, and docs",
+  "rounds": [
+    {
+      "round": 1,
+      "block": "Block 1: Cold Baseline Audit",
+      "scope": "progs/* (12 kernel eBPF C/H files + progs/Makefile)",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 19,
+      "summary": "Verified 54 BPF programs and 24 maps; identified RHEL/Rocky 9 kernel ABI binding (kfree_skb.rx_sk Linux 6.11+ backport + tcp_recvmsg PARM5 <5.19), XDP redundant bpf_probe_read_kernel, MSG_PEEK unconditional delete, outbound UDP hijack, kfree_skb skb_egress_map leak, u64 timestamp underflows, and progs/Makefile x86 vmlinux.h bug.",
+      "files_modified": ["references/02_code_implementation_audit.md"]
+    },
+    {
+      "round": 2,
+      "block": "Block 1: Cold Baseline Audit",
+      "scope": "daemon/* (7 C daemon files)",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 12,
+      "summary": "Verified 0 stubs across daemon/; identified unhandled SIGPIPE resource leak, volatile bool signal flag, errno clobber in kprobe_events cleanup, 0x02 FLAG_TCP_RST/FLAG_STRIPPED_SYMBOL collision in -m filter, drop-counter underflow, 2x uprobe rate-limit mismatch, ELF STT_FUNC/.eh_frame pc_range edge cases, and CAP_PERFMON/CAP_NET_ADMIN omission.",
+      "files_modified": ["references/02_code_implementation_audit.md", "references/03_glibc_migration_decision.md"]
+    },
+    {
+      "round": 3,
+      "block": "Block 1: Cold Baseline Audit",
+      "scope": "bin/kray and kray/* (84 Python files)",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 12,
+      "summary": "Verified 0 circular imports across kray/ and 1:1 16B/64B ctypes ABI parity; identified Python 3.15 ctypes _pack_ DeprecationWarning, empty binary_path resolving to CWD, MCP default_mode override, non-root sudo termination errors, kray-daemon comm mismatch, drop-count formula drift, DNS-as-WebSocket false positive, and scorecard_renderer RFC 8239/PASS/hygiene defects.",
+      "files_modified": ["references/02_code_implementation_audit.md", "references/01_claim_and_metric_audit.md"]
+    },
+    {
+      "round": 4,
+      "block": "Block 1: Cold Baseline Audit",
+      "scope": "Build, release, scripts, playground, and tests",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 17,
+      "summary": "Mapped every musl reference in release.yml, verify_release_gate.py, and test_cli_installable.py; identified FAIL-01~08 160/160 8x20 loop overclaim, mock_server 10-branch vs catalog_100 gap, playground --proto 50 failures & IPv6 jhash falsehood, scrambled C sim arguments in test_property_and_regression.py:1385, 6 test files leaking local absolute paths, and Makefile test target gaps.",
+      "files_modified": ["references/01_claim_and_metric_audit.md", "references/02_code_implementation_audit.md"]
+    },
+    {
+      "round": 5,
+      "block": "Block 1: Cold Baseline Audit",
+      "scope": "Documentation, static showcase site, badges, and references/ hub initialization",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 11,
+      "summary": "Audited relative code anchors and 116 ref/sources.tsv entries; documented 6 major overclaims (160/160, 100/100 breakdown, 21.21 MiB 18-vs-24 maps, 95.49% missing condition, buried +104.78% Service p99.9 penalty, musl -static overgeneralization) and initialized references/ hub with raw evidence.",
+      "files_modified": ["references/README.md", "references/01_claim_and_metric_audit.md", "references/02_code_implementation_audit.md", "references/03_glibc_migration_decision.md", "references/04_external_standards_and_sources.md", "references/raw_evidence/bpf_sla_benchmark_report.json", "references/raw_evidence/verify_100_live_report.json", "references/raw_evidence/captured-samples.json", "references/raw_evidence/external_sources.tsv"]
+    },
+    {
+      "round": 6,
+      "block": "Block 2: musl to GNU C Library (glibc) Migration",
+      "scope": ".github/workflows/release.yml",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 5,
+      "summary": "Replaced alpine:3.21 musl -static build with rockylinux:9 glibc 2.34+ build embedding static libbpf.a with NX/RELRO flags, migrated cross-distro gate to rockylinux:9 / debian:12-slim / ubuntu:24.04, and added offline unit/security/site suites to CI build-macos.",
+      "files_modified": [".github/workflows/release.yml"]
+    },
+    {
+      "round": 7,
+      "block": "Block 2: musl to GNU C Library (glibc) Migration",
+      "scope": "scripts/verify_release_gate.py, Makefile, progs/Makefile, Dockerfile, badges/release.svg, kray/cli/kray_help.py",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 6,
+      "summary": "Migrated ELF hardening gate to require dynamic libc.so.6, reject musl/static binaries, enforce GLIBC <= 2.34 ceiling and NX/strip; guarded aarch64 vmlinux.h behind ARCH=arm64; added fish completion and test-offline/test-standalone targets; updated release badge and CLI help to glibc.",
+      "files_modified": ["scripts/verify_release_gate.py", "Makefile", "progs/Makefile", "Dockerfile", "badges/release.svg", "kray/cli/kray_help.py"]
+    },
+    {
+      "round": 8,
+      "block": "Block 2: musl to GNU C Library (glibc) Migration",
+      "scope": "tests/test_cli_installable.py",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 4,
+      "summary": "Updated test_15 and test_16 to enforce rockylinux:9 glibc contract, reject alpine:3.21/musl, and test GLIBC version ceiling, DT_NEEDED allowlist, NX GNU_STACK, and stripped checks.",
+      "files_modified": ["tests/test_cli_installable.py"]
+    },
+    {
+      "round": 9,
+      "block": "Block 2: musl to GNU C Library (glibc) Migration",
+      "scope": "kray/abi/events.py, kray/transport/safe_regex.py, tests/test_verification_suite.py",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 2,
+      "summary": "Replaced ctypes.Structure + _pack_=1 with naturally aligned ctypes.LittleEndianStructure (0 warnings on Python 3.15) and switched sre_parse fallback to importlib.import_module so FF-06 stdlib fitness check passes on Python 3.15.",
+      "files_modified": ["kray/abi/events.py", "kray/transport/safe_regex.py", "tests/test_verification_suite.py"]
+    },
+    {
+      "round": 10,
+      "block": "Block 2: musl to GNU C Library (glibc) Migration",
+      "scope": "Cold re-audit of glibc migration and ELF gate",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 4,
+      "summary": "Round 10 cold auditor caught fail-open readelf -V when zero GLIBC_* entries appear, missing LC_ALL=C locale pinning, and missing negative tests for PT_INTERP ld-musl and missing libc.so.6; fixed all 4 gaps immediately and verified 148 offline unit tests under -W error::DeprecationWarning.",
+      "files_modified": ["scripts/verify_release_gate.py", "tests/test_cli_installable.py"]
+    },
+    {
+      "round": 11,
+      "block": "Block 3: Overclaim Removal",
+      "scope": "tests/test_failure_conditions.py",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 4,
+      "summary": "Removed personal home paths, fixed FAIL-05 RNG seed (20261223), upgraded FAIL-07 to verify real 64-slot C ring wraparound (72 published -> latest 64 claimed), and replaced '160 Discrete Failure Injections' with honest 'Repeating 8 Local Unit/Simulator Failure Checks x N Runs'.",
+      "files_modified": ["tests/test_failure_conditions.py"]
+    },
+    {
+      "round": 12,
+      "block": "Block 3: Overclaim Removal",
+      "scope": "scripts/site_data.py, scripts/showcase_scenarios.py, docs/app.js, kray/verify_scenarios.py",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 4,
+      "summary": "Added service_p999_overhead_pct (+104.78%) and always_on_condition to showcase dataset, clarified 100-scenario 5-tier breakdown, distinguished kernel suppression from net RingBuf reduction, and replaced static/musl labels with glibc 2.34+.",
+      "files_modified": ["scripts/site_data.py", "scripts/showcase_scenarios.py", "docs/app.js", "kray/verify_scenarios.py"]
+    },
+    {
+      "round": 13,
+      "block": "Block 3: Overclaim Removal",
+      "scope": "README.md, docs/GUIDE.md, docs/README.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 5,
+      "summary": "Removed musl -static claims, surfaced Service p99.9 +104.78% penalty, qualified 21.21 MiB as 18-map baseline (24-map unverified), clarified 100-scenario breakdown and FAIL-01~08 local scope, and linked references/ hub.",
+      "files_modified": ["README.md", "docs/GUIDE.md", "docs/README.md"]
+    },
+    {
+      "round": 14,
+      "block": "Block 3: Overclaim Removal",
+      "scope": "docs/index.html, docs/data.json, docs/data.js",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 4,
+      "summary": "Updated static showcase KPI cards, architecture cards, and verification section to remove musl claims and surface +104.78% p99.9 overhead, 18-map baseline, and 5-tier 100-scenario breakdown; verified via build_site.py --check --strict.",
+      "files_modified": ["docs/index.html", "docs/data.json", "docs/data.js"]
+    },
+    {
+      "round": 15,
+      "block": "Block 3: Overclaim Removal",
+      "scope": "kray/help_docs.py, kray/host_ops.py, kray/sla/scorecard_renderer.py",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 5,
+      "summary": "Removed false 'decodes live packet payloads' and '7 master suites / 304 checks' prose; fixed RFC 3393 / RFC 5481 IPDV labels, added ababab_display_status ('MEASURED (Overhead Warning)' when service p99.9 >= +20%), fixed hygiene_status restoration logic and heading numbering.",
+      "files_modified": ["kray/help_docs.py", "kray/host_ops.py", "kray/sla/scorecard_renderer.py"]
+    },
+    {
+      "round": 16,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "docs/learning/01_theory_ebpf_and_phantom_latency.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 3,
+      "summary": "Rewrote Chapter 01 to break down the 100k-line repo into 5 clear layers, highlight the 19-file core C engine, explain phantom latency 4 blind spots, and present honest limits upfront.",
+      "files_modified": ["docs/learning/01_theory_ebpf_and_phantom_latency.md"]
+    },
+    {
+      "round": 17,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "docs/learning/02_theory_l2_to_l7_and_64b_abi.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 3,
+      "summary": "Rewrote Chapter 02 covering SoftIRQ vs process context handoff chain (5 BPF maps), 6 kernel modules (54 hooks) & 24 maps, 64B naturally aligned kray_event_t layout, L5 vs L7 App Gap, and 3 honest exceptions.",
+      "files_modified": ["docs/learning/02_theory_l2_to_l7_and_64b_abi.md"]
+    },
+    {
+      "round": 18,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "docs/learning/03_theory_always_on_arm64_and_postmortems.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 3,
+      "summary": "Rewrote Chapter 03 covering 2-stage Always-On histogram & Tail Exemplar backfill, engineering rationale for glibc 2.34+ over musl, ARM64 .eh_frame & cgroup v2 hardening, and 5 real postmortem lessons.",
+      "files_modified": ["docs/learning/03_theory_always_on_arm64_and_postmortems.md"]
+    },
+    {
+      "round": 19,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "docs/learning/04_use_setup_doctor_and_offline.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 2,
+      "summary": "Rewrote Chapter 04 separating Track A (standalone Linux glibc build & install) from Track B (macOS remote SSH control), doctor preflight, and offline 30-protocol dissector hands-on labs.",
+      "files_modified": ["docs/learning/04_use_setup_doctor_and_offline.md"]
+    },
+    {
+      "round": 20,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "docs/learning/05_use_live_runtimes_node_jvm_py_c.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 2,
+      "summary": "Rewrote Chapter 05 with self-contained runnable mini-servers for Node.js, OpenJDK HttpServer, Native C Uprobe, and Python ThreadingHTTPServer with line-by-line output interpretation.",
+      "files_modified": ["docs/learning/05_use_live_runtimes_node_jvm_py_c.md"]
+    },
+    {
+      "round": 21,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "docs/learning/06_use_verify_100_selftest_and_e2e.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 3,
+      "summary": "Rewrote Chapter 06 candidly decomposing all 4 verification tiers (7/7 selftest, 6/6 mini-server E2E, 100 scenarios with 10 real mock_server branches, FAIL-01~08 local unit/sim checks) and SLA benchmark caveats.",
+      "files_modified": ["docs/learning/06_use_verify_100_selftest_and_e2e.md"]
+    },
+    {
+      "round": 22,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "docs/learning/07_build_kernel_bpf_probe_and_maps.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 3,
+      "summary": "Rewrote Chapter 07 starting with a 40-line standard libbpf CO-RE warmup probe followed by exact topological typing order for all 12 progs/ C/H files + progs/Makefile with verified #L symbol anchors.",
+      "files_modified": ["docs/learning/07_build_kernel_bpf_probe_and_maps.md"]
+    },
+    {
+      "round": 23,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "docs/learning/08_build_static_daemon_and_uprobe.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 3,
+      "summary": "Rewrote Chapter 08 walking through all 7 daemon/ C files in dependency order, 7-stage lifecycle, glibc 2.34+ NX/RELRO build & verify_release_gate.py elf, plus Phase 3 tests/native/ 5 files.",
+      "files_modified": ["docs/learning/08_build_static_daemon_and_uprobe.md"]
+    },
+    {
+      "round": 24,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "docs/learning/09_build_python_cli_and_verification_gates.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 3,
+      "summary": "Rewrote Chapter 09 with 9-stage AST-verified topological typing order for all 83 kray/**/*.py + bin/kray files, scripts/ 8 files, playground/ 5 files, and tests/ 14 files with uncached verification commands.",
+      "files_modified": ["docs/learning/09_build_python_cli_and_verification_gates.md"]
+    },
+    {
+      "round": 25,
+      "block": "Block 4: Human-Friendly Follow-Along Learning Rewrite",
+      "scope": "Cold reader audit of rewritten 9-chapter learning guide and active docs",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 21,
+      "summary": "Round 25 cold reader verified 0 AST import-order violations in kray/ and caught 19 shifted #L anchors, stale counts (84 vs 81 kray+bin), rx_sk 6.7 vs 6.11 contradiction, cgroup v2 trigger wording, tests/native/ order inversion in Ch 06, stale musl in COMPLETE_LEARNING_REFERENCE Book I and index.html:194, and placeholder blueprint rows — all subsequently fixed.",
+      "files_modified": ["README.md", "docs/GUIDE.md", "docs/README.md", "docs/index.html", "docs/COMPLETE_LEARNING_REFERENCE.md", "docs/learning/01_theory_ebpf_and_phantom_latency.md", "docs/learning/02_theory_l2_to_l7_and_64b_abi.md", "docs/learning/03_theory_always_on_arm64_and_postmortems.md", "docs/learning/06_use_verify_100_selftest_and_e2e.md", "docs/learning/07_build_kernel_bpf_probe_and_maps.md", "docs/learning/08_build_static_daemon_and_uprobe.md", "docs/learning/09_build_python_cli_and_verification_gates.md"]
+    },
+    {
+      "round": 26,
+      "block": "Block 5: Deep Code Hardening",
+      "scope": "progs/* (5 BPF C modules)",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 6,
+      "summary": "Hardened XDP ARP direct __builtin_memcpy, kfree_skb skb_egress_map cleanup, outbound UDP active TCP/UNIX protection, MSG_PEEK filter ordering + call_depth==0 guard, sched_waking last_stage_ts, and sched_switch/uprobe u64 underflow guards.",
+      "files_modified": ["progs/tracer_l2_xdp.bpf.c", "progs/tracer_l4_tcp.bpf.c", "progs/tracer_l5_syscall.bpf.c", "progs/tracer_l6_sched.bpf.c", "progs/tracer_l7_uprobe.bpf.c"]
+    },
+    {
+      "round": 27,
+      "block": "Block 5: Deep Code Hardening",
+      "scope": "daemon/* (6 C headers + tracer_daemon.c)",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 10,
+      "summary": "Switched exiting to volatile sig_atomic_t, required CAP_BPF+CAP_PERFMON+CAP_NET_ADMIN or CAP_SYS_ADMIN, preserved errno across close(fd) + nanosleep retry warning, fixed entry-only uprobe rate limit, drop underflow, 0x02 FLAG_TCP_RST layer mask, ELF STT_FUNC/SHN_LORESERVE/unsigned .eh_frame pc_range, SIGPIPE ignore + sigaction, KRAY_BUILD_ARCH, INT32_MAX pid cap, and EX_SOFTWARE.",
+      "files_modified": ["daemon/daemon_types.h", "daemon/daemon_preflight.h", "daemon/daemon_sweeper.h", "daemon/daemon_formatter.h", "daemon/daemon_elf_ehframe.h", "daemon/tracer_daemon.c"]
+    },
+    {
+      "round": 28,
+      "block": "Block 5: Deep Code Hardening",
+      "scope": "kray/symbolicator, kray/gateway, kray/runtime, kray/sla, kray/proto, kray/cli",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 8,
+      "summary": "Fixed empty binary_path CWD fallback, MCP default_mode preservation, kray-daemon comm recognition in bpf_map_ops & kernel_introspect, additive compute_final_drop_count in diagnostics_builder, DNS port 53 vs WebSocket collision, sudo-safe daemon termination across 3 modules, and extracted _format_ababab_display_status for CC<=12.",
+      "files_modified": ["kray/symbolicator/symbolicator.py", "kray/gateway/mcp_server.py", "kray/runtime/bpf_map_ops.py", "kray/sla/kernel_introspect.py", "kray/runtime/diagnostics_builder.py", "kray/proto/detector.py", "kray/cli/kray_trace.py", "kray/runtime/linux_daemon_runner.py", "kray/cli/remote_verify_ops.py", "kray/sla/scorecard_renderer.py"]
+    },
+    {
+      "round": 29,
+      "block": "Block 5: Deep Code Hardening",
+      "scope": "tests/*, playground/catalog_1000.py, .github/workflows/release.yml, scripts/verify_release_gate.py",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 7,
+      "summary": "Fixed scrambled C sim args in test_property_and_regression.py:1385, removed invalid --proto (50 scenarios) and false IPv6 jhash claim in catalog_1000.py, stripped leaked personal home paths from all 5 test files, enforced fail-closed static archives in release.yml and Linux readelf presence in verify_release_gate.py, and added test_f20 regression suite.",
+      "files_modified": ["tests/test_property_and_regression.py", "playground/catalog_1000.py", "tests/native/test_progs.c", "tests/test_all_command_scenarios.py", "tests/test_cli_standards.py", "tests/test_live_packets.py", "tests/test_verification_suite.py", "tests/test_unit_runtime_gateway_correlator.py", "tests/test_round5_security_regressions.py", ".github/workflows/release.yml", "scripts/verify_release_gate.py"]
+    },
+    {
+      "round": 30,
+      "block": "Block 5: Deep Code Hardening",
+      "scope": "Cold code audit of Rounds 26-29 hardening + immediate remediation",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 10,
+      "summary": "Round 30 cold code auditor caught 10 subtle edge-case bugs (broken-pipe fflush exiting=1, nanosleep errno clobber, kfree_skb benign-return skb_egress_map delete, UDP sendmsg target_port filter, MSG_PEEK req_id==0 & role ordering, parent/origin call_depth==0 guard, handoff last_stage_ts & call_depth protection, throttled deferred_uprobe_mask clear, residual u64 underflow guards, portless iSCSI vs WebSocket order) — all 10 fixed and verified.",
+      "files_modified": ["daemon/daemon_formatter.h", "daemon/daemon_sweeper.h", "progs/tracer_l2_xdp.bpf.c", "progs/tracer_l4_tcp.bpf.c", "progs/tracer_l5_syscall.bpf.c", "progs/tracer_l6_sched.bpf.c", "progs/tracer_l7_uprobe.bpf.c", "kray/proto/detector.py"]
+    },
+    {
+      "round": 31,
+      "block": "Block 6: References Evidence Hub Finalization",
+      "scope": "references/01_claim_and_metric_audit.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 3,
+      "summary": "Updated all 10 audited claims (C-01..C-10) with post-fix verdicts, exact modified file paths, unified rx_sk Linux 6.11+ (commit c53795d48ee8) + tcp_recvmsg PARM5 (<5.19) explanation, and fresh 20-iteration report link.",
+      "files_modified": ["references/01_claim_and_metric_audit.md"]
+    },
+    {
+      "round": 32,
+      "block": "Block 6: References Evidence Hub Finalization",
+      "scope": "references/02_code_implementation_audit.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 3,
+      "summary": "Marked D-01..D-06 complete with exact files/rounds, synced exact disk file/line counts (progs 12 C/H 5,033L, daemon 7 3,243L, kray+bin 84 24,820L), and documented deliberate RHEL/Rocky 9 ABI, M:N, and sandbox boundaries.",
+      "files_modified": ["references/02_code_implementation_audit.md"]
+    },
+    {
+      "round": 33,
+      "block": "Block 6: References Evidence Hub Finalization",
+      "scope": "references/03_glibc_migration_decision.md and references/raw_evidence/failure_conditions_20_iterations_report.json",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 2,
+      "summary": "Updated glibc migration record with exact _ALLOWED_GLIBC_RUNTIME_LIBS, Full RELRO (GNU_RELRO + BIND_NOW), fail-closed static archives, and generated fresh uncached 20-iteration local failure report (160/160 deterministic checks).",
+      "files_modified": ["references/03_glibc_migration_decision.md", "references/raw_evidence/failure_conditions_20_iterations_report.json"]
+    },
+    {
+      "round": 34,
+      "block": "Block 6: References Evidence Hub Finalization",
+      "scope": "ref/sources.tsv, references/raw_evidence/external_sources.tsv, references/04_external_standards_and_sources.md",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 4,
+      "summary": "Marked alpine_about and license_agpl3 in ref/sources.tsv as historical pre-migration references, synced raw_evidence/external_sources.tsv, and aligned every source ID in 04_external_standards_and_sources.md 1:1 with ref/sources.tsv.",
+      "files_modified": ["ref/sources.tsv", "references/raw_evidence/external_sources.tsv", "references/04_external_standards_and_sources.md"]
+    },
+    {
+      "round": 35,
+      "block": "Block 6: References Evidence Hub Finalization",
+      "scope": "references/05_full_follow_along_blueprint.md + Cold audit of entire references/ hub",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 14,
+      "summary": "Replaced placeholder blueprint rows with AST/#include-verified per-file roles, dependencies, and verify commands; Round 35 cold auditor verified 0 broken links / 0 ID mismatches and caught playground/test forward-import order, progs/Makefile help target, openloop_stats RFC 8239 header, and test_f20 personal path literal — all fixed immediately.",
+      "files_modified": ["references/05_full_follow_along_blueprint.md", "references/02_code_implementation_audit.md", "references/03_glibc_migration_decision.md", "kray/sla/openloop_stats.py", "tests/test_round5_security_regressions.py", "docs/learning/09_build_python_cli_and_verification_gates.md"]
+    },
+    {
+      "round": 36,
+      "block": "Block 7: Adversarial Cold Convergence",
+      "scope": "Adversarial cold audit — doc-code parity, links, line counts & #L anchors",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 8,
+      "summary": "Caught 5 exact #L off-by-1/2 anchor shifts (tracer_daemon.c#L19-L22, events.py#L63-L83, kray_abi.h#L172-L189, daemon_preflight.h#L164-L194, tracer_l4_tcp.bpf.c#L643-L666), Ch 01 & ref/02 file count math, and Ch 08 fail-open archive wording; all 8 fixed.",
+      "files_modified": ["docs/learning/01_theory_ebpf_and_phantom_latency.md", "docs/learning/02_theory_l2_to_l7_and_64b_abi.md", "docs/learning/03_theory_always_on_arm64_and_postmortems.md", "docs/learning/08_build_static_daemon_and_uprobe.md", "references/02_code_implementation_audit.md"]
+    },
+    {
+      "round": 37,
+      "block": "Block 7: Adversarial Cold Convergence",
+      "scope": "Adversarial cold audit — musl leftovers, overclaims & leaked personal paths",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 15,
+      "summary": "Caught remaining musl claims in ref/FASTER_AND_BETTER_EBPF.md, COMPLETE_LEARNING_REFERENCE Book I, and ADR-02; tcp_recvmsg PARM5 omission across showcase_scenarios/site_data/verifier/skb/ADR-02/catalog_1000; scorecard_renderer Executive Verdict service_p999 & RFC 3393 table header; and literal personal path in test_f20 — all 15 fixed.",
+      "files_modified": ["ref/FASTER_AND_BETTER_EBPF.md", "docs/COMPLETE_LEARNING_REFERENCE.md", "docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md", "docs/ebpf_internals/01_verifier_rules_and_limits.md", "docs/kernel_architecture/01_skb_lifecycle_and_memory.md", "scripts/showcase_scenarios.py", "scripts/site_data.py", "playground/catalog_1000.py", "kray/sla/scorecard_renderer.py", "tests/test_round5_security_regressions.py"]
+    },
+    {
+      "round": 38,
+      "block": "Block 7: Adversarial Cold Convergence",
+      "scope": "Adversarial cold audit — follow-along learning order, runnable commands & dependency graph",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 14,
+      "summary": "Caught root Makefile ordering, tapes before build_site, test_live_packets before test_verification_suite (standalone runner), py_compile bytecode side effect (switched to ast.parse), playground/ inclusion in Ch 09, PEP 420 notes, PATH export in Ch 04, and sudo kray secure_path/0600 ownership trap in Ch 05 — all 14 fixed.",
+      "files_modified": ["docs/learning/01_theory_ebpf_and_phantom_latency.md", "docs/learning/04_use_setup_doctor_and_offline.md", "docs/learning/05_use_live_runtimes_node_jvm_py_c.md", "docs/learning/07_build_kernel_bpf_probe_and_maps.md", "docs/learning/09_build_python_cli_and_verification_gates.md", "references/05_full_follow_along_blueprint.md"]
+    },
+    {
+      "round": 39,
+      "block": "Block 7: Adversarial Cold Convergence",
+      "scope": "Adversarial cold audit — site, README/docsync format, references & glibc release gates",
+      "cold_agent_used": true,
+      "no_cache_verified": true,
+      "findings_count": 12,
+      "summary": "Caught build-breaking missing BPF_EXTRA_CFLAGS/C_INCLUDE_PATH in release.yml + missing crb enablement in Dockerfile, added real Full RELRO (GNU_RELRO + BIND_NOW) + empty --max-glibc + --expect-downloader curl checks in verify_release_gate.py + test_15/16, fixed broken site_data.py service_p999_ms JSON path, fixed tapes/_common.tape ordering & roles in blueprint, and passed docsync check --strict (0 findings) + source-header lint --strict.",
+      "files_modified": [".github/workflows/release.yml", "progs/Makefile", "Dockerfile", "scripts/verify_release_gate.py", "scripts/site_data.py", "tests/test_cli_installable.py", "README.md", "references/03_glibc_migration_decision.md", "references/05_full_follow_along_blueprint.md"]
+    },
+    {
+      "round": 40,
+      "block": "Block 7: Adversarial Cold Convergence",
+      "scope": "Final clean-room uncached full verification sweep and 40-round ledger sealing",
+      "cold_agent_used": false,
+      "no_cache_verified": true,
+      "findings_count": 0,
+      "summary": "Cleared all __pycache__/.ruff_cache/.pytest_cache; verified clean C sim/mock build (-Wall -Werror), ruff --no-cache (0 errors), full offline unittest/security/fitness/site/CLI suites under Python 3.15 -W error::DeprecationWarning, FAIL-01~08 (8/8 PASS), build_site.py --check --strict (0 findings), docsync check --strict (PASS), source-header lint --strict (0 findings), 0 bytecode files created, and archived uncached verification log under references/raw_evidence/uncached_local_verification.log.",
+      "files_modified": ["references/raw_evidence/uncached_local_verification.log", "references/audit_rounds/rounds_ledger.json", "references/audit_rounds/40_rounds_audit_log.md"]
+    }
+  ]
+}

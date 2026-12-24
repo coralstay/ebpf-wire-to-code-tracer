@@ -1,0 +1,959 @@
+{
+  "metadata": {
+    "suite": "eBPF-WireToCode-Tracer Failure Conditions Reliability",
+    "iterations_requested": 20,
+    "total_evaluations": 160,
+    "total_passed": 160,
+    "pass_rate_percent": 100.0,
+    "all_passed": true,
+    "timing": {
+      "total_ms": 1558.259,
+      "mean_ms": 77.883,
+      "min_ms": 3.476,
+      "max_ms": 1480.195,
+      "std_dev_ms": 321.713
+    }
+  },
+  "iterations": [
+    {
+      "iteration": 1,
+      "passed": true,
+      "duration_ms": 1480.195,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 2,
+      "passed": true,
+      "duration_ms": 4.636,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 3,
+      "passed": true,
+      "duration_ms": 4.389,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 4,
+      "passed": true,
+      "duration_ms": 3.502,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 5,
+      "passed": true,
+      "duration_ms": 4.626,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 6,
+      "passed": true,
+      "duration_ms": 3.837,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 7,
+      "passed": true,
+      "duration_ms": 3.901,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 8,
+      "passed": true,
+      "duration_ms": 4.155,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 9,
+      "passed": true,
+      "duration_ms": 4.397,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 10,
+      "passed": true,
+      "duration_ms": 3.953,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 11,
+      "passed": true,
+      "duration_ms": 4.129,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 12,
+      "passed": true,
+      "duration_ms": 4.374,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 13,
+      "passed": true,
+      "duration_ms": 4.629,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 14,
+      "passed": true,
+      "duration_ms": 3.539,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 15,
+      "passed": true,
+      "duration_ms": 3.476,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 16,
+      "passed": true,
+      "duration_ms": 3.92,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 17,
+      "passed": true,
+      "duration_ms": 5.052,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 18,
+      "passed": true,
+      "duration_ms": 3.669,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 19,
+      "passed": true,
+      "duration_ms": 3.504,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    },
+    {
+      "iteration": 20,
+      "passed": true,
+      "duration_ms": 3.776,
+      "tests": {
+        "FAIL-01": {
+          "name": "Root & BTF Preflight Check",
+          "passed": true,
+          "detail": "Pre-flight privilege/BTF/tracefs helpers & C daemon cgroup v2 guards verified"
+        },
+        "FAIL-02": {
+          "name": "Microburst Ringbuffer Saturation",
+          "passed": true,
+          "detail": "Real C ringbuf saturation (drop_cnt_map=12), correlator tracking & overflow alert verified"
+        },
+        "FAIL-03": {
+          "name": "TCP Ephemeral Port Reuse (TIME_WAIT)",
+          "passed": true,
+          "detail": "Ephemeral port reuse isolated cleanly in C hooks + correlator: Req1=0x3b9aca0c9db0 -> Req2=0x3b9ad5b49db0"
+        },
+        "FAIL-04": {
+          "name": "Stranded Orphan Flow Context Leak",
+          "passed": true,
+          "detail": "Production RequestCorrelator orphan TTL GC (10 evicted, 5 active kept) & daemon_sweeper.h verified"
+        },
+        "FAIL-05": {
+          "name": "Malformed & Fuzzed Wire Payloads",
+          "passed": true,
+          "detail": "Fuzz resilience 100%: Evaluated 242 malformed vectors across all 22 protocols with 0 crashes"
+        },
+        "FAIL-06": {
+          "name": "Stripped Binary & ASLR Offset Drift",
+          "passed": true,
+          "detail": "Stripped binary identified and resolved via real BinarySymbolicator (libcrypto_mock.so+0x1140)"
+        },
+        "FAIL-07": {
+          "name": "Thread Migration & Handoff Wraparound",
+          "passed": true,
+          "detail": "Handoff sequence tracking & C 64-slot ring wraparound (72 published -> latest 64 claimed) verified in simulator"
+        },
+        "FAIL-08": {
+          "name": "IP Fragmentation & Non-Linear SKB",
+          "passed": true,
+          "detail": "IP fragmentation flags (MF / frag_offset & 0x3FFF) verified in C xdp_ingress_filter & dissector"
+        }
+      }
+    }
+  ]
+}

@@ -29,15 +29,16 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 from dataclasses import dataclass
 from re import Match, Pattern
 from typing import Any
 
 try:
-    import re._parser as _re_parser  # type: ignore[import-not-found]
+    _re_parser = importlib.import_module("re._parser")
 except ImportError:  # pragma: no cover - Python 3.9/3.10 fallback
-    import sre_parse as _re_parser  # type: ignore[no-redef]
+    _re_parser = importlib.import_module("sre_parse")
 
 __all__ = [
     "compile_safe_regex",

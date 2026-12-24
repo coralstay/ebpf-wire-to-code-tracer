@@ -140,15 +140,27 @@ def run_openloop(
     close_per_req: bool = False,
 ) -> OpenLoopGenResult:
     """Run the compiled C open-loop load generator and decode its JSON telemetry."""  # ---- 2
+    import math
+
+    if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+        raise ValueError(f"Invalid open-loop target port: {port!r}")
+    if not isinstance(conns, int) or isinstance(conns, bool) or not (1 <= conns <= 256):
+        raise ValueError(f"Invalid open-loop connection count: {conns!r}")
+    rps_f = float(rps)
+    dur_f = float(duration_sec)
+    if not math.isfinite(rps_f) or not (0.0 < rps_f <= 1_000_000.0):
+        raise ValueError(f"Invalid open-loop RPS (must be finite in (0, 1e6]): {rps!r}")
+    if not math.isfinite(dur_f) or not (0.0 < dur_f <= 3600.0):
+        raise ValueError(f"Invalid open-loop duration_sec (must be finite in (0, 3600]): {duration_sec!r}")
     safe_path = _validate_openloop_path(path)
     command_argv = [
         str(generator_binary),
         "--port",
         str(port),
         "--rps",
-        f"{rps:.2f}",
+        f"{rps_f:.2f}",
         "--duration",
-        f"{duration_sec:.2f}",
+        f"{dur_f:.2f}",
         "--conns",
         str(conns),
         "--path",
@@ -156,7 +168,7 @@ def run_openloop(
     ]
     if close_per_req:
         command_argv.append("--close")
-    command_stdout = run_command(command_argv, timeout=duration_sec + 30.0)
+    command_stdout = run_command(command_argv, timeout=dur_f + 30.0)
     return json.loads(command_stdout.strip())
 
 

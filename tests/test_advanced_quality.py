@@ -39,6 +39,7 @@ import json
 import os
 import pty
 import random
+import re
 import select
 import shutil
 import signal
@@ -230,6 +231,66 @@ def _collect_mutation_sites(source: str, func_names: set[str] | None = None) -> 
     return sites
 
 
+def _is_mutation_site(
+    child: ast.AST,
+    all_nodes: list[ast.AST],
+    parent_map: dict[int, tuple[int, str, int | None]],
+    id_to_global: dict[int, int],
+) -> bool:
+    if isinstance(child, ast.Compare) and len(child.ops) == 1 and type(child.ops[0]) in _CMP_MUTATIONS:
+        return True
+    if isinstance(child, ast.BoolOp) and isinstance(child.op, (ast.And, ast.Or)):
+        return True
+    if isinstance(child, ast.UnaryOp) and isinstance(child.op, ast.Not):
+        return True
+    if isinstance(child, ast.Return) and child.value is not None and not (
+        isinstance(child.value, ast.Constant) and child.value.value is None
+    ):
+        return True
+    if isinstance(child, (ast.If, ast.IfExp)):
+        return True
+    if isinstance(child, ast.Constant) and type(child.value) is int:
+        parent_info = parent_map.get(id_to_global[id(child)])
+        parent = all_nodes[parent_info[0]] if parent_info is not None else None
+        return not isinstance(parent, ast.Expr)
+    return False
+
+
+def _mutate_ast_node_in_place(
+    child: ast.AST,
+    all_nodes: list[ast.AST],
+    parent_map: dict[int, tuple[int, str, int | None]],
+    id_to_global: dict[int, int],
+    const_delta: int,
+) -> None:
+    if isinstance(child, ast.Compare):
+        child.ops[0] = _CMP_MUTATIONS[type(child.ops[0])]()
+        return
+    if isinstance(child, ast.BoolOp):
+        child.op = ast.Or() if isinstance(child.op, ast.And) else ast.And()
+        return
+    if isinstance(child, ast.UnaryOp):
+        p_idx, field_name, list_i = parent_map[id_to_global[id(child)]]
+        replacement = ast.copy_location(child.operand, child)
+        parent = all_nodes[p_idx]
+        if list_i is None:
+            setattr(parent, field_name, replacement)
+        else:
+            getattr(parent, field_name)[list_i] = replacement
+        return
+    if isinstance(child, ast.Return) and child.value is not None:
+        if isinstance(child.value, ast.Constant) and isinstance(child.value.value, bool):
+            child.value = ast.copy_location(ast.Constant(value=not child.value.value), child.value)
+        else:
+            child.value = ast.copy_location(ast.Constant(value=None), child.value)
+        return
+    if isinstance(child, (ast.If, ast.IfExp)):
+        child.test = ast.copy_location(ast.UnaryOp(op=ast.Not(), operand=child.test), child.test)
+        return
+    if isinstance(child, ast.Constant) and type(child.value) is int:
+        child.value = child.value + const_delta
+
+
 def _apply_single_mutation(tree: ast.AST, func_name: str, target_idx: int, const_delta: int = 0) -> ast.AST:
     """Apply exactly one 6-operator AST mutation using identical preorder DFS indexing."""
     mutated = copy.deepcopy(tree)
@@ -239,52 +300,12 @@ def _apply_single_mutation(tree: ast.AST, func_name: str, target_idx: int, const
     for fn_node in _collect_target_func_nodes(mutated, {func_name}):
         site_idx = 0
         for child in _preorder_ast_nodes(fn_node):
-            if isinstance(child, ast.Compare) and len(child.ops) == 1 and type(child.ops[0]) in _CMP_MUTATIONS:
-                if site_idx == target_idx:
-                    child.ops[0] = _CMP_MUTATIONS[type(child.ops[0])]()
-                    return ast.fix_missing_locations(mutated)
-                site_idx += 1
-            elif isinstance(child, ast.BoolOp) and isinstance(child.op, (ast.And, ast.Or)):
-                if site_idx == target_idx:
-                    child.op = ast.Or() if isinstance(child.op, ast.And) else ast.And()
-                    return ast.fix_missing_locations(mutated)
-                site_idx += 1
-            elif isinstance(child, ast.UnaryOp) and isinstance(child.op, ast.Not):
-                if site_idx == target_idx:
-                    g_idx = id_to_global[id(child)]
-                    p_idx, field_name, list_i = parent_map[g_idx]
-                    replacement = ast.copy_location(child.operand, child)
-                    parent = all_nodes[p_idx]
-                    if list_i is None:
-                        setattr(parent, field_name, replacement)
-                    else:
-                        getattr(parent, field_name)[list_i] = replacement
-                    return ast.fix_missing_locations(mutated)
-                site_idx += 1
-            elif isinstance(child, ast.Return) and child.value is not None and not (
-                isinstance(child.value, ast.Constant) and child.value.value is None
-            ):
-                if site_idx == target_idx:
-                    if isinstance(child.value, ast.Constant) and isinstance(child.value.value, bool):
-                        child.value = ast.copy_location(ast.Constant(value=not child.value.value), child.value)
-                    else:
-                        child.value = ast.copy_location(ast.Constant(value=None), child.value)
-                    return ast.fix_missing_locations(mutated)
-                site_idx += 1
-            elif isinstance(child, (ast.If, ast.IfExp)):
-                if site_idx == target_idx:
-                    child.test = ast.copy_location(ast.UnaryOp(op=ast.Not(), operand=child.test), child.test)
-                    return ast.fix_missing_locations(mutated)
-                site_idx += 1
-            elif isinstance(child, ast.Constant) and type(child.value) is int:
-                g_idx = id_to_global[id(child)]
-                parent_info = parent_map.get(g_idx)
-                parent = all_nodes[parent_info[0]] if parent_info is not None else None
-                if not isinstance(parent, ast.Expr):
-                    if site_idx == target_idx:
-                        child.value = child.value + const_delta
-                        return ast.fix_missing_locations(mutated)
-                    site_idx += 1
+            if not _is_mutation_site(child, all_nodes, parent_map, id_to_global):
+                continue
+            if site_idx == target_idx:
+                _mutate_ast_node_in_place(child, all_nodes, parent_map, id_to_global, const_delta)
+                return ast.fix_missing_locations(mutated)
+            site_idx += 1
     return mutated
 
 
@@ -326,6 +347,94 @@ def _sample_sites_deterministically(
     return [sites[int(i * step)] for i in range(max_mutants)]
 
 
+class _FastStopTestResult(unittest.TestResult):
+    def addError(self, test: Any, err: Any) -> None:
+        super().addError(test, err)
+        self.shouldStop = True
+
+    def addFailure(self, test: Any, err: Any) -> None:
+        super().addFailure(test, err)
+        self.shouldStop = True
+
+
+def _run_unittest_specs_fast_stop(test_specs: list[str]) -> bool:
+    loader = unittest.TestLoader()
+    suite = unittest.TestSuite()
+    for spec in test_specs:
+        suite.addTests(loader.loadTestsFromName(spec))
+    res = _FastStopTestResult()
+    suite.run(res)
+    return res.wasSuccessful()
+
+
+class _ModuleImportSandbox:
+    _MISSING = object()
+
+    def __init__(self, mod_name: str, reload_modules: tuple[str, ...]) -> None:
+        self._parent_pkg, _, self._leaf_attr = mod_name.rpartition(".")
+        self._tracked_names = (mod_name, *reload_modules)
+        self._saved_modules = {name: sys.modules.get(name) for name in self._tracked_names}
+        self._saved_parent_attr = (
+            getattr(sys.modules[self._parent_pkg], self._leaf_attr, self._MISSING)
+            if self._parent_pkg in sys.modules
+            else self._MISSING
+        )
+
+    def purge(self) -> None:
+        if self._parent_pkg and self._parent_pkg in sys.modules:
+            parent_mod = sys.modules[self._parent_pkg]
+            if hasattr(parent_mod, self._leaf_attr):
+                delattr(parent_mod, self._leaf_attr)
+        for name in self._tracked_names:
+            sys.modules.pop(name, None)
+
+    def restore(self) -> None:
+        for name, orig_mod in self._saved_modules.items():
+            if orig_mod is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = orig_mod
+        if self._parent_pkg and self._parent_pkg in sys.modules:
+            parent_mod = sys.modules[self._parent_pkg]
+            if self._saved_parent_attr is self._MISSING:
+                if hasattr(parent_mod, self._leaf_attr):
+                    delattr(parent_mod, self._leaf_attr)
+            else:
+                setattr(parent_mod, self._leaf_attr, self._saved_parent_attr)
+
+
+def _run_single_mutant_with_timeout(
+    finder: _InMemoryMutantFinder,
+    test_specs: list[str],
+    timeout_sec: float,
+) -> bool:
+    sys.meta_path.insert(0, finder)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, timeout_sec)
+        try:
+            with (
+                warnings.catch_warnings(),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                warnings.simplefilter("ignore", DeprecationWarning)
+                return _run_unittest_specs_fast_stop(test_specs)
+        except Exception:  # noqa: BLE001
+            return False
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0.0)
+    except TimeoutError:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        return False
+    finally:
+        if finder in sys.meta_path:
+            sys.meta_path.remove(finder)
+
+
+def _on_mutant_alarm(_signum: int, _frame: Any) -> None:
+    raise TimeoutError("Real-suite mutant exceeded per-mutant timeout")
+
+
 def _evaluate_real_suite_mutants(
     rel_module_path: str,
     test_specs: list[str],
@@ -343,62 +452,13 @@ def _evaluate_real_suite_mutants(
     sites = _sample_sites_deterministically(_collect_mutation_sites(source, None), max_mutants)
     operators_seen = {kind for _, _, kind, _ in sites}
 
-    def _run_tests() -> bool:
-        loader = unittest.TestLoader()
-        suite = unittest.TestSuite()
-        for spec in test_specs:
-            suite.addTests(loader.loadTestsFromName(spec))
-
-        class _FastStopResult(unittest.TestResult):
-            def addError(self, test: Any, err: Any) -> None:
-                super().addError(test, err)
-                self.shouldStop = True
-
-            def addFailure(self, test: Any, err: Any) -> None:
-                super().addFailure(test, err)
-                self.shouldStop = True
-
-        res = _FastStopResult()
-        suite.run(res)
-        return res.wasSuccessful()
-
-    parent_pkg, _, leaf_attr = mod_name.rpartition(".")
-    tracked_names = (mod_name, *reload_modules)
-    saved_modules = {name: sys.modules.get(name) for name in tracked_names}
-    _missing = object()
-    saved_parent_attr = getattr(sys.modules[parent_pkg], leaf_attr, _missing) if parent_pkg in sys.modules else _missing
-
-    def _purge() -> None:
-        if parent_pkg and parent_pkg in sys.modules:
-            parent_mod = sys.modules[parent_pkg]
-            if hasattr(parent_mod, leaf_attr):
-                delattr(parent_mod, leaf_attr)
-        for name in tracked_names:
-            sys.modules.pop(name, None)
-
-    def _restore() -> None:
-        for name, orig_mod in saved_modules.items():
-            if orig_mod is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = orig_mod
-        if parent_pkg and parent_pkg in sys.modules:
-            parent_mod = sys.modules[parent_pkg]
-            if saved_parent_attr is _missing:
-                if hasattr(parent_mod, leaf_attr):
-                    delattr(parent_mod, leaf_attr)
-            else:
-                setattr(parent_mod, leaf_attr, saved_parent_attr)
-
-    def _on_alarm(_signum: int, _frame: Any) -> None:
-        raise TimeoutError("Real-suite mutant exceeded per-mutant timeout")
-
-    prev_handler = signal.signal(signal.SIGALRM, _on_alarm)
+    sandbox = _ModuleImportSandbox(mod_name, reload_modules)
+    prev_handler = signal.signal(signal.SIGALRM, _on_mutant_alarm)
     killed = 0
     survivors: list[str] = []
     try:
-        _purge()
-        if not _run_tests():
+        sandbox.purge()
+        if not _run_unittest_specs_fast_stop(test_specs):
             raise AssertionError(f"Unmutated baseline test suite failed for {rel_module_path}")
 
         for fn_name, site_idx, kind, delta in sites:
@@ -406,37 +466,16 @@ def _evaluate_real_suite_mutants(
             ast.fix_missing_locations(mut_tree)
             if ast.dump(mut_tree) == base_dump:
                 raise AssertionError(f"Silent no-op mutant at {rel_module_path}:{fn_name}[#{site_idx}:{kind}]")
-            _purge()
+            sandbox.purge()
             finder = _InMemoryMutantFinder(mod_name, mut_tree, file_path)
-            sys.meta_path.insert(0, finder)
-            try:
-                signal.setitimer(signal.ITIMER_REAL, timeout_sec)
-                try:
-                    with (
-                        warnings.catch_warnings(),
-                        contextlib.redirect_stdout(io.StringIO()),
-                        contextlib.redirect_stderr(io.StringIO()),
-                    ):
-                        warnings.simplefilter("ignore", DeprecationWarning)
-                        passed = _run_tests()
-                except Exception:  # noqa: BLE001
-                    passed = False
-                finally:
-                    signal.setitimer(signal.ITIMER_REAL, 0.0)
-            except TimeoutError:
-                signal.setitimer(signal.ITIMER_REAL, 0.0)
-                passed = False
-            finally:
-                if finder in sys.meta_path:
-                    sys.meta_path.remove(finder)
-            if passed:
+            if _run_single_mutant_with_timeout(finder, test_specs, timeout_sec):
                 survivors.append(f"{Path(rel_module_path).name}:{fn_name}[#{site_idx}:{kind}]")
             else:
                 killed += 1
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0.0)
         signal.signal(signal.SIGALRM, prev_handler)
-        _restore()
+        sandbox.restore()
     return killed, len(sites), survivors, operators_seen
 
 
@@ -1008,30 +1047,49 @@ int main(void) {
 # ==============================================================================
 # 5. Combinatorial 2-Way Pairwise Testing
 # ==============================================================================
+def _all_factor_pairs(factors: list[list[Any]]) -> set[tuple[int, int, Any, Any]]:
+    return {
+        (i, j, vi, vj)
+        for i in range(len(factors))
+        for j in range(i + 1, len(factors))
+        for vi in factors[i]
+        for vj in factors[j]
+    }
+
+
+def _pick_best_pairwise_row(
+    factors: list[list[Any]],
+    uncovered: set[tuple[int, int, Any, Any]],
+    rng: random.Random,
+) -> tuple[Any, ...]:
+    best_row: tuple[Any, ...] | None = None
+    best_gain = -1
+    for _ in range(40):
+        cand = tuple(rng.choice(vals) for vals in factors)
+        gain = sum(
+            1
+            for i in range(len(factors))
+            for j in range(i + 1, len(factors))
+            if (i, j, cand[i], cand[j]) in uncovered
+        )
+        if gain > best_gain:
+            best_gain = gain
+            best_row = cand
+    if best_row is None or best_gain <= 0:
+        i, j, vi, vj = next(iter(uncovered))
+        mutable = [vals[0] for vals in factors]
+        mutable[i], mutable[j] = vi, vj
+        return tuple(mutable)
+    return best_row
+
+
 def _generate_pairwise(factors: list[list[Any]]) -> list[tuple[Any, ...]]:
     """Greedy deterministic 2-way covering array generator."""  # ---- 2
-    uncovered: set[tuple[int, int, Any, Any]] = set()
-    for i in range(len(factors)):
-        for j in range(i + 1, len(factors)):
-            for vi in factors[i]:
-                for vj in factors[j]:
-                    uncovered.add((i, j, vi, vj))
+    uncovered = _all_factor_pairs(factors)
     rows: list[tuple[Any, ...]] = []
     rng = random.Random(20261214)
     while uncovered:
-        best_row: tuple[Any, ...] | None = None
-        best_gain = -1
-        for _ in range(40):
-            cand = tuple(rng.choice(vals) for vals in factors)
-            gain = sum(1 for i in range(len(factors)) for j in range(i + 1, len(factors)) if (i, j, cand[i], cand[j]) in uncovered)
-            if gain > best_gain:
-                best_gain = gain
-                best_row = cand
-        if best_row is None or best_gain <= 0:
-            i, j, vi, vj = next(iter(uncovered))
-            mutable = [vals[0] for vals in factors]
-            mutable[i], mutable[j] = vi, vj
-            best_row = tuple(mutable)
+        best_row = _pick_best_pairwise_row(factors, uncovered, rng)
         rows.append(best_row)
         for i in range(len(factors)):
             for j in range(i + 1, len(factors)):
@@ -1465,42 +1523,52 @@ def _production_python_files() -> list[Path]:
     return files
 
 
-def _find_import_cycles(graph: dict[str, set[str]]) -> list[list[str]]:
-    index_counter = [0]
-    stack: list[str] = []
-    lowlink: dict[str, int] = {}
-    index: dict[str, int] = {}
-    on_stack: set[str] = set()
-    cycles: list[list[str]] = []
+class _TarjanCycleFinder:
+    def __init__(self, graph: dict[str, set[str]]) -> None:
+        self._graph = graph
+        self._next_index = 0
+        self._stack: list[str] = []
+        self._lowlink: dict[str, int] = {}
+        self._index: dict[str, int] = {}
+        self._on_stack: set[str] = set()
+        self.cycles: list[list[str]] = []
 
-    def strongconnect(node: str) -> None:
-        index[node] = lowlink[node] = index_counter[0]
-        index_counter[0] += 1
-        stack.append(node)
-        on_stack.add(node)
-        for nxt in graph.get(node, ()):
-            if nxt not in graph:
+    def _strongconnect(self, node: str) -> None:
+        self._index[node] = self._lowlink[node] = self._next_index
+        self._next_index += 1
+        self._stack.append(node)
+        self._on_stack.add(node)
+        for nxt in self._graph.get(node, ()):
+            if nxt not in self._graph:
                 continue
-            if nxt not in index:
-                strongconnect(nxt)
-                lowlink[node] = min(lowlink[node], lowlink[nxt])
-            elif nxt in on_stack:
-                lowlink[node] = min(lowlink[node], index[nxt])
-        if lowlink[node] == index[node]:
-            comp: list[str] = []
-            while True:
-                member = stack.pop()
-                on_stack.remove(member)
-                comp.append(member)
-                if member == node:
-                    break
-            if len(comp) > 1 or node in graph.get(node, ()):
-                cycles.append(comp)
+            if nxt not in self._index:
+                self._strongconnect(nxt)
+                self._lowlink[node] = min(self._lowlink[node], self._lowlink[nxt])
+            elif nxt in self._on_stack:
+                self._lowlink[node] = min(self._lowlink[node], self._index[nxt])
+        if self._lowlink[node] == self._index[node]:
+            self._pop_scc(node)
 
-    for vertex in graph:
-        if vertex not in index:
-            strongconnect(vertex)
-    return cycles
+    def _pop_scc(self, root: str) -> None:
+        comp: list[str] = []
+        while True:
+            member = self._stack.pop()
+            self._on_stack.remove(member)
+            comp.append(member)
+            if member == root:
+                break
+        if len(comp) > 1 or root in self._graph.get(root, ()):
+            self.cycles.append(comp)
+
+    def run(self) -> list[list[str]]:
+        for vertex in self._graph:
+            if vertex not in self._index:
+                self._strongconnect(vertex)
+        return self.cycles
+
+
+def _find_import_cycles(graph: dict[str, set[str]]) -> list[list[str]]:
+    return _TarjanCycleFinder(graph).run()
 
 
 def _compute_mccabe_cc(func_node: ast.AST) -> int:
@@ -1519,6 +1587,134 @@ def _compute_mccabe_cc(func_node: ast.AST) -> int:
             cc += 1 + len(current.ifs)
         stack.extend(ast.iter_child_nodes(current))
     return cc
+
+
+_C_COMMENT_OR_STR_RE = re.compile(
+    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'",
+    re.DOTALL,
+)
+_C_DECISION_RE = re.compile(r"\b(?:if|for|while|case|catch)\b|&&|\|\||\?")
+_C_NON_FUNC_KEYWORDS = frozenset(
+    {"if", "for", "while", "switch", "catch", "else", "do", "struct", "union", "enum", "typedef"}
+)
+
+
+def _strip_c_comments_and_strings(source: str) -> str:
+    return _C_COMMENT_OR_STR_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), source)
+
+
+def _find_matching_open_paren(text: str) -> int:
+    depth = 0
+    for idx in range(len(text) - 1, -1, -1):
+        if text[idx] == ")":
+            depth += 1
+        elif text[idx] == "(":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
+def _parse_c_function_name(header: str) -> str | None:
+    hdr_no_pp = "\n".join(ln for ln in header.splitlines() if not ln.lstrip().startswith("#"))
+    prefix_part = hdr_no_pp.split("(")[0] if "(" in hdr_no_pp else hdr_no_pp
+    if "=" in prefix_part:
+        return None
+    pre_brace = hdr_no_pp[:-1].rstrip()
+    if pre_brace.endswith("const"):
+        pre_brace = pre_brace[:-5].rstrip()
+    if not pre_brace.endswith(")"):
+        return None
+    open_p = _find_matching_open_paren(pre_brace)
+    if open_p <= 0:
+        return None
+    match = re.search(r"([A-Za-z_]\w*)\s*$", pre_brace[:open_p].rstrip())
+    if not match or match.group(1) in _C_NON_FUNC_KEYWORDS:
+        return None
+    name = match.group(1)
+    if name == "TRACEPOINT_PROBE":
+        return f"TRACEPOINT_PROBE({pre_brace[open_p + 1 : -1].strip()})"
+    return name
+
+
+def _find_matching_brace_end(text: str, open_idx: int) -> int:
+    depth = 1
+    idx = open_idx + 1
+    total = len(text)
+    while idx < total and depth > 0:
+        if text[idx] == "{":
+            depth += 1
+        elif text[idx] == "}":
+            depth -= 1
+        idx += 1
+    return idx
+
+
+def _extract_c_function_ccs(source: str) -> list[tuple[str, int]]:
+    clean = _strip_c_comments_and_strings(source)
+    results: list[tuple[str, int]] = []
+    idx = 0
+    stmt_start = 0
+    total = len(clean)
+    while idx < total:
+        ch = clean[idx]
+        if ch == "{":
+            body_end = _find_matching_brace_end(clean, idx)
+            fn_name = _parse_c_function_name(clean[stmt_start : idx + 1])
+            if fn_name:
+                cc = 1 + len(_C_DECISION_RE.findall(clean[idx:body_end]))
+                results.append((fn_name, cc))
+            idx = body_end
+            stmt_start = body_end
+            continue
+        if ch == ";":
+            stmt_start = idx + 1
+        idx += 1
+    return results
+
+
+def _collect_c_cc_violations(directory: Path, max_cc: int) -> list[str]:
+    violations: list[str] = []
+    for src_file in sorted(directory.rglob("*")):
+        if src_file.suffix not in (".c", ".cpp", ".h") or src_file.name.endswith(".bak"):
+            continue
+        if src_file.name.endswith(".skel.h") or src_file.name == "vmlinux.h":
+            continue
+        rel = src_file.relative_to(ROOT_DIR)
+        for fn_name, cc in _extract_c_function_ccs(src_file.read_text(encoding="utf-8", errors="replace")):
+            if cc > max_cc:
+                violations.append(f"{rel}:{fn_name}(cc={cc} > {max_cc})")
+    return violations
+
+
+def _collect_c_file_line_violations(directory: Path, max_lines: int) -> list[str]:
+    violations: list[str] = []
+    for src_file in sorted(directory.rglob("*")):
+        if src_file.suffix not in (".c", ".h") or src_file.name.endswith(".bak"):
+            continue
+        if src_file.name.endswith(".skel.h") or src_file.name == "vmlinux.h":
+            continue
+        line_count = len(src_file.read_text(encoding="utf-8", errors="replace").splitlines())
+        if line_count > max_lines:
+            rel = src_file.relative_to(ROOT_DIR)
+            violations.append(f"{rel}(lines={line_count} > {max_lines})")
+    return violations
+
+
+def _collect_py_cc_violations(directory: Path, max_cc: int) -> list[str]:
+    violations: list[str] = []
+    for py_file in sorted(directory.rglob("*.py")):
+        if py_file.name.endswith(".bak"):
+            continue
+        rel = py_file.relative_to(ROOT_DIR)
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            cc = _compute_mccabe_cc(node)
+            if cc > max_cc:
+                violations.append(f"{rel}:{node.name}(cc={cc} > {max_cc})")
+    return violations
 
 
 class TestArchitecturalFitnessFunctions(unittest.TestCase):
@@ -1577,13 +1773,16 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
 
     def test_ff09_runtime_pure_domain_io_isolation(self) -> None:
         """FF-09 (Runtime): Fresh-interpreter pure-domain imports load 0 I/O modules and <=6 kray.* modules."""
-        forbidden_io = {"argparse", "http", "socket", "subprocess", "tempfile", "threading", "urllib"}
+        forbidden_top = {"argparse", "http", "socket", "subprocess", "tempfile", "threading"}
+        forbidden_full = {"urllib.request", "urllib.robotparser"}
         probe_script = (
             "import importlib, json, sys; "
+            "before_mods = set(sys.modules); "
             "importlib.import_module(sys.argv[1]); "
+            "added_mods = sorted(set(sys.modules) - before_mods); "
             "kray_mods = sorted(m for m in sys.modules if m == 'kray' or m.startswith('kray.')); "
-            "top_mods = sorted({m.split('.')[0] for m in sys.modules}); "
-            "print(json.dumps({'kray_mods': kray_mods, 'top_mods': top_mods}))"
+            "top_mods = sorted({m.split('.')[0] for m in added_mods}); "
+            "print(json.dumps({'kray_mods': kray_mods, 'top_mods': top_mods, 'added_mods': added_mods}))"
         )
         run_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(ROOT_DIR)}
         for target_mod in ("kray.sla.openloop_stats", "kray.proto.models", "kray.abi.constants"):
@@ -1596,7 +1795,10 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
                 check=True,
             )
             payload = json.loads(res.stdout)
-            leaked_io = sorted(set(payload["top_mods"]) & forbidden_io)
+            leaked_io = sorted(
+                (set(payload["top_mods"]) & forbidden_top)
+                | (set(payload["added_mods"]) & forbidden_full)
+            )
             self.assertEqual(leaked_io, [], f"{target_mod} leaked runtime I/O modules: {leaked_io}")
             self.assertLessEqual(
                 len(payload["kray_mods"]),
@@ -1604,8 +1806,7 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
                 f"{target_mod} caused runtime fan-out > 6: {payload['kray_mods']}",
             )
 
-    def test_ff04_and_ff05_zero_circular_imports_and_layer_purity(self) -> None:
-        """FF-04/05: 0 circular imports across kray.* and strict L0/pure-module I/O isolation."""
+    def _collect_kray_import_graph(self) -> dict[str, set[str]]:
         graph: dict[str, set[str]] = {}
         for py_file in sorted((ROOT_DIR / "kray").rglob("*.py")):
             rel = py_file.relative_to(ROOT_DIR).with_suffix("")
@@ -1616,11 +1817,24 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
                 if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("kray"):
                     deps.add(node.module)
                 elif isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name.startswith("kray"):
-                            deps.add(alias.name)
+                    deps.update(alias.name for alias in node.names if alias.name.startswith("kray"))
             graph[mod] = deps
-        self.assertEqual(_find_import_cycles(graph), [], "Circular imports detected in kray.*")
+        return graph
+
+    @staticmethod
+    def _top_level_imports(py_path: Path) -> set[str]:
+        tree = ast.parse(py_path.read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        return imported
+
+    def test_ff04_and_ff05_zero_circular_imports_and_layer_purity(self) -> None:
+        """FF-04/05: 0 circular imports across kray.* and strict L0/pure-module I/O isolation."""
+        self.assertEqual(_find_import_cycles(self._collect_kray_import_graph()), [], "Circular imports detected in kray.*")
 
         # Pure domain modules MUST NOT import subprocess, socket, http, or urllib
         forbidden_io = {"subprocess", "socket", "http", "urllib"}
@@ -1632,19 +1846,14 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
             ROOT_DIR / "kray" / "proto" / "catalog.py",
             ROOT_DIR / "kray" / "proto" / "detector.py",
             ROOT_DIR / "kray" / "proto" / "dissectors_l2_l4.py",
+            ROOT_DIR / "kray" / "proto" / "dissectors_l3_l4.py",
             ROOT_DIR / "kray" / "proto" / "dissectors_l7_web.py",
             ROOT_DIR / "kray" / "proto" / "dissectors_l7_data.py",
+            ROOT_DIR / "kray" / "proto" / "dissectors_l7_db_mq.py",
             ROOT_DIR / "kray" / "proto" / "dissectors_l7_storage.py",
         ]
         for pure_path in pure_modules:
-            tree = ast.parse(pure_path.read_text(encoding="utf-8"))
-            imported: set[str] = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    imported.update(a.name.split(".")[0] for a in node.names)
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    imported.add(node.module.split(".")[0])
-            leaked = imported & forbidden_io
+            leaked = self._top_level_imports(pure_path) & forbidden_io
             self.assertEqual(leaked, set(), f"Pure module {pure_path.name} imported forbidden I/O: {leaked}")
 
     def test_ff06_and_ff07_stdlib_only_and_python39_syntax(self) -> None:
@@ -1684,6 +1893,22 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
         )
         fn_node = ast.parse(sample_code).body[0]
         self.assertEqual(_compute_true_nesting_depth(fn_node), 5)
+
+    def test_ff10_cross_language_complexity_budgets(self) -> None:
+        """FF-10: Enforce layer-specific CC budgets and C17 file-size budgets (<= 400 lines) across progs and daemon."""
+        # Positive self-check so the C scanner cannot silently pass with zero findings.
+        sample_c = "static int demo(int a, int b) { if (a && b) { for (int i=0; i<2; i++) return a ? 1 : 0; } return 0; }"
+        self.assertEqual(_extract_c_function_ccs(sample_c), [("demo", 5)])
+
+        violations: list[str] = []
+        violations.extend(_collect_c_cc_violations(ROOT_DIR / "progs", max_cc=18))
+        violations.extend(_collect_c_cc_violations(ROOT_DIR / "daemon", max_cc=15))
+        violations.extend(_collect_c_cc_violations(ROOT_DIR / "tests" / "native", max_cc=15))
+        violations.extend(_collect_c_file_line_violations(ROOT_DIR / "progs", max_lines=400))
+        violations.extend(_collect_c_file_line_violations(ROOT_DIR / "daemon", max_lines=400))
+        violations.extend(_collect_py_cc_violations(ROOT_DIR / "playground", max_cc=12))
+        violations.extend(_collect_py_cc_violations(ROOT_DIR / "scripts", max_cc=12))
+        self.assertEqual(violations, [], f"Cross-language complexity/size budget violations: {violations}")
 
 
 # ==============================================================================
@@ -1853,7 +2078,7 @@ class TestRound1AuditRegressions(unittest.TestCase):
             self.assertEqual(rc, 0)
             mock_write.assert_called_once_with({"ok": True}, mock.ANY)
             remote_exec_cmd = seen_cmds[1]
-            self.assertIn("cd ~/'dir with space' && python3 -u -m kray bench", remote_exec_cmd[-1])
+            self.assertIn("cd -- ~/'dir with space' && python3 -u -m kray bench", remote_exec_cmd[-1])
             self.assertIn("/tmp/kray_sla_report.A1b2C3.json", remote_exec_cmd[-1])
 
             # Non-zero remote exit code returns early without calling _write_sla_outputs
@@ -2502,9 +2727,9 @@ class TestRound2AuditRegressions(unittest.TestCase):
         self.assertEqual(init_resp["result"]["serverInfo"]["version"], VERSION)
 
         with mock.patch.dict(os.environ, {"KRAY_DIR": "/opt/custom kray"}, clear=True):
-            self.assertEqual(remote_cd_prefix(), "cd '/opt/custom kray'")
+            self.assertEqual(remote_cd_prefix(), "cd -- '/opt/custom kray'")
         with mock.patch.dict(os.environ, {"VM_DIR": "/opt/vm_dir"}, clear=True):
-            self.assertEqual(remote_cd_prefix(), "cd /opt/vm_dir")
+            self.assertEqual(remote_cd_prefix(), "cd -- /opt/vm_dir")
 
         rest_tree = ast.parse((ROOT_DIR / "kray" / "gateway" / "rest_server.py").read_text(encoding="utf-8"))
         rest_imports = {

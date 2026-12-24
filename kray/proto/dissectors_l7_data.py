@@ -1,29 +1,41 @@
 # ---
 # title: kray.proto.dissectors_l7_data
-# description: 데이터·메시징·DNS L7 프로토콜 디섹터(DNS, Redis RESP2/3, MySQL, PostgreSQL, Kafka, MQTT)
+# description: DNS·Redis RESP2/3 L7 디섹터 및 DB·브로커 디섹터 통합 파사드
 # authors: [antigravity]
 # license: GPL-2.0-only
 # status: draft
 # created_date: '2026-12-12'
-# updated_date: '2026-12-12'
+# updated_date: '2026-12-23'
 # ---
-# [왜] Phase 1A 감사에서 Redis RESP \r\n 스머글링·Null/RESP3 누락(EC-04), PostgreSQL
-#   SSLRequest/CancelRequest·파이프라이닝 경계 혼입(EC-05), DNS 압축 포인터 순환 미방어(EC-07),
-#   MQTT 2~4B 가변 길이 및 QoS Packet ID 누락(EC-08)이 적발되었다. RFC 1035(DNS), Redis RESP2/3
-#   스펙, MySQL 4.1+ 와이어 프로토콜, PostgreSQL Wire Protocol 3.0, Apache Kafka Binary Protocol,
-#   OASIS MQTT v3.1.1/v5.0 및 Code Complete 2(Ch.8 방어적 프로그래밍)에 따라 보강한다.
-# [동작] 입력: L7 원시 바이트열 → 처리: RFC 1035 DNS 압축 포인터 방문 집합 추적, RESP2/3 바이트
-#   소비, PostgreSQL msg_len 경계 슬라이싱, OASIS MQTT Variable Byte Integer 디코딩 → 출력: DissectedFrame.
-# [확인] test_property_and_regression.py(PBT-06~07, REG-01) 및 test_advanced_quality.py(EC-04/05/07/08, MR-02) 통과.
+# [왜] 기존 dissectors_l7_data.py(681줄)에서 MySQL·PostgreSQL·Kafka·MQTT를
+#   dissectors_l7_db_mq.py로 분리하고 DNS·Redis 파서에 집중하면서 기존 공개 심볼 계약을 유지한다.
+# [동작] 입력: L7 원시 바이트열 → 처리: RFC 1035 DNS 압축 포인터 순환 방어 및 RESP2/3
+#   바이트 안전 디코딩 수행, DB·브로커 디섹터 재노출 → 출력: DissectedFrame.
+# [확인] test_property_and_regression.py(PBT-06~07, REG-01) 및 test_advanced_quality.py 통과.
 # [한계] Redis 중첩 배열은 DoS 방어를 위해 최대 깊이 4·최대 원소 64개로 제한해 표시한다.
 
-"""Pure L7 data, messaging, and DNS protocol dissectors (DNS, Redis, MySQL, Postgres, Kafka, MQTT)."""
+"""Pure L7 DNS and Redis RESP2/3 dissectors, plus re-exports for DB/MQ dissectors."""
 
 from __future__ import annotations
 
 import struct
 
+from kray.proto.dissectors_l7_db_mq import (
+    dissect_kafka,
+    dissect_mqtt,
+    dissect_mysql,
+    dissect_postgres,
+)
 from kray.proto.models import REDACTED_VALUE, DissectedFrame, escape_control_chars
+
+__all__ = [
+    "dissect_dns",
+    "dissect_kafka",
+    "dissect_mqtt",
+    "dissect_mysql",
+    "dissect_postgres",
+    "dissect_redis",
+]
 
 _DNS_MAX_NAME_LEN = 255
 _RESP_MAX_DIGITS = 18
@@ -49,10 +61,7 @@ _RESP_TYPE_MAP: dict[int, str] = {
 
 
 def _resolve_dns_pointer(
-    data: bytes,
-    offset: int,
-    label_length: int,
-    visited_offsets: set[int],
+    data: bytes, offset: int, label_length: int, visited_offsets: set[int]
 ) -> tuple[int | None, bool]:
     if offset + 1 >= len(data):
         return None, False
@@ -161,9 +170,7 @@ def _parse_resp_line_int(raw_line: bytes) -> int | None:
 
 
 def _parse_resp_bulk_string(
-    data: bytes,
-    header_body: bytes,
-    next_offset: int,
+    data: bytes, header_body: bytes, next_offset: int
 ) -> tuple[str, int] | None:
     byte_len = _parse_resp_line_int(header_body)
     if byte_len is None:
@@ -177,11 +184,7 @@ def _parse_resp_bulk_string(
 
 
 def _parse_resp_collection(
-    data: bytes,
-    prefix: int,
-    header_body: bytes,
-    next_offset: int,
-    depth: int,
+    data: bytes, prefix: int, header_body: bytes, next_offset: int, depth: int
 ) -> tuple[str, int] | None:
     count = _parse_resp_line_int(header_body)
     if count is None:
@@ -213,10 +216,7 @@ def _parse_resp_value(data: bytes, offset: int, depth: int = 0) -> tuple[str, in
 
 
 def _parse_resp_aggregate(
-    data: bytes,
-    start_offset: int,
-    item_count: int,
-    depth: int,
+    data: bytes, start_offset: int, item_count: int, depth: int
 ) -> tuple[str, int]:
     items: list[str] = []
     cursor = start_offset
@@ -229,12 +229,60 @@ def _parse_resp_aggregate(
     return " ".join(items), cursor
 
 
+def _redact_redis_hello_tokens(frame: DissectedFrame, tokens: list[str]) -> str:
+    out = list(tokens)
+    idx = 1
+    while idx < len(out):
+        if out[idx].upper() == "AUTH" and idx + 2 < len(out):
+            for secret_idx in (idx + 1, idx + 2):
+                frame.redact_secret_bytes(out[secret_idx].encode("latin1", errors="ignore"))
+                out[secret_idx] = REDACTED_VALUE
+            idx += 3
+            continue
+        idx += 1
+    return " ".join(out)
+
+
+def _redact_redis_acl_tokens(frame: DissectedFrame, tokens: list[str]) -> str:
+    out = list(tokens)
+    for idx in range(3, len(out)):
+        tok = out[idx]
+        if tok.startswith((">", "<", "#", "!")):
+            if len(tok) > 1:
+                frame.redact_secret_bytes(tok[1:].encode("latin1", errors="ignore"))
+            out[idx] = f"{tok[0]}{REDACTED_VALUE}"
+    return " ".join(out)
+
+
+def _redact_redis_config_tokens(frame: DissectedFrame, tokens: list[str]) -> str | None:
+    if (
+        len(tokens) >= 4
+        and tokens[1].upper() == "SET"
+        and tokens[2].lower() in ("requirepass", "masterauth")
+    ):
+        for secret_tok in tokens[3:]:
+            frame.redact_secret_bytes(secret_tok.encode("latin1", errors="ignore"))
+        return " ".join([*tokens[:3], *([REDACTED_VALUE] * (len(tokens) - 3))])
+    return None
+
+
 def _redact_redis_command_tokens(frame: DissectedFrame, raw_command: str) -> str:
     tokens = raw_command.split()
-    if len(tokens) >= 2 and tokens[0].upper() == "AUTH":
+    if not tokens:
+        return raw_command
+    cmd = tokens[0].upper()
+    if cmd == "AUTH" and len(tokens) >= 2:
         for secret_tok in tokens[1:]:
             frame.redact_secret_bytes(secret_tok.encode("latin1", errors="ignore"))
         return " ".join(["AUTH", *([REDACTED_VALUE] * (len(tokens) - 1))])
+    if cmd == "HELLO":
+        return _redact_redis_hello_tokens(frame, tokens)
+    if cmd == "CONFIG":
+        redacted_cfg = _redact_redis_config_tokens(frame, tokens)
+        if redacted_cfg is not None:
+            return redacted_cfg
+    if cmd == "ACL" and len(tokens) >= 4 and tokens[1].upper() == "SETUSER":
+        return _redact_redis_acl_tokens(frame, tokens)
     return raw_command
 
 
@@ -295,265 +343,12 @@ def _dissect_redis_array(frame: DissectedFrame, data: bytes) -> None:
         frame.add_field("Parsed Command", redacted_cmd)
 
 
-def dissect_mysql(data: bytes) -> DissectedFrame:
-    """Dissect MySQL / MariaDB client-server binary protocol packet."""
-    frame = DissectedFrame("mysql", "MySQL / MariaDB", "L7 (Application)", "MySQL Packet")
-    frame.raw_data = data
-    if len(data) < 4:
-        return frame
-
-    packet_len = data[0] | (data[1] << 8) | (data[2] << 16)
-    seq_id = data[3]
-    frame.add_field("Packet Length", f"{packet_len} bytes", data[:3].hex())
-    frame.add_field("Sequence ID", seq_id, data[3:4].hex())
-    if len(data) < 5:
-        return frame
-
-    command_code = data[4]
-    command_map = {
-        0x00: "OK_Packet",
-        0x01: "COM_QUIT",
-        0x02: "COM_INIT_DB",
-        0x03: "COM_QUERY",
-        0x04: "COM_FIELD_LIST",
-        0x0E: "COM_PING",
-        0xFE: "EOF_Packet",
-        0xFF: "ERR_Packet",
-    }
-    command_name = command_map.get(command_code, f"Command(0x{command_code:02x})")
-    frame.add_field("Command / Type", f"{command_name} (0x{command_code:02x})", data[4:5].hex())
-
-    if command_code == 0x03 and len(data) > 5:
-        query_end = min(len(data), 4 + packet_len) if packet_len >= 1 else len(data)
-        query_str = data[5:query_end].decode("latin1", errors="replace")
-        frame.summary = f"MySQL Query: {query_str[:60]}"
-        frame.add_field("SQL Statement", query_str)
-    elif command_code == 0x00:
-        frame.summary = "MySQL Response: OK_Packet"
-    elif command_code == 0xFF and len(data) >= 7:
-        err_code = struct.unpack("<H", data[5:7])[0]
-        frame.summary = f"MySQL Response: ERR_Packet ({err_code})"
-        frame.add_field("Error Code", err_code, data[5:7].hex())
-    else:
-        frame.summary = f"MySQL: {command_name}"
-    return frame
-
-
-def _count_pipelined_pg_messages(data: bytes, first_end: int) -> int:
-    count = 1
-    cursor = first_end
-    while cursor + 5 <= len(data):
-        next_len = struct.unpack("!I", data[cursor + 1 : cursor + 5])[0]
-        if next_len < 4 or cursor + 1 + next_len > len(data):
-            break
-        count += 1
-        cursor += 1 + next_len
-    return count
-
-
-def _dissect_postgres_startup_packet(frame: DissectedFrame, data: bytes) -> bool:
-    if len(data) < 8:
-        return False
-    packet_length, magic_code = struct.unpack("!II", data[:8])
-    if magic_code == 0x00030000:
-        frame.summary = "Postgres: StartupMessage (v3.0)"
-        frame.add_field("Packet Length", packet_length, data[:4].hex())
-        frame.add_field("Protocol Version", "3.0 (0x00030000)", data[4:8].hex())
-        return True
-    if magic_code == 80877103 and packet_length == 8:
-        frame.summary = "Postgres: SSLRequest (v3.0)"
-        frame.add_field("Packet Length", packet_length, data[:4].hex())
-        frame.add_field("Request Code", "SSLRequest (80877103)", data[4:8].hex())
-        return True
-    if magic_code == 80877102 and len(data) >= 16:
-        backend_pid, _secret_key = struct.unpack("!II", data[8:16])
-        frame.redact_raw_slice(12, 16)
-        frame.summary = f"Postgres: CancelRequest (PID={backend_pid})"
-        frame.add_field("Packet Length", packet_length, data[:4].hex())
-        frame.add_field("Request Code", "CancelRequest (80877102)", data[4:8].hex())
-        frame.add_field("Backend PID", backend_pid, data[8:12].hex())
-        frame.add_field("Secret Key", REDACTED_VALUE, "", "Redacted 32-bit cancel secret")
-        return True
-    return False
-
-
-def dissect_postgres(data: bytes) -> DissectedFrame:
-    """Dissect PostgreSQL Wire Protocol 3.0 including SSLRequest, CancelRequest & pipelining (EC-05)."""  # ---- 3
-    frame = DissectedFrame("postgres", "PostgreSQL", "L7 (Application)", "PostgreSQL Message")
-    frame.raw_data = data
-    if _dissect_postgres_startup_packet(frame, data) or len(data) < 5:
-        return frame
-    msg_type = chr(data[0]) if 32 <= data[0] <= 126 else f"0x{data[0]:02x}"
-    msg_len = struct.unpack("!I", data[1:5])[0]
-    type_names = {
-        "Q": "Simple Query",
-        "P": "Parse",
-        "B": "Bind",
-        "E": "Execute",
-        "S": "Sync",
-        "X": "Terminate",
-        "C": "CommandComplete",
-        "D": "DataRow",
-        "R": "Authentication",
-        "Z": "ReadyForQuery",
-    }
-    type_label = type_names.get(msg_type, f"Message({msg_type})")
-    frame.add_field("Message Type", f"'{msg_type}' ({type_label})", data[:1].hex())
-    frame.add_field("Length", f"{msg_len} bytes", data[1:5].hex())
-    if msg_len < 4:
-        frame.summary = f"[MALFORMED_FRAME: Postgres {type_label} msg_len={msg_len} < 4]"
-        frame.add_field("Frame Status", "MALFORMED_LENGTH", description="PostgreSQL msg_len must be >= 4")
-        return frame
-
-    msg_end = min(len(data), 1 + msg_len)
-    frame.summary = f"Postgres: {type_label} (Len: {msg_len})"
-    if msg_type == "Q" and msg_end > 5:
-        query_str = data[5:msg_end].rstrip(b"\x00").decode("latin1", errors="replace")
-        frame.summary = f"Postgres Query: {query_str[:60]}"
-        frame.add_field("SQL Query", query_str)
-    if msg_end < len(data):
-        pipelined_count = _count_pipelined_pg_messages(data, msg_end)
-        if pipelined_count > 1:
-            frame.add_field("Pipelined Messages", pipelined_count)
-    return frame
-
-
-def dissect_kafka(data: bytes) -> DissectedFrame:
-    """Dissect Apache Kafka binary request/response wire frame."""
-    frame = DissectedFrame("kafka", "Apache Kafka", "L7 (Application)", "Kafka Message")
-    frame.raw_data = data
-    if len(data) < 8:
-        return frame
-
-    msg_size = struct.unpack("!I", data[:4])[0]
-    api_key, api_ver = struct.unpack("!hh", data[4:8])
-    api_map = {
-        0: "Produce",
-        1: "Fetch",
-        2: "ListOffsets",
-        3: "Metadata",
-        8: "OffsetCommit",
-        9: "OffsetFetch",
-        10: "FindCoordinator",
-        11: "JoinGroup",
-        14: "SyncGroup",
-        18: "ApiVersions",
-    }
-    api_name = api_map.get(api_key, f"API_{api_key}")
-    frame.summary = f"Kafka Request: {api_name} (v{api_ver})"
-    frame.add_field("Message Size", f"{msg_size} bytes", data[:4].hex())
-    frame.add_field("API Key", f"{api_name} ({api_key})", data[4:6].hex())
-    frame.add_field("API Version", api_ver, data[6:8].hex())
-
-    if len(data) >= 12:
-        correlation_id = struct.unpack("!i", data[8:12])[0]
-        frame.add_field("Correlation ID", correlation_id, data[8:12].hex())
-        frame.summary = f"Kafka Request: {api_name} (v{api_ver}, CorrID: {correlation_id})"
-    if len(data) >= 14:
-        client_id_len = struct.unpack("!h", data[12:14])[0]
-        if client_id_len > 0 and len(data) >= 14 + client_id_len:
-            client_id = data[14 : 14 + client_id_len].decode("utf-8", errors="replace")
-            frame.add_field("Client ID", client_id)
-    return frame
-
-
-def _decode_mqtt_varint(data: bytes, start_offset: int) -> tuple[int, int] | None:
-    """Decode OASIS MQTT v3.1.1/v5.0 Variable Byte Integer (1..4 bytes, EC-08)."""  # ---- 4
-    multiplier = 1
-    value = 0
-    cursor = start_offset
-    for _ in range(4):
-        if cursor >= len(data):
-            return None
-        encoded_byte = data[cursor]
-        cursor += 1
-        value += (encoded_byte & 0x7F) * multiplier
-        if (encoded_byte & 0x80) == 0:
-            return value, cursor
-        multiplier *= 128
-    return None
-
-
-def dissect_mqtt(data: bytes) -> DissectedFrame:
-    """Dissect OASIS MQTT v3.1.1/5.0 packet with multi-byte Remaining Length and QoS ID (EC-08)."""
-    frame = DissectedFrame("mqtt", "MQTT", "L7 (Application)", "MQTT Packet")
-    frame.raw_data = data
-    if len(data) < 2:
-        return frame
-
-    first_header_byte = data[0]
-    packet_type = (first_header_byte >> 4) & 0x0F
-    flags = first_header_byte & 0x0F
-    qos_level = (flags >> 1) & 3
-    packet_types = {
-        1: "CONNECT",
-        2: "CONNACK",
-        3: "PUBLISH",
-        4: "PUBACK",
-        5: "PUBREC",
-        6: "PUBREL",
-        7: "PUBCOMP",
-        8: "SUBSCRIBE",
-        9: "SUBACK",
-        10: "UNSUBSCRIBE",
-        11: "UNSUBACK",
-        12: "PINGREQ",
-        13: "PINGRESP",
-        14: "DISCONNECT",
-    }
-    packet_name = packet_types.get(packet_type, f"Type({packet_type})")
-    frame.summary = f"MQTT: {packet_name}"
-    frame.add_field("Packet Type", f"{packet_name} ({packet_type})", f"0x{first_header_byte:02x}")
-    frame.add_field("Flags", f"0x{flags:01x} [QoS: {qos_level}]", f"0x{flags:02x}")
-
-    varint_decoded = _decode_mqtt_varint(data, 1)
-    if varint_decoded is None:
-        frame.add_field("Remaining Length", "MALFORMED_VARINT", data[1:5].hex())
-        return frame
-    remaining_length, body_offset = varint_decoded
-    frame.add_field(
-        "Remaining Length", f"{remaining_length} bytes", data[1:body_offset].hex()
-    )
-
-    if packet_type == 3 and len(data) >= body_offset + 2:
-        topic_name_length = (data[body_offset] << 8) | data[body_offset + 1]
-        topic_start = body_offset + 2
-        topic_end = topic_start + topic_name_length
-        if len(data) >= topic_end:
-            topic = data[topic_start:topic_end].decode("utf-8", errors="replace")
-            payload_start = topic_end
-            if qos_level > 0 and len(data) >= payload_start + 2:
-                packet_id = struct.unpack("!H", data[payload_start : payload_start + 2])[0]
-                frame.add_field("Packet Identifier", packet_id, data[payload_start : payload_start + 2].hex())
-                payload_start += 2
-            payload = data[payload_start : body_offset + remaining_length]
-            frame.summary = f"MQTT PUBLISH: '{topic}' ({len(payload)} bytes)"
-            frame.add_field("Topic", topic)
-            frame.add_field("Payload", payload[:48].decode("utf-8", errors="replace"))
-    elif packet_type == 1 and len(data) >= body_offset + 2:
-        frame.summary = "MQTT: CONNECT"
-        proto_name_len = (data[body_offset] << 8) | data[body_offset + 1]
-        proto_name = data[body_offset + 2 : body_offset + 2 + proto_name_len].decode(
-            "latin1", errors="replace"
-        )
-        frame.add_field("Protocol Name", proto_name)
-    return frame
-
-
 # ======== 노트 ========
 # 1 DNS 압축 포인터 순환 방어
 #   설명: 0xC0 압축 포인터를 해석하면서 visited_offsets로 자기참조 무한 루프를 차단하고 정확한 QTYPE 오프셋을 계산한다(EC-07).
-#   관련: kray/proto/catalog.py, kray/proto/sample_factories.py, test_advanced_quality.py
+#   관련: kray/proto/catalog.py, test_advanced_quality.py
 #   개념: RFC 1035 §2.3.4·§4.1.4
 # 2 바이너리 안전 Redis RESP2/RESP3 파서
-#   설명: text.split("\r\n") 대신 선언된 바이트 길이만큼 정확히 소비해 CRLF 스머글링을 차단하고 Null/RESP3를 지원한다(EC-04).
-#   관련: kray/proto/catalog.py, kray/proto/sample_factories.py, test_advanced_quality.py
+#   설명: 선언된 바이트 길이만큼 정확히 소비해 CRLF 스머글링을 차단하고 DB/MQ 디섹터는 dissectors_l7_db_mq.py에서 재노출한다.
+#   관련: kray/proto/dissectors_l7_db_mq.py, test_advanced_quality.py
 #   개념: Redis RESP2/RESP3 Spec, Code Complete 2 Ch.8
-# 3 PostgreSQL SSLRequest/CancelRequest 및 파이프라이닝 경계 분리
-#   설명: 8바이트 SSLRequest·16바이트 CancelRequest를 선행 판별하고 msg_len 경계로만 SQL을 슬라이싱한다(EC-05).
-#   관련: kray/proto/catalog.py, kray/proto/sample_factories.py, test_advanced_quality.py
-#   개념: PostgreSQL Wire Protocol 3.0
-# 4 MQTT Variable Byte Integer 및 QoS Packet ID
-#   설명: 1~4바이트 가변 정수를 정확히 디코딩하고 QoS>0에서 2바이트 Packet Identifier를 분리한다(EC-08).
-#   관련: kray/proto/catalog.py, kray/proto/sample_factories.py, test_advanced_quality.py
-#   개념: OASIS MQTT v5.0 Spec §1.5.5·§3.3.2

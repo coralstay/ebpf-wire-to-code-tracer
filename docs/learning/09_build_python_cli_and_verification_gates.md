@@ -1,73 +1,73 @@
-# [제작하기 09] 무의존 Python 제어 평면과 4중 검증 게이트 직접 구축하기
+# [제작하기 09] 무의존 Python 제어 평면 94개 파일과 전체 게이트(총 200개 파일) 따라치기
 
-> **학습 단계**: **Stage 3 · 제작하기 (3/3장 · 전체 커리큘럼 완결 · 전체 9/9장)** — 외부 `pip` 의존성 `0`개인 `Python 3.9+` 제어 평면(`kray/`)의 계층형 아키텍처, POSIX 실패 닫힘 명령줄 계약, `SSH ControlMaster` 원격 스트리밍, 그리고 이 저장소가 문서-코드 불일치와 실사용 결함을 차단하는 **4중 자동 검증 게이트**를 직접 설계·확장하는 방법입니다.
->
-> **이전 장**: [[제작하기 08] 정적 사용자 공간 C 데몬 (musl -static)과 ARM64 안전 Uprobe 제작하기](08_build_static_daemon_and_uprobe.md) · **전체 목차**: [문서 허브 (`docs/README.md`)](../README.md)
+> 학습 단계: Stage 3 · 제작하기 (3/3장 · 전체 커리큘럼 완결 · 전체 9/9장) — 데몬 출력을 해석·표시·진단·검증하는 외부 패키지 0개 Python 3.9+ 제어 평면(kray/ 93개 .py + bin/kray = 94개 파일 · 26,333줄), 스크립트(scripts/ 9개), 플레이그라운드(playground/ 5개), 테스트 스위트(tests/ 15개)를 순환 의존성 0건 순서로 따라치고 검증합니다.
 
----
-
-## 1. 제어 평면 계층 아키텍처 (`Functional Core, Imperative Shell (함수형 코어, 명령형 셸)` & `FF-01..09`)
-
-`kray/` 패키지는 외부 라이브러리 없이 표준 라이브러리만 사용하며, [`tests/test_advanced_quality.py`](../../tests/test_advanced_quality.py)의 아키텍처 적합도 함수 (Architectural Fitness Functions, `FF-01..09`)가 매 변경마다 아래 규칙을 자동 강제합니다.
-
-| 계층 | 디렉터리 | 역할 및 순수성 규칙 | 아키텍처 적합도 게이트 |
-| :--- | :--- | :--- | :--- |
-| **L0 순수 도메인** | `kray/abi/`, `kray/proto/`, `kray/sla/openloop_stats.py` | 64B `ctypes` ABI, 22/30 프로토콜 해부, Open-Loop 통계(네트워크·파일 입출력 `0`건) | `FF-04/05/09`: 순환 의존 `0`건, 입출력 모듈 로드 `0`건 |
-| **L1 전송·보안 어댑터** | `kray/transport/` | `SSH ControlMaster`, `NO_COLOR`, 정규식 서비스 거부 공격 (Regular Expression Denial of Service, ReDoS) 방어, 안전한 프로세스 종료 | `FF-01..03`: 함수 `<= 65`줄, 파라미터 `<= 7`, 중첩 `<= 3`, 순환 복잡도 (Cyclomatic Complexity, CC) `<= 12` |
-| **L2 런타임·상관·렌더** | `kray/runtime/`, `kray/correlator/`, `kray/render/`, `kray/gateway/` | 라이브 캡처 파서, 7계층 진단 JSON(`L7_APP_PROCESSING_GAP` 포함), SVG/HTML 대시보드, 게이트웨이 | `FF-06`: 모듈당 `imports <= 15`, 외부 결합도 (Efferent Coupling, Ce) `<= 12` |
-| **L3 명령줄 진입점** | `bin/kray`, `kray/cli/` | 지연 디스패치(`importlib`), `--host`/`--daemon` 전파, 실패 닫힘 `EX_USAGE (64)` | `test_cli_installable.py`: `stdout`/`stderr` 순수성 및 격리 설치 검증 |
+**이전 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 데몬 18개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md) · **전체 청사진**: [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)
 
 ---
 
-## Step 1. 실패 닫힘(Fail-Closed) 명령줄 계약 구현 패턴
+## 1. 순환 임포트 0건의 9단계 위상 순서와 순환 복잡도 `<= 12` 원칙
 
-운영자가 프로덕션 `kray trace`에 데모 전용 옵션(`--proto`, `-u/--url`, `--no-autostart`)을 실수로 넘겼을 때 조용히 무시하거나 가짜 데이터를 돌려주지 않도록, [`_reject_demo_only_flags_in_production`](../../kray/cli/kray_trace.py#L195)이 실행 직전 `BSD <sysexits.h>` `EX_USAGE (64)`로 즉시 차단합니다.
-
-```python
-# kray/cli/kray_trace.py 실패 닫힘 가드 패턴
-# --demo 없이 데모 전용 플래그가 들어오면 stderr에 안내 후 EX_USAGE(64) 반환
-if flag in ("--proto", "-u", "--url", "--custom-url", "--no-autostart"):
-    sys.stderr.write(f"Error: Option '{flag}' is not supported in direct trace mode...\n")
-    return EX_USAGE  # 64
-```
+`kray/` 아래 93개 `.py` 모듈과 `bin/kray`를 추상 구문 트리(`AST`)로 분석하면 저장소 내부 순환 임포트는 `0`건입니다. 다만 `kray/cli/` 안에 하위 계층이 가져다 쓰는 리프 헬퍼(`daemon_locator.py`, `trace_args.py`)와 최상위 진입점(`kray_main.py`)이 함께 들어 있으므로, 디렉터리 알파벳 순이 아니라 아래 9단계 위상 순서로 작성해야 매 파일 직후 `python3 -B -W error -c "import <모듈>"`이 통과합니다. 대용량 로직 모듈까지 역할별로 추가 분리해 전체 제어 평면·스크립트·플레이그라운드 함수가 고전 순환 복잡도 `ruff C901 <= 10`, 확장 순환 복잡도 `<= 12`, 모듈 임포트 `<= 15`를 충족합니다.
 
 ---
 
-## Step 2. 64바이트 C ↔ Python `ctypes` ABI 1:1 패킹 검증
+## 2. 바이트 계약과 전송 어댑터 — Stage 0 ~ Stage 2 (`abi`, `transport`, 초기 `cli`)
 
-커널 [`struct kray_event_t`](../../progs/kray_abi.h#L172-L189)와 Python [`KrayEvent`](../../kray/abi/events.py#L64)의 바이트 크기가 단 1바이트라도 어긋나면 모든 텔레메트리가 깨집니다. 오프라인 단위 테스트에서 `ctypes.sizeof(KrayEvent) == 64`를 항상 검증합니다:
+제어 평면 따라치기의 출발점은 커널 데몬의 출력을 받아들이는 순수 바이너리 계약(`Stage 0`), 안전 입출력 어댑터(`Stage 1`), 그리고 하위 계층이 공통으로 참조하는 초기 명령줄 리프 모듈(`Stage 2`)입니다. Python 3 PEP 420 암묵적 네임스페이스 패키지 규칙을 활용하므로 각 하위 패키지의 `__init__.py`는 해당 단계의 마지막에 작성해야 전방 임포트 충돌이 생기지 않습니다. 특히 `kray/abi/events.py`는 C의 `64`바이트 `kray_event_t`와 `16`바이트 `kray_runtime_cfg_t`를 자연 정렬된 `ctypes.LittleEndianStructure`로 1:1 매핑해 Python `3.9`~`3.15+`에서 경고 없이 동작합니다.
+
+| 단계 | 디렉터리 · 파일 순서 (왼쪽 -> 오른쪽) | 역할과 핵심 개념 | 완료 확인 명령 (무캐시) |
+| :-: | :--- | :--- | :--- |
+| **Stage 0** | `kray/__init__.py` -> `kray/abi/constants.py` -> `events.py` -> `metadata_decoder.py` -> `abi/__init__.py` -> `kray/catalog_100.py` -> `kray/_pep517.py` | 16B/64B 바이너리 ABI 구조체, 계층·플래그 상수, 100시나리오 정적 테이블, 무의존 PEP 517 백엔드 | `python3 -B -W error -c "import kray.abi, kray.catalog_100"` |
+| **Stage 1** | `kray/transport/`: `cache_store.py`, `process_runner.py`, `safe_regex.py` -> `cli_policy.py` -> `ssh_transport.py` -> `__init__.py` | `O_NOFOLLOW` 캐시, `ManagedSubprocess`, ReDoS 방어 정규식, `NO_COLOR`/`SIGPIPE`, SSH ControlMaster | `python3 -B -W error -c "import kray.transport"` |
+| **Stage 2** | `kray/cli/daemon_locator.py`, `trace_args.py` -> `completion.py`, `kray_help.py`, `kray/help_docs.py`, `kray/cli/doctor.py` | 데몬 탐색기, `-P/--packets`·`--packet-format` 인자 검증기, 셸 자동완성, 도움말, `doctor` 사전 진단 | `python3 -B -W error -c "import kray.cli.daemon_locator, kray.cli.trace_args, kray.cli.doctor"` |
+
+---
+
+## 3. 상관 분석, 프로토콜·패킷 디스플레이, 심볼·SLA·렌더링 — Stage 3 ~ Stage 4
+
+기반 계층 위에는 데몬이 흘려보낸 이벤트와 패킷 샘플을 의미 있는 진단 정보로 바꾸는 5개 도메인 패키지를 올립니다. `correlator`가 `64`바이트 이벤트를 `req_id`별로 묶고, `proto`가 오프라인 30종 해부기와 실시간 200바이트 패킷 디스플레이([`kray/proto/packet_display.py`](../../kray/proto/packet_display.py), 민감 헤더 자동 마스킹 포함)를 제공합니다. 이어 `symbolicator`가 `/proc/<pid>/maps`와 `ELF` 오프셋을 역매핑하고, `sla`가 개방 루프 벤치마크 통계를 계산하며, `render`가 이스케이프 강제 HTML 대시보드와 Graphviz·Mermaid 출력을 생성합니다.
+
+| 단계 | 디렉터리 · 파일 순서 (왼쪽 -> 오른쪽) | 역할과 핵심 개념 | 완료 확인 명령 (무캐시) |
+| :-: | :--- | :--- | :--- |
+| **Stage 3A** | `kray/correlator/`: `request_correlator.py` -> `sim_correlator.py` -> `__init__.py` | `req_id`별 이벤트 상관, TTL 만료, 드롭 수·스레드 토폴로지 해석 | `python3 -B -W error -c "import kray.correlator"` |
+| **Stage 3B** | `kray/proto/`: `models.py`, `sample_factories.py` -> `dissectors_l3_l4.py`, `dissectors_l2_l4.py`, `dissectors_l7_db_mq.py`, `dissectors_l7_data.py`, `l7_storage.py`, `l7_web.py` -> `catalog.py` -> `detector.py`, `packet_display.py`, `sample_builder.py` -> `formatter.py` -> `__init__.py` | 30종 오프라인 프로토콜 해부기(L3/L4·DB/MQ 분리) + 실시간 200B 패킷 16진수·ASCII·마스킹 디스플레이(`packet_display.py`) | `python3 -B -W error -c "import kray.proto, kray.proto.packet_display"` |
+| **Stage 3C** | `kray/symbolicator/`: `proc_maps.py`, `toolchain.py` -> `source_extractor.py`, `elf_parser.py` -> `disassembler.py` -> `symbolicator.py` -> `__init__.py` | PIE/ASLR 역매핑, `.symtab`/`.dynsym` 해석, 역어셈블리·소스 증거 추출 | `python3 -B -W error -c "import kray.symbolicator"` |
+| **Stage 3D** | `kray/sla/`: `c_templates.py`, `openloop_stats.py` -> `kernel_introspect.py`, `scorecard_sections.py`, `scorecard_renderer.py` -> `harness_runner.py` -> `bpf_introspect.py`, `pillars.py` -> `runner.py` -> `__init__.py` | 임베디드 C 부하 생성기, `bpftool -j` 조회, `RFC 3393/5481` 지터, `ABABAB` 성적표 섹션 렌더러 | `python3 -B -W error -c "import kray.sla"` |
+| **Stage 4** | `kray/render/`: `dashboard_html.py`, `text_exporters.py` -> `graphviz_renderer.py` -> `__init__.py` | XSS 방어 HTML 대시보드, 7계층 텍스트 매트릭스, DOT/SVG 그래프 | `python3 -B -W error -c "import kray.render"` |
+
+---
+
+## 4. 실행 파이프라인, 원격 게스트, 게이트웨이, 진입점 — Stage 5 ~ Stage 8
+
+도메인 모듈이 모두 완성되면 실제 캡처 실행과 외부 연동 인터페이스를 조립하는 `Stage 5`~`Stage 8`을 따라칩니다. `runtime`은 로컬 데몬·원격 SSH·C 시뮬레이터에서 들어오는 JSON Lines 이벤트와 패킷 레코드를 파싱해 7계층 진단 번들을 조립하고, `remote_target`은 원격 리눅스 게스트 안의 배치 검증을 담당합니다. 이어 `gateway`에서 루프백 전용 `REST`·`MCP`·`TUI` 서버를 올린 뒤, 마지막 `Stage 8`에서 프로덕션 `kray trace`(`EX_USAGE=64` 가드 포함), `kray_main.py`, `bin/kray`까지 연결하면 제어 평면 `94`개 파일이 완성됩니다.
+
+| 단계 | 디렉터리 · 파일 순서 (왼쪽 -> 오른쪽) | 역할과 핵심 개념 | 완료 확인 명령 (무캐시) |
+| :-: | :--- | :--- | :--- |
+| **Stage 5** | `kray/runtime/`: `comparison.py`, `port_discovery.py`, `bpf_map_ops.py`, `c_harness_bridge.py` -> `capture_parser.py`, `sim_capture.py`, `layer_metrics.py` -> `diagnostics_layers.py` -> `diagnostics_hops.py` -> `diagnostics_timeline.py` -> `diagnostics_builder.py`, `linux_daemon_runner.py` -> `remote_vm_capture.py` -> `live_capture.py` -> `pipeline.py` -> `__init__.py` | 로컬/원격/시뮬레이터 캡처 오케스트레이션, 7계층 지연 집계, 홉·타임라인·진단 빌더 | `python3 -B -W error -c "import kray.runtime"` |
+| **Stage 6** | `kray/cli/remote_trace_ops.py`, `remote_claims.py`, `remote_batch_handlers.py` -> `remote_verify_ops.py` -> `kray/cli/__init__.py` -> `kray/remote_target.py` | 원격 리눅스 게스트 5대 클레임·100시나리오 전략 핸들러 배치 실행기 | `python3 -B -W error -c "import kray.remote_target"` |
+| **Stage 7** | `kray/gateway/`: `state_store.py` -> `mcp_server.py`, `tui.py` -> `rest_server.py` -> `__init__.py` | 루프백 CSRF/Bearer 가드 REST(`_RestRequestHandlerBase`), JSON-RPC 2.0 MCP, TUI | `python3 -B -W error -c "import kray.gateway"` |
+| **Stage 8** | `kray/cli/agent_cli.py`, `kray/host_ops_install.py`, `kray/host_ops_suites.py` -> `kray/host_ops.py` -> `kray/cli/kray_trace.py`, `kray/verify_scenarios.py` -> `kray/cli/krayctl_main.py` -> `kray/cli/kray_main.py` -> `kray/__main__.py` -> `bin/kray` | 최상위 서브커맨드 통합 라우팅, 설치·스위트 분리, `EX_USAGE(64)` 가드, `bin/kray` 래퍼 | `python3 -B bin/kray --version && python3 -B bin/kray --help` |
+
+---
+
+## 5. 릴리스·실커널 패킷·쇼케이스 스크립트와 플레이그라운드 (`Stage 9A`)
+
+제어 평면을 마친 뒤에는 패키징·릴리스·실커널 패킷 검증·쇼케이스 생성 스크립트 `9`개(`scripts/*.py`), 정적 웹 자산(`docs/index.html`, `styles.css`, `app.js`), `tapes/` 녹화 스크립트 `9`개, `ref/sync_ref.py`, `install.sh`, 지속적 통합·릴리스 워크플로(`.github/workflows/ci.yml`, `release.yml`), 그리고 `playground/` `5`개 파일을 작성합니다. 특히 실커널 9종 패킷 검증기 [`scripts/verify_live_kernel_packets.py`](../../scripts/verify_live_kernel_packets.py)와 인터랙티브 플레이그라운드 [`playground/`](../../playground/)를 테스트 스위트보다 먼저 작성해야 후속 회귀 테스트 임포트가 막힘없이 통과합니다.
+
+---
+
+## 6. 15개 테스트 스위트, `FF-10` 복잡도 적합성 게이트 및 전체 무캐시 검증 (`Stage 9B`)
+
+마지막 단계에서는 [`tests/_agent_compat.py`](../../tests/_agent_compat.py)부터 단위 테스트 3개, 보안·감사·설치·쇼케이스 테스트 4개([`tests/test_audit_remediations.py`](../../tests/test_audit_remediations.py) 포함), 실제 소켓·통합·로컬 실패 조건·속성·고급 품질 테스트 5개, 그리고 명령줄·시나리오 테스트 2개까지 총 `15`개 Python 테스트 파일을 따라칩니다. 특히 [`tests/test_advanced_quality.py`](../../tests/test_advanced_quality.py)에는 추상 구문 트리 변이 테스트(`>= 85%`)와 교차 언어 복잡도·파일 크기 게이트 `FF-10`(`progs`/`daemon` `<= 400`줄, CC `progs <= 18` · `daemon <= 15` · `playground/scripts <= 12`)이 포함되어 있어 아래 무캐시 검증 통과 시 전체 `200`개 파일 따라치기가 완결됩니다.
 
 ```bash
-python3 -B -c 'import ctypes; from kray.abi.events import KrayEvent; assert ctypes.sizeof(KrayEvent) == 64; print("ABI OK:", ctypes.sizeof(KrayEvent), "bytes")'
+find . -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
+ruff check --no-cache kray scripts playground tests
+ruff check --no-cache --select C901 --config "lint.mccabe.max-complexity=10" kray scripts playground tests
+make clean && make sim-lib mock-binaries
+make test-offline
+PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/build_site.py --check --strict --json
 ```
 
----
-
-## Step 3. 4중 자동 검증 게이트 직접 실행·확장하기
-
-새 프로브, 런타임, 또는 학습 문서를 추가한 뒤에는 아래 4개 게이트를 모두 통과시켜 **문서·코드·실동작·웹 쇼케이스**의 일치를 확정합니다.
-
-```bash
-# 게이트 1) 아키텍처 적합도(FF-01..09) · 변이 테스트(>=85%) · 설치/보안 단위 스위트
-python3 -B -m unittest tests.test_advanced_quality tests.test_cli_installable tests.test_round5_security_regressions -v
-
-# 게이트 2) 문서-코드 줄 번호·심볼 앵커 회귀 및 정적 웹 (OWASP Application Security Verification Standard, ASVS · GIF89a · 경로 살균) 엄격 감사
-python3 -B -m unittest tests.test_all_command_scenarios.TestAllCommandScenarios.test_scen_105_documentation_consistency_and_clickable_links tests.test_showcase_site -v
-python3 -B scripts/build_site.py --check --strict --json
-
-# 게이트 3) 모의 서버 없는 6단계 실제 런타임 종단 간 검증 (Node.js · 자바 가상 머신 · Python · Native C)
-python3 -B scripts/verify_real_usage_e2e.py --host ebpf-wire-to-code-tracer
-
-# 게이트 4) 선언형 VHS 터미널 녹화 문법 검증 + 100대 단일 가상 머신 랩 전수 검증
-vhs validate tapes/*.tape
-kray --host ebpf-wire-to-code-tracer verify all-100 --live
-```
-
----
-
-## 4. 확장 시 지켜야 할 경계와 다음 과제
-
-- **코드 스타일·헤더 규칙**: 모든 Python 소스·테스트 파일은 `ruff check` `0`건과 coralstay 워크스페이스 주석 검사 도구인 `source-header lint` (`YAML` 헤더 + `[왜] [동작] [확인] [한계]` 4절)를 통과해야 합니다.
-- **향후 보류 과제 (`ADR-01` 경계 및 `ADR-02 Proposed`)**: 본 커리큘럼과 `v2.0.4`은 1:1 운영체제 스레드 및 순차 HTTP/1.1 모델을 정격으로 삼습니다. **1차 보류 설계 제안서 ([ADR-02](../specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md))** 는 Java (`Virtual Thread` · `WebFlux / Netty`), Node.js (`libuv` 동시 인터리빙), Python (`asyncio / FastAPI / Uvicorn`)의 `M:N` 소켓 경로 교차 오염 차단과 멀티 커널 `Step 0` 이식성·꼬리 스택 수집을 다루며, **Go `goroutine (runtime.g)` · Rust `Tokio`** 와 **HTTP/2·gRPC 단일 소켓 다중 스트림 인터리빙 분리 ([ADR-01](../specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md))** 는 `ADR-02` 1차 범위에서도 제외된 별도 보류 경계로 유지합니다.
-
-**이론 (`01`~`03`) → 사용하기 (`04`~`06`) → 제작하기 (`07`~`09`)** 전체 9장 커리큘럼을 모두 마쳤습니다. 심화 원전·포스트모템·10권 아카이브는 [문서 허브 (`docs/README.md`)](../README.md)와 [외부 원전 허브 (`ref/README.md`)](../../ref/README.md)에서 이어서 탐색할 수 있습니다.
+> 참고: 전체 `200`개 파일의 1:1 체크리스트는 [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)에서, 40회 무맥락·무캐시 감사 이력은 [`references/audit_rounds/40_rounds_audit_log.md`](../../references/audit_rounds/40_rounds_audit_log.md)에서 확인할 수 있습니다.

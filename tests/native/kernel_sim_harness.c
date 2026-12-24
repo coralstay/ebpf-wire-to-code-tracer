@@ -45,6 +45,10 @@ void sim_reset_all(void)
     __sim_cap_egress_flow_map     = 8192;
     __sim_cap_skb_egress_map      = 8192;
     __sim_cap_inflight_bio_map    = 4096;
+    __sim_cap_ipv6_addr_map       = 4096;
+    __sim_cap_req_meta_map        = 8192;
+    __sim_cap_flow_meta_map       = 8192;
+    __sim_cap_sock_req_map        = 8192;
     __sim_cap_sock_role_map       = 8192;
     __sim_cap_req_exemplar_map    = 8192;
 
@@ -54,12 +58,20 @@ void sim_reset_all(void)
     __sim_is_lru_egress_flow_map     = 1;
     __sim_is_lru_skb_egress_map      = 1;
     __sim_is_lru_inflight_bio_map    = 1;
+    __sim_is_lru_ipv6_addr_map       = 1;
+    __sim_is_lru_req_meta_map        = 1;
+    __sim_is_lru_flow_meta_map       = 1;
+    __sim_is_lru_sock_req_map        = 1;
     __sim_is_lru_sock_role_map       = 1;
     __sim_is_lru_req_exemplar_map    = 1;
 
-    __sim_rb_write_events = 0;
-    __sim_rb_read_events  = 0;
+    __sim_rb_write_events     = 0;
+    __sim_rb_read_events      = 0;
+    __sim_rb_pkt_write_events = 0;
+    __sim_rb_pkt_read_events  = 0;
     g_sim_clock_ns        = 1000000000ULL;
+    g_sim_clock_step_ns   = 1000;
+    g_sim_attach_cookie   = 0ULL;
     g_sim_pid_tgid        = ((1000ULL << 32) | 1000ULL);
     g_sim_cpu_id          = 0;
     g_sim_ringbuf_full    = 0;
@@ -69,6 +81,16 @@ void sim_reset_all(void)
 void sim_set_clock_ns(u64 ns)
 {
     g_sim_clock_ns = ns;
+}
+
+void sim_set_clock_step_ns(int step_ns)
+{
+    g_sim_clock_step_ns = step_ns;
+}
+
+void sim_set_attach_cookie(u64 cookie)
+{
+    g_sim_attach_cookie = cookie;
 }
 
 void sim_set_context(u32 tgid, u32 tid, u32 cpu_id)
@@ -93,9 +115,38 @@ void sim_configure_runtime(u32 target_pid, u16 target_port, u8 capture_enabled, 
     runtime_config_map.update(&zero, &cfg);
 }
 
+void sim_set_packet_capture(u8 enabled)
+{
+    u32 zero = 0;
+    struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&zero);
+    if (!cfg)
+        return;
+    if (enabled)
+        cfg->filter_flags |= KRAY_FILTER_CAPTURE_PACKETS;
+    else
+        cfg->filter_flags &= (u8)(~KRAY_FILTER_CAPTURE_PACKETS);
+    if (cfg->config_epoch == 0)
+        cfg->config_epoch = 1;
+}
+
 u32 sim_pending_events_count(void)
 {
     return __sim_rb_write_events - __sim_rb_read_events;
+}
+
+u32 sim_pending_pkt_samples_count(void)
+{
+    return __sim_rb_pkt_write_events - __sim_rb_pkt_read_events;
+}
+
+int sim_pop_pkt_sample(struct kray_pkt_sample_t *out)
+{
+    if (!out || __sim_rb_pkt_read_events == __sim_rb_pkt_write_events)
+        return 0;
+    u32 idx = __sim_rb_pkt_read_events % 256;
+    memcpy(out, __sim_rb_pkt_buf_events[idx], sizeof(*out));
+    __sim_rb_pkt_read_events++;
+    return 1;
 }
 
 u32 sim_get_ringbuf_default_bytes(void)
@@ -105,7 +156,7 @@ u32 sim_get_ringbuf_default_bytes(void)
 
 int sim_pop_event(struct kray_event_t *out_ev)
 {
-    if (__sim_rb_read_events >= __sim_rb_write_events)
+    if (__sim_rb_write_events == __sim_rb_read_events)
         return 0;
     u32 idx = __sim_rb_read_events % KRAY_SIM_RINGBUF_MAX_EVENTS;
     if (out_ev)
@@ -186,11 +237,9 @@ int sim_test_percpu_template_poisoning(u32 polluted_cpu, u32 clean_cpu)
 /* ============================================================================
  * Focus Area 2: BPF Map Capacity (max_entries), True LRU vs Strict Hash, & Flags
  * ============================================================================ */
-int sim_test_map_capacity_and_flags(void)
+static int sim_test_map_update_flags(void)
 {
     sim_reset_all();
-
-    /* 1. Test BPF_NOEXIST (BPF_F_NO_EXIST), BPF_EXIST (BPF_F_EXIST), BPF_ANY & invalid flags */
     u32 tid_key = 4242;
     u32 missing_key = 9999;
     struct tid_ctx_t val1 = {};
@@ -198,35 +247,34 @@ int sim_test_map_capacity_and_flags(void)
     val1.req_id = 0x1111ULL;
     val2.req_id = 0x2222ULL;
 
-    /* Updating non-existent key with BPF_EXIST must fail with KRAY_ERR_ENOENT (-2) */
     if (bpf_map_update_elem(&active_ctx_map, &missing_key, &val1, BPF_EXIST) != KRAY_ERR_ENOENT)
         return -1;
-
-    /* Inserting new key with BPF_NOEXIST (BPF_F_NO_EXIST) must succeed (0) */
     if (bpf_map_update_elem(&active_ctx_map, &tid_key, &val1, BPF_F_NO_EXIST) != 0)
         return -2;
-
-    /* Re-inserting existing key with BPF_F_NO_EXIST must fail with KRAY_ERR_EEXIST (-17) and preserve val1 */
     if (bpf_map_update_elem(&active_ctx_map, &tid_key, &val2, BPF_F_NO_EXIST) != KRAY_ERR_EEXIST)
         return -3;
     struct tid_ctx_t *looked = bpf_map_lookup_elem(&active_ctx_map, &tid_key);
     if (!looked || looked->req_id != 0x1111ULL)
         return -4;
-
-    /* Updating existing key with BPF_EXIST must succeed (0) and overwrite with val2 */
     if (bpf_map_update_elem(&active_ctx_map, &tid_key, &val2, BPF_EXIST) != 0)
         return -5;
     looked = bpf_map_lookup_elem(&active_ctx_map, &tid_key);
     if (!looked || looked->req_id != 0x2222ULL)
         return -6;
-
-    /* Invalid flag (> BPF_EXIST) or NULL key/val must return KRAY_ERR_EINVAL (-22) */
     if (bpf_map_update_elem(&active_ctx_map, &tid_key, &val2, 99ULL) != KRAY_ERR_EINVAL)
         return -7;
     if (bpf_map_update_elem(&active_ctx_map, NULL, &val2, BPF_ANY) != KRAY_ERR_EINVAL)
         return -8;
+    return 0;
+}
 
-    /* 2. Test strict capacity limit (-E2BIG = -7) when non-LRU hash table reaches max_entries */
+static int sim_test_strict_hash_and_lru(void)
+{
+    struct tid_ctx_t val1 = {};
+    struct tid_ctx_t val2 = {};
+    val1.req_id = 0x1111ULL;
+    val2.req_id = 0x2222ULL;
+
     sim_reset_all();
     __sim_cap_active_ctx_map    = 4;
     __sim_is_lru_active_ctx_map = 0; /* Strict BPF_MAP_TYPE_HASH mode */
@@ -236,16 +284,13 @@ int sim_test_map_capacity_and_flags(void)
         if (bpf_map_update_elem(&active_ctx_map, &k, &v, BPF_ANY) != 0)
             return -9;
     }
-    /* 5th distinct key must fail with KRAY_ERR_E2BIG (-7) */
     u32 fifth_key = 5;
     if (bpf_map_update_elem(&active_ctx_map, &fifth_key, &val1, BPF_ANY) != KRAY_ERR_E2BIG)
         return -10;
-    /* Updating an existing key (k=2) when full must still succeed (0) */
     u32 second_key = 2;
     if (bpf_map_update_elem(&active_ctx_map, &second_key, &val2, BPF_EXIST) != 0)
         return -11;
 
-    /* 3. Test True LRU eviction in BPF_LRU_HASH (accessing key=1 protects it from eviction!) */
     sim_reset_all();
     __sim_cap_active_ctx_map    = 4;
     __sim_is_lru_active_ctx_map = 1; /* True LRU mode */
@@ -255,20 +300,21 @@ int sim_test_map_capacity_and_flags(void)
         if (active_ctx_map.update(&k, &v) != 0)
             return -12;
     }
-    /* Touch key=1 via lookup so key=2 becomes the Least Recently Used entry */
     u32 hot_key = 1;
     u32 cold_key = 2;
     if (active_ctx_map.lookup(&hot_key) == NULL)
         return -13;
-    /* Insert key=5: must evict cold_key (2), NOT hot_key (1)! */
     if (active_ctx_map.update(&fifth_key, &val1) != 0)
         return -14;
     if (active_ctx_map.lookup(&hot_key) == NULL)
-        return -15; /* Failed: round-robin evicted hot_key (1)! */
+        return -15;
     if (active_ctx_map.lookup(&cold_key) != NULL)
-        return -16; /* Failed: cold_key (2) was not evicted! */
+        return -16;
+    return 0;
+}
 
-    /* 4. Verify real max_entries > 256 (e.g. 300 concurrent entries in active_ctx_map) without eviction */
+static int sim_test_high_capacity_300(void)
+{
     sim_reset_all();
     for (u32 k = 1; k <= 300; k++) {
         struct tid_ctx_t v = {};
@@ -281,9 +327,19 @@ int sim_test_map_capacity_and_flags(void)
         if (!p || p->req_id != k)
             return -18;
     }
-
     sim_reset_all();
     return 0;
+}
+
+int sim_test_map_capacity_and_flags(void)
+{
+    int rc = sim_test_map_update_flags();
+    if (rc != 0)
+        return rc;
+    rc = sim_test_strict_hash_and_lru();
+    if (rc != 0)
+        return rc;
+    return sim_test_high_capacity_300();
 }
 
 /* ============================================================================
@@ -297,21 +353,36 @@ int sim_run_xdp_raw_frame(const u8 *frame, u32 frame_len)
     return xdp_ingress_filter(&ctx);
 }
 
-/* Build a synthetic IPv4+TCP packet buffer and invoke XDP / netif_receive_skb / ip_rcv / tcp_v4_rcv */
-static void build_ipv4_tcp_buf(
-    u8 *buf, u32 saddr, u32 daddr, u16 sport, u16 dport,
+/* Build a synthetic IPv4+TCP packet buffer safely within buf_cap and invoke ingress hooks */
+static int build_ipv4_tcp_buf(
+    u8 *buf, size_t buf_cap, u32 saddr, u32 daddr, u16 sport, u16 dport,
     u8 ihl_words, u16 payload_len, u8 syn, u8 ack, u8 psh, u8 fin,
     u16 *out_net_off, u16 *out_trans_off, u16 *out_total_len)
 {
-    memset(buf, 0, 512);
+    if (!buf || buf_cap < sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr))
+        return -1;
+    if (ihl_words < 5 || ihl_words > 15)
+        return -1;
+
+    u32 net_off_32 = (u32)sizeof(struct ethhdr);
+    u32 ihl_bytes_32 = (u32)ihl_words * 4U;
+    u32 tcp_bytes_32 = (u32)sizeof(struct tcphdr);
+    u32 header_total = net_off_32 + ihl_bytes_32 + tcp_bytes_32;
+    if (header_total > buf_cap)
+        return -1;
+    u32 max_payload = (u32)(buf_cap - header_total);
+    u32 eff_payload = ((u32)payload_len > max_payload) ? max_payload : (u32)payload_len;
+    u32 ip_tot_32 = ihl_bytes_32 + tcp_bytes_32 + eff_payload;
+    if (ip_tot_32 > 0xFFFFU || (net_off_32 + ip_tot_32) > buf_cap)
+        return -1;
+
+    memset(buf, 0, buf_cap);
     struct ethhdr *eth = (struct ethhdr *)buf;
     eth->h_proto = bpf_htons(ETH_P_IP_HOST);
 
-    u16 net_off = sizeof(struct ethhdr);
+    u16 net_off = (u16)net_off_32;
     struct iphdr *iph = (struct iphdr *)(buf + net_off);
-    u16 ihl_bytes = (u16)(ihl_words * 4);
-    u16 tcp_bytes = sizeof(struct tcphdr);
-    u16 ip_tot    = ihl_bytes + tcp_bytes + payload_len;
+    u16 ip_tot = (u16)ip_tot_32;
 
     iph->version  = 4;
     iph->ihl      = ihl_words;
@@ -321,7 +392,7 @@ static void build_ipv4_tcp_buf(
     iph->saddr    = saddr;
     iph->daddr    = daddr;
 
-    u16 trans_off = net_off + ihl_bytes;
+    u16 trans_off = (u16)(net_off_32 + ihl_bytes_32);
     struct tcphdr *tcph = (struct tcphdr *)(buf + trans_off);
     tcph->source = bpf_htons(sport);
     tcph->dest   = bpf_htons(dport);
@@ -333,7 +404,8 @@ static void build_ipv4_tcp_buf(
 
     *out_net_off   = net_off;
     *out_trans_off = trans_off;
-    *out_total_len = net_off + ip_tot;
+    *out_total_len = (u16)(net_off_32 + ip_tot_32);
+    return 0;
 }
 
 int sim_tcp_v4_ingress_pipeline(
@@ -341,12 +413,14 @@ int sim_tcp_v4_ingress_pipeline(
     u8 ihl_words, u16 payload_len, u8 syn, u8 ack, u8 psh, u8 fin,
     int run_xdp, int run_netif, int run_ip_rcv, int run_tcp_rcv)
 {
-    u8 pkt[512];
+    u8 pkt[2048];
     u16 net_off = 0, trans_off = 0, total_len = 0;
-    build_ipv4_tcp_buf(
-        pkt, saddr, daddr, sport, dport,
-        ihl_words, payload_len, syn, ack, psh, fin,
-        &net_off, &trans_off, &total_len);
+    if (build_ipv4_tcp_buf(
+            pkt, sizeof(pkt), saddr, daddr, sport, dport,
+            ihl_words, payload_len, syn, ack, psh, fin,
+            &net_off, &trans_off, &total_len) != 0) {
+        return -1;
+    }
 
     if (run_xdp) {
         sim_run_xdp_raw_frame(pkt, total_len);
@@ -582,12 +656,14 @@ int sim_run_full_wire_to_code_pipeline(
     sim_set_clock_ns(t_cur);
     sim_configure_runtime(tgid, server_port, 1, 1);
 
-    u8 pkt[512];
+    u8 pkt[2048];
     u16 net_off = 0, trans_off = 0, total_len = 0;
-    build_ipv4_tcp_buf(
-        pkt, client_ip, server_ip, client_port, server_port,
-        5, req_payload_len, 0, 1, 1, 0,
-        &net_off, &trans_off, &total_len);
+    if (build_ipv4_tcp_buf(
+            pkt, sizeof(pkt), client_ip, server_ip, client_port, server_port,
+            5, req_payload_len, 0, 1, 1, 0,
+            &net_off, &trans_off, &total_len) != 0) {
+        return -1;
+    }
 
     /* 1. L2 Ingress: xdp_ingress_filter (t=0) -> netif_receive_skb (+42us) in SoftIRQ Context (PID=0, TID=0) on CPU 0 */
     sim_set_context(0, 0, 0);
@@ -840,7 +916,9 @@ int sim_arp_rcv_test(u32 sender_ip, u32 target_ip)
 
     struct sk_buff skb = {};
     skb.head           = buf;
+    skb.data           = buf + net_off;
     skb.network_header = net_off;
+    skb.len            = 28;
     struct pt_regs regs = {};
     return kprobe__arp_rcv(&regs, &skb);
 }
@@ -867,8 +945,10 @@ int sim_icmp_rcv_test(u32 saddr, u32 daddr, u8 icmp_type, u8 icmp_code, u16 echo
 
     struct sk_buff skb = {};
     skb.head             = buf;
+    skb.data             = buf + net_off;
     skb.network_header   = net_off;
     skb.transport_header = trans_off;
+    skb.len              = sizeof(struct iphdr) + sizeof(struct icmphdr);
     struct pt_regs regs = {};
     return kprobe__icmp_rcv(&regs, &skb);
 }
@@ -879,24 +959,33 @@ int sim_udp_unconnected_pipeline(u32 client_ip, u32 server_ip, u16 client_port, 
     memset(buf, 0, sizeof(buf));
     u16 net_off = 14;
     u16 trans_off = net_off + sizeof(struct iphdr);
+    u16 udp_len = (payload_len > (u16)(0xFFFFU - sizeof(struct udphdr)))
+                      ? 0xFFFFU
+                      : (u16)(sizeof(struct udphdr) + payload_len);
+    u16 ip_tot = (udp_len > (u16)(0xFFFFU - sizeof(struct iphdr)))
+                     ? 0xFFFFU
+                     : (u16)(sizeof(struct iphdr) + udp_len);
 
     struct iphdr *iph = (struct iphdr *)(buf + net_off);
     iph->version  = 4;
     iph->ihl      = 5;
     iph->ttl      = 64;
     iph->protocol = IPPROTO_UDP;
+    iph->tot_len  = bpf_htons(ip_tot);
     iph->saddr    = client_ip;
     iph->daddr    = server_ip;
 
     struct udphdr *udph = (struct udphdr *)(buf + trans_off);
     udph->source = bpf_htons(client_port);
     udph->dest   = bpf_htons(server_port);
-    udph->len    = bpf_htons(sizeof(struct udphdr) + payload_len);
+    udph->len    = bpf_htons(udp_len);
 
     struct sk_buff skb = {};
     skb.head             = buf;
+    skb.data             = buf + net_off;
     skb.network_header   = net_off;
     skb.transport_header = trans_off;
+    skb.len              = ip_tot;
     struct pt_regs regs = {};
     kprobe__udp_rcv(&regs, &skb);
 
@@ -925,12 +1014,15 @@ int sim_ipv6_tcp_pipeline(const u32 saddr6[4], const u32 daddr6[4], u16 sport, u
     memset(buf, 0, sizeof(buf));
     u16 net_off = 14;
     u16 trans_off = net_off + sizeof(struct ipv6hdr);
+    u16 ip6_plen = (payload_len > (u16)sizeof(struct ipv6hdr))
+                       ? (u16)(payload_len - (u16)sizeof(struct ipv6hdr))
+                       : payload_len;
 
     struct ipv6hdr *ip6h = (struct ipv6hdr *)(buf + net_off);
     ip6h->version     = 6;
     ip6h->nexthdr     = IPPROTO_TCP;
     ip6h->hop_limit   = 64;
-    ip6h->payload_len = bpf_htons(payload_len > 40 ? (payload_len - 40) : payload_len);
+    ip6h->payload_len = bpf_htons(ip6_plen);
     memcpy(ip6h->saddr.in6_u.u6_addr32, saddr6, 16);
     memcpy(ip6h->daddr.in6_u.u6_addr32, daddr6, 16);
 
@@ -943,8 +1035,10 @@ int sim_ipv6_tcp_pipeline(const u32 saddr6[4], const u32 daddr6[4], u16 sport, u
 
     struct sk_buff skb = {};
     skb.head             = buf;
+    skb.data             = buf + net_off;
     skb.network_header   = net_off;
     skb.transport_header = trans_off;
+    skb.len              = (u32)sizeof(struct ipv6hdr) + (u32)ip6_plen;
     struct pt_regs regs = {};
     kprobe__ipv6_rcv(&regs, &skb);
     return kprobe__tcp_v6_rcv(&regs, &skb);
@@ -972,10 +1066,12 @@ int sim_kfree_skb_test(u32 saddr, u32 daddr, u16 sport, u16 dport, int drop_reas
 {
     u8 pkt[512];
     u16 net_off = 0, trans_off = 0, total_len = 0;
-    build_ipv4_tcp_buf(
-        pkt, saddr, daddr, sport, dport,
-        5, 64, 0, 1, 1, 0,
-        &net_off, &trans_off, &total_len);
+    if (build_ipv4_tcp_buf(
+            pkt, sizeof(pkt), saddr, daddr, sport, dport,
+            5, 64, 0, 1, 1, 0,
+            &net_off, &trans_off, &total_len) != 0) {
+        return -1;
+    }
 
     struct sk_buff skb = {};
     skb.head             = pkt;
@@ -1088,7 +1184,8 @@ int sim_tcp_v4_rst_packet(u32 saddr, u32 daddr, u16 sport, u16 dport)
 {
     u8 pkt[512];
     u16 net_off = 0, trans_off = 0, total_len = 0;
-    build_ipv4_tcp_buf(pkt, saddr, daddr, sport, dport, 5, 0, 0, 0, 0, 0, &net_off, &trans_off, &total_len);
+    if (build_ipv4_tcp_buf(pkt, sizeof(pkt), saddr, daddr, sport, dport, 5, 0, 0, 0, 0, 0, &net_off, &trans_off, &total_len) != 0)
+        return -1;
     struct tcphdr *tcph = (struct tcphdr *)(pkt + trans_off);
     tcph->rst = 1;
 
@@ -1107,7 +1204,8 @@ int sim_xdp_rst_packet(u32 saddr, u32 daddr, u16 sport, u16 dport)
 {
     u8 pkt[512];
     u16 net_off = 0, trans_off = 0, total_len = 0;
-    build_ipv4_tcp_buf(pkt, saddr, daddr, sport, dport, 5, 0, 0, 0, 0, 0, &net_off, &trans_off, &total_len);
+    if (build_ipv4_tcp_buf(pkt, sizeof(pkt), saddr, daddr, sport, dport, 5, 0, 0, 0, 0, 0, &net_off, &trans_off, &total_len) != 0)
+        return -1;
     struct tcphdr *tcph = (struct tcphdr *)(pkt + trans_off);
     tcph->rst = 1;
     return sim_run_xdp_raw_frame(pkt, total_len);

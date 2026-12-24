@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -119,18 +120,46 @@ def select_auto_uprobe_targets(
     return selected
 
 
+class _BoundedRemoteElfCache(OrderedDict[str, RemoteElfInfo]):
+    """Bounded LRU dict for remote ELF symbol metadata (prevents unbounded growth)."""
+
+    def __init__(self, max_entries: int = 128) -> None:
+        super().__init__()
+        self._max_entries = max(1, int(max_entries))
+
+    def __setitem__(self, key: str, value: RemoteElfInfo) -> None:
+        if key in self:
+            self.move_to_end(key)
+        super().__setitem__(key, value)
+        while len(self) > self._max_entries:
+            self.popitem(last=False)
+
+
 class BinarySymbolicator:
     """3-Tier Symbolicator coordinating ELF, /proc/maps, disassembly, and DWARF source."""
 
     def __init__(self, binary_path: str | None, lib_path: str | None) -> None:
-        self._explicit_binary = binary_path is not None
-        self._explicit_lib = lib_path is not None
-        self._raw_binary_path = binary_path
-        self._raw_lib_path = lib_path
-        self._remote_elf_cache: dict[str, RemoteElfInfo] = {}
-        self.binary_path = Path(binary_path).resolve() if binary_path is not None else ROOT_DIR / "mock_server"
-        self.lib_path = Path(lib_path).resolve() if lib_path is not None else ROOT_DIR / "libcrypto_mock.so"
-        self.stripped_offset_hex = discover_stripped_internal_offset(self.lib_path)
+        normalized_bin = binary_path.strip() if isinstance(binary_path, str) else None
+        normalized_lib = lib_path.strip() if isinstance(lib_path, str) else None
+        self._explicit_binary = bool(normalized_bin)
+        self._explicit_lib = bool(normalized_lib)
+        self._raw_binary_path = normalized_bin if normalized_bin else None
+        self._raw_lib_path = normalized_lib if normalized_lib else None
+        self._remote_elf_cache: _BoundedRemoteElfCache = _BoundedRemoteElfCache(max_entries=128)
+        self.binary_path = Path(normalized_bin).resolve() if normalized_bin else ROOT_DIR / "mock_server"
+        self.lib_path = Path(normalized_lib).resolve() if normalized_lib else ROOT_DIR / "libcrypto_mock.so"
+        self._stripped_offset_hex: str | None = None
+
+    @property
+    def stripped_offset_hex(self) -> str:
+        """Lazily resolve stripped internal offset to avoid eager full objdump in __init__."""
+        if self._stripped_offset_hex is None:
+            self._stripped_offset_hex = discover_stripped_internal_offset(self.lib_path)
+        return self._stripped_offset_hex
+
+    @stripped_offset_hex.setter
+    def stripped_offset_hex(self, value: str) -> None:
+        self._stripped_offset_hex = value
 
     @property
     def raw_binary_path(self) -> str | None:

@@ -23,7 +23,7 @@ Authoritative References:
   - Michael Kerrisk, "The Linux Programming Interface", Chapter 56, 63, Appendix B
   - POSIX IEEE Std 1003.1-2017 Utility Guidelines 1..13
   - BSD <sysexits.h> Process Status Standards (EX_OK, EX_USAGE, EX_NOPERM)
-  - Specification Document: [cli-argument-standards-and-conventions.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+  - Specification Document: README.md
 Target Architecture: Rocky Linux 9.8 aarch64 (5.14.0-687.10.1.el9_8.0.1.aarch64)
 ================================================================================
 """

@@ -455,6 +455,8 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     def _dispatch() -> int:
         raw_args = sys.argv[1:] if argv is None else list(argv)
+        if raw_args and raw_args[0] == "--":
+            raw_args = raw_args[1:]
         parsed = parse_args_posix(_build_proto_cli_parser(), raw_args)
         output_format = "json" if getattr(parsed, "json_output", False) else str(getattr(parsed, "format", "text"))
         command = parsed.command or "test"

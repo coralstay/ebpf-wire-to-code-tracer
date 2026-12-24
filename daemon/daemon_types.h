@@ -72,7 +72,7 @@
 #include "../progs/kray_common.h"
 #include "../tracer_kernel.skel.h"
 
-static volatile bool exiting = false;
+static volatile sig_atomic_t exiting = 0;
 static bool s_cgroup_low_headroom = false;
 static uint64_t s_telemetry_seq_counter = 0;
 static uint64_t s_emitted_event_count = 0;
@@ -83,6 +83,7 @@ static uint32_t s_uprobe_rate_calls = 0;
 static time_t s_uprobe_rate_alert_ts = 0;
 static uint64_t s_skb_drop_events = 0;
 static uint64_t s_tcp_retrans_events = 0;
+static uint64_t s_captured_pkt_samples = 0;
 static int s_ipv6_addr_map_fd = -1;
 static int s_req_meta_map_fd  = -1;
 static int s_flow_meta_map_fd = -1;
@@ -121,6 +122,8 @@ struct daemon_cfg {
     const char *iface;
     const char *binary_path;
     const char *symbol_name;
+    const char *instance_id;
+    const char *metrics_file;
     uint64_t uprobe_offset;
     uint64_t uprobe_offsets[64];
     size_t uprobe_offset_cnt;
@@ -133,6 +136,7 @@ struct daemon_cfg {
     bool verbose;
     bool always_on;
     bool min_latency_set;
+    bool capture_packets;
 };
 
 static struct daemon_cfg config = {
@@ -153,12 +157,13 @@ static struct daemon_cfg config = {
     .verbose = false,
     .always_on = false,
     .min_latency_set = false,
+    .capture_packets = false,
 };
 
 static void sig_handler(int sig)
 {
     (void)sig;
-    exiting = true;
+    exiting = 1;
 }
 
 #endif /* KRAY_DAEMON_TYPES_H */

@@ -4,11 +4,11 @@
       "id": "ebpf_sla",
       "parser": "ebpf_sla_json",
       "raw_path": "docs/audit_and_verification/bpf_sla_benchmark_report.json",
-      "sha256": "afd5b1a9545643a248728a7971891a843ddf1985e4d13309ffd4543906dfd087",
+      "sha256": "5aee1cbe3520549f46f3e5d36fd03a86daf22d22e56c52a76f91182a265c1ec9",
       "source": "collected"
     }
   ],
-  "facts_sha256": "b36fc1867a058d9c8e8fb0bb2c87160b086a7e178bc779e79069c594952945d7",
+  "facts_sha256": "4c2f23f53993cfba402fca0ccdbc163af00cd877dbced6695dd6e4d489aecc4d",
   "repository": "coralstay/ebpf-wire-to-code-tracer",
   "schema_version": 1
 }

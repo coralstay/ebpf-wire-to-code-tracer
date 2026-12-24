@@ -40,6 +40,7 @@ __all__ = [
     "filter_live_proto",
     "parse_live_jsonl_events",
     "parse_live_jsonl_stream",
+    "parse_live_packet_samples",
 ]
 
 _LAYER_PRIORITY = {
@@ -71,6 +72,8 @@ def parse_live_jsonl_stream(
             if raw_record.get("type") == "kernel_histogram":
                 kernel_histogram = raw_record
                 continue
+            if raw_record.get("type") == "packet_sample":
+                continue
             event = coerce_event(raw_record)
         except (ValueError, TypeError, KeyError):
             malformed_count += 1
@@ -81,9 +84,25 @@ def parse_live_jsonl_stream(
 
 
 def parse_live_jsonl_events(raw_stdout: str) -> tuple[list[dict[str, Any]], list[KrayEvent], int]:
-    """Parse JSONL event lines safely while skipping malformed lines and non-event histogram summaries."""
+    """Parse JSONL event lines safely while skipping malformed lines and non-event summaries."""
     raw_records, events, malformed_count, _ = parse_live_jsonl_stream(raw_stdout)
     return raw_records, events, malformed_count
+
+
+def parse_live_packet_samples(raw_stdout: str) -> list[dict[str, Any]]:
+    """Extract all live type=='packet_sample' records from a tracer_daemon JSONL stream."""
+    samples: list[dict[str, Any]] = []
+    for raw_line in raw_stdout.splitlines():
+        line = raw_line.strip()
+        if not (line.startswith("{") and line.endswith("}")):
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("type") == "packet_sample":
+            samples.append(record)
+    return samples
 
 
 def _apply_network_layer_meta(event: KrayEvent, net_info: dict[str, Any]) -> None:

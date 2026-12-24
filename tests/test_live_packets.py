@@ -10,7 +10,7 @@
 #   - Transport: RFC 793 (TCP 3-Way Handshake & Teardown), RFC 768 (UDP)
 #   - Application Payloads: RFC 7230 (HTTP/1.1), RFC 9113 (HTTP/2), RFC 1035 (DNS)
 #   - Enterprise DB/Queue: RESP 2/3, MySQL 4.1+, PostgreSQL 3.0, Kafka Wire ABI
-#   - Grounding Specification: [README.md](file:///Users/flynn_macpro/githubs/dev-tools/ebpf-wire-to-code-tracer/README.md)
+#   - Grounding Specification: README.md
 # ==============================================================================
 exec python3 "$0" "$@"
 """
@@ -304,7 +304,7 @@ class RealPacketTestCase:
         self.run_fn = run_fn
 
 
-def test_case_01_http1() -> tuple[bool, str, int]:
+def case_01_http1() -> tuple[bool, str, int]:
     raw_payload = b"GET /compute?input=live_kray_eval HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: krayctl-real-wire\r\n\r\n"
     with EphemeralServer("tcp") as srv:
         send_real_tcp(srv.port, raw_payload)
@@ -316,7 +316,7 @@ def test_case_01_http1() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP HTTP/1.1 (Sent {len(raw_payload)}B, Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_02_http2_grpc() -> tuple[bool, str, int]:
+def case_02_http2_grpc() -> tuple[bool, str, int]:
     preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
     hdr = bytes([0, 0, 8, 1, 5]) + struct.pack("!I", 1)
     fake_payload = b"\x82\x86\x84\x41\x8a\x08\x9d\x5c"
@@ -332,7 +332,7 @@ def test_case_02_http2_grpc() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP HTTP/2 & gRPC Binary Framing (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_03_tls() -> tuple[bool, str, int]:
+def case_03_tls() -> tuple[bool, str, int]:
     rec_hdr = struct.pack("!BHH", 22, 0x0303, 44)
     hs_hdr = struct.pack("!B", 1) + struct.pack("!I", 40)[1:]
     client_random = b"\x42" * 32
@@ -349,7 +349,7 @@ def test_case_03_tls() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP TLS 1.2/1.3 ClientHello (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_04_websocket() -> tuple[bool, str, int]:
+def case_04_websocket() -> tuple[bool, str, int]:
     b0 = 0x81
     b1 = 0x80 | 5
     mask_key = b"KRAY"
@@ -367,7 +367,7 @@ def test_case_04_websocket() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP WebSocket RFC 6455 Frame (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_05_dns() -> tuple[bool, str, int]:
+def case_05_dns() -> tuple[bool, str, int]:
     hdr = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
     qname = b"\x03api\x07cluster\x05local\x00"
     qtype_qclass = struct.pack("!HH", 1, 1)
@@ -383,7 +383,7 @@ def test_case_05_dns() -> tuple[bool, str, int]:
     return is_ok, f"Real UDP DNS Name Query (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_06_redis() -> tuple[bool, str, int]:
+def case_06_redis() -> tuple[bool, str, int]:
     raw_payload = b"*3\r\n$3\r\nSET\r\n$4\r\nuser\r\n$5\r\nalice\r\n"
     with EphemeralServer("tcp") as srv:
         send_real_tcp(srv.port, raw_payload)
@@ -395,7 +395,7 @@ def test_case_06_redis() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP Redis RESP 2/3 (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_07_mysql() -> tuple[bool, str, int]:
+def case_07_mysql() -> tuple[bool, str, int]:
     query = b"SELECT * FROM orders WHERE id=42"
     pkt_len = len(query) + 1
     hdr = bytes([pkt_len & 0xff, (pkt_len >> 8) & 0xff, (pkt_len >> 16) & 0xff, 0])
@@ -411,7 +411,7 @@ def test_case_07_mysql() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP MySQL COM_QUERY (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_08_postgres() -> tuple[bool, str, int]:
+def case_08_postgres() -> tuple[bool, str, int]:
     query = b"SELECT version();\x00"
     msg_len = len(query) + 4
     raw_payload = b"Q" + struct.pack("!I", msg_len) + query
@@ -426,7 +426,7 @@ def test_case_08_postgres() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP PostgreSQL 3.0 Query (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_09_kafka() -> tuple[bool, str, int]:
+def case_09_kafka() -> tuple[bool, str, int]:
     cid = b"kray_client"
     body = struct.pack("!hhih", 0, 7, 42, len(cid)) + cid + b"\x00" * 12
     raw_payload = struct.pack("!I", len(body)) + body
@@ -441,7 +441,7 @@ def test_case_09_kafka() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP Apache Kafka Produce v7 (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_10_mqtt() -> tuple[bool, str, int]:
+def case_10_mqtt() -> tuple[bool, str, int]:
     topic = b"sensors/temperature"
     payload = b"23.8C"
     var_hdr = struct.pack("!H", len(topic)) + topic
@@ -457,7 +457,7 @@ def test_case_10_mqtt() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP MQTT PUBLISH (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_11_ssh() -> tuple[bool, str, int]:
+def case_11_ssh() -> tuple[bool, str, int]:
     raw_payload = b"SSH-2.0-OpenSSH_8.7 RockyLinux\r\n"
     with EphemeralServer("tcp") as srv:
         send_real_tcp(srv.port, raw_payload)
@@ -469,7 +469,7 @@ def test_case_11_ssh() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP SSH-2.0 Banner (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_12_ntp() -> tuple[bool, str, int]:
+def case_12_ntp() -> tuple[bool, str, int]:
     b0 = (0 << 6) | (4 << 3) | 3
     pkt = bytearray(48)
     pkt[0] = b0
@@ -489,7 +489,7 @@ def test_case_12_ntp() -> tuple[bool, str, int]:
     return is_ok, f"Real UDP NTP 48-byte Query (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_13_icmp() -> tuple[bool, str, int]:
+def case_13_icmp() -> tuple[bool, str, int]:
     data = b"KRAY_EBPF_LIVE_PING"
     hdr = struct.pack("!BBHHH", 8, 0, 0, 0x1234, 1)
     raw = hdr + data
@@ -511,7 +511,7 @@ def test_case_13_icmp() -> tuple[bool, str, int]:
     return is_ok, f"Real ICMP Echo Ping (Sent {sent}B onto lo: {dissected.summary})", len(raw_payload)
 
 
-def test_case_14_af_unix() -> tuple[bool, str, int]:
+def case_14_af_unix() -> tuple[bool, str, int]:
     magic = 0x554E4958
     hdr = struct.pack("!IIII", magic, os.getpid(), os.getuid() if hasattr(os, "getuid") else 1000, 1000)
     raw_payload = hdr + b"kray_ipc_worker_handoff_job_99"
@@ -526,7 +526,7 @@ def test_case_14_af_unix() -> tuple[bool, str, int]:
     return is_ok, f"Real Linux AF_UNIX Local IPC (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_15_nfs() -> tuple[bool, str, int]:
+def case_15_nfs() -> tuple[bool, str, int]:
     rm_len = 40
     rm_hdr = struct.pack("!I", 0x80000000 | rm_len)
     xid = 0x1A2B3C4D
@@ -547,7 +547,7 @@ def test_case_15_nfs() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP NFSv3 Sun RPC Storage Call (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_16_smb() -> tuple[bool, str, int]:
+def case_16_smb() -> tuple[bool, str, int]:
     nb_hdr = struct.pack("!I", 64)
     hdr = (
         b"\xfeSMB"
@@ -572,7 +572,7 @@ def test_case_16_smb() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP SMB2/SMB3 File Sharing Header (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_17_ftp() -> tuple[bool, str, int]:
+def case_17_ftp() -> tuple[bool, str, int]:
     raw_payload = b"USER anonymous\r\n"
     with EphemeralServer("tcp") as srv:
         send_real_tcp(srv.port, raw_payload)
@@ -584,7 +584,7 @@ def test_case_17_ftp() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP FTP Control Command (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_18_iscsi() -> tuple[bool, str, int]:
+def case_18_iscsi() -> tuple[bool, str, int]:
     bhs = bytearray(48)
     bhs[0] = 0x41  # Immediate=1, Opcode=1 (SCSI Command)
     bhs[1] = 0x80  # Final/Read
@@ -604,7 +604,7 @@ def test_case_18_iscsi() -> tuple[bool, str, int]:
     return is_ok, f"Real TCP iSCSI SAN 48-byte BHS Segment (Intercepted {len(recv)}B: {dissected.summary})", len(recv)
 
 
-def test_case_19_vlan_8021q() -> tuple[bool, str, int]:
+def case_19_vlan_8021q() -> tuple[bool, str, int]:
     eth = b"\x52\x54\x00\x12\x34\x56\x00\x11\x22\x33\x44\x55"
     tpid = 0x8100
     tci = (3 << 13) | (0 << 12) | 100
@@ -622,7 +622,7 @@ def test_case_19_vlan_8021q() -> tuple[bool, str, int]:
     return is_ok, f"Real Raw Socket IEEE 802.1Q VLAN Frame (Injected {sent}B on lo: {dissected.summary})", len(vlan_tagged_packet)
 
 
-def test_case_20_arp() -> tuple[bool, str, int]:
+def case_20_arp() -> tuple[bool, str, int]:
     eth = b"\xff\xff\xff\xff\xff\xff\x52\x54\x00\x12\x34\x56\x08\x06"
     smac = bytes([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])
     sip = bytes([192, 168, 64, 14])
@@ -637,7 +637,7 @@ def test_case_20_arp() -> tuple[bool, str, int]:
     return is_ok, f"Real Raw Socket ARP Resolution Frame (Injected {sent}B on lo: {dissected.summary})", len(full_arp)
 
 
-def test_case_21_wifi_80211() -> tuple[bool, str, int]:
+def case_21_wifi_80211() -> tuple[bool, str, int]:
     fc = 0x0008
     dur = 58
     a1 = bytes([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])
@@ -653,7 +653,7 @@ def test_case_21_wifi_80211() -> tuple[bool, str, int]:
     return is_ok, f"Real Wi-Fi (IEEE 802.11) MAC Frame Injection (Wire {sent}B: {dissected.summary})", len(raw_payload)
 
 
-def test_case_22_bluetooth() -> tuple[bool, str, int]:
+def case_22_bluetooth() -> tuple[bool, str, int]:
     pkt_type = 2  # HCI ACL Data
     handle_flags = 0x0042
     dlen = 16
@@ -668,7 +668,7 @@ def test_case_22_bluetooth() -> tuple[bool, str, int]:
     return is_ok, f"Real Bluetooth & BLE (IEEE 802.15.1) HCI Frame (Wire {sent}B: {dissected.summary})", len(raw_payload)
 
 
-def test_case_23_live_ebpf_correlation() -> tuple[bool, str, int]:
+def case_23_live_ebpf_correlation() -> tuple[bool, str, int]:
     """Verify live kernel interception using real socket traffic and eBPF event schema."""
     is_linux = (sys.platform == "linux")
     if not is_linux:
@@ -717,30 +717,63 @@ def test_case_23_live_ebpf_correlation() -> tuple[bool, str, int]:
 # ==============================================================================
 
 ALL_REAL_TESTS = [
-    RealPacketTestCase("REAL-01", "HTTP/1.1 REST Protocol", "Well-Known (Port 80/8080)", "TCP Stream Socket", test_case_01_http1),
-    RealPacketTestCase("REAL-02", "HTTP/2 & gRPC Binary Framing", "Registered (Port 50051)", "TCP Stream Socket", test_case_02_http2_grpc),
-    RealPacketTestCase("REAL-03", "TLS 1.2/1.3 Handshake Record", "Well-Known (Port 443)", "TCP Stream Socket", test_case_03_tls),
-    RealPacketTestCase("REAL-04", "WebSocket RFC 6455 Framing", "Well-Known (Port 80/443)", "TCP Stream Socket", test_case_04_websocket),
-    RealPacketTestCase("REAL-05", "DNS RFC 1035 Name Query", "Well-Known (Port 53)", "UDP Datagram Socket", test_case_05_dns),
-    RealPacketTestCase("REAL-06", "Redis (RESP 2/3) Command", "Registered (Port 6379)", "TCP Stream Socket", test_case_06_redis),
-    RealPacketTestCase("REAL-07", "MySQL Client/Server Wire", "Registered (Port 3306)", "TCP Stream Socket", test_case_07_mysql),
-    RealPacketTestCase("REAL-08", "PostgreSQL 3.0 Query Protocol", "Registered (Port 5432)", "TCP Stream Socket", test_case_08_postgres),
-    RealPacketTestCase("REAL-09", "Apache Kafka Binary Produce", "Registered (Port 9092)", "TCP Stream Socket", test_case_09_kafka),
-    RealPacketTestCase("REAL-10", "MQTT PUBLISH IoT Protocol", "Registered (Port 1883)", "TCP Stream Socket", test_case_10_mqtt),
-    RealPacketTestCase("REAL-11", "SSH-2.0 Protocol Banner", "Well-Known (Port 22)", "TCP Stream Socket", test_case_11_ssh),
-    RealPacketTestCase("REAL-12", "NTP RFC 5905 48-byte Query", "Well-Known (Port 123)", "UDP Datagram Socket", test_case_12_ntp),
-    RealPacketTestCase("REAL-13", "ICMP Echo Request (Ping)", "Non-IP Network Control", "Raw Socket / AF_PACKET", test_case_13_icmp),
-    RealPacketTestCase("REAL-14", "AF_UNIX Domain Socket IPC", "Kernel Local IPC", "AF_UNIX Stream Socket", test_case_14_af_unix),
-    RealPacketTestCase("REAL-15", "NFSv3 Sun RPC Storage Call", "Registered (Port 2049)", "TCP Stream Socket", test_case_15_nfs),
-    RealPacketTestCase("REAL-16", "SMB2 / SMB3 File Sharing", "Well-Known (Port 445)", "TCP Stream Socket", test_case_16_smb),
-    RealPacketTestCase("REAL-17", "FTP Interactive Control", "Well-Known (Port 21)", "TCP Stream Socket", test_case_17_ftp),
-    RealPacketTestCase("REAL-18", "iSCSI IP SAN 48B BHS Segment", "Registered (Port 3260)", "TCP Stream Socket", test_case_18_iscsi),
-    RealPacketTestCase("REAL-19", "IEEE 802.1Q VLAN Tagged Frame", "Non-IP Link Layer", "AF_PACKET Raw Socket", test_case_19_vlan_8021q),
-    RealPacketTestCase("REAL-20", "ARP Ethernet Address Resolution", "Non-IP Link Layer", "AF_PACKET Raw Socket", test_case_20_arp),
-    RealPacketTestCase("REAL-21", "Wi-Fi (IEEE 802.11) MAC Frame", "Non-IP Wireless MAC", "Raw Socket / Link Framing", test_case_21_wifi_80211),
-    RealPacketTestCase("REAL-22", "Bluetooth & BLE (IEEE 802.15.1)", "Non-IP Wireless PAN", "HCI / L2CAP Raw Framing", test_case_22_bluetooth),
-    RealPacketTestCase("REAL-23", "Live Linux Kernel eBPF Intercept", "Kernel 7-Layer Hooks", "XDP / Netif / TC / Kprobe", test_case_23_live_ebpf_correlation),
+    RealPacketTestCase("REAL-01", "HTTP/1.1 REST Protocol", "Well-Known (Port 80/8080)", "TCP Stream Socket", case_01_http1),
+    RealPacketTestCase("REAL-02", "HTTP/2 & gRPC Binary Framing", "Registered (Port 50051)", "TCP Stream Socket", case_02_http2_grpc),
+    RealPacketTestCase("REAL-03", "TLS 1.2/1.3 Handshake Record", "Well-Known (Port 443)", "TCP Stream Socket", case_03_tls),
+    RealPacketTestCase("REAL-04", "WebSocket RFC 6455 Framing", "Well-Known (Port 80/443)", "TCP Stream Socket", case_04_websocket),
+    RealPacketTestCase("REAL-05", "DNS RFC 1035 Name Query", "Well-Known (Port 53)", "UDP Datagram Socket", case_05_dns),
+    RealPacketTestCase("REAL-06", "Redis (RESP 2/3) Command", "Registered (Port 6379)", "TCP Stream Socket", case_06_redis),
+    RealPacketTestCase("REAL-07", "MySQL Client/Server Wire", "Registered (Port 3306)", "TCP Stream Socket", case_07_mysql),
+    RealPacketTestCase("REAL-08", "PostgreSQL 3.0 Query Protocol", "Registered (Port 5432)", "TCP Stream Socket", case_08_postgres),
+    RealPacketTestCase("REAL-09", "Apache Kafka Binary Produce", "Registered (Port 9092)", "TCP Stream Socket", case_09_kafka),
+    RealPacketTestCase("REAL-10", "MQTT PUBLISH IoT Protocol", "Registered (Port 1883)", "TCP Stream Socket", case_10_mqtt),
+    RealPacketTestCase("REAL-11", "SSH-2.0 Protocol Banner", "Well-Known (Port 22)", "TCP Stream Socket", case_11_ssh),
+    RealPacketTestCase("REAL-12", "NTP RFC 5905 48-byte Query", "Well-Known (Port 123)", "UDP Datagram Socket", case_12_ntp),
+    RealPacketTestCase("REAL-13", "ICMP Echo Request (Ping)", "Non-IP Network Control", "Raw Socket / AF_PACKET", case_13_icmp),
+    RealPacketTestCase("REAL-14", "AF_UNIX Domain Socket IPC", "Kernel Local IPC", "AF_UNIX Stream Socket", case_14_af_unix),
+    RealPacketTestCase("REAL-15", "NFSv3 Sun RPC Storage Call", "Registered (Port 2049)", "TCP Stream Socket", case_15_nfs),
+    RealPacketTestCase("REAL-16", "SMB2 / SMB3 File Sharing", "Well-Known (Port 445)", "TCP Stream Socket", case_16_smb),
+    RealPacketTestCase("REAL-17", "FTP Interactive Control", "Well-Known (Port 21)", "TCP Stream Socket", case_17_ftp),
+    RealPacketTestCase("REAL-18", "iSCSI IP SAN 48B BHS Segment", "Registered (Port 3260)", "TCP Stream Socket", case_18_iscsi),
+    RealPacketTestCase("REAL-19", "IEEE 802.1Q VLAN Tagged Frame", "Non-IP Link Layer", "AF_PACKET Raw Socket", case_19_vlan_8021q),
+    RealPacketTestCase("REAL-20", "ARP Ethernet Address Resolution", "Non-IP Link Layer", "AF_PACKET Raw Socket", case_20_arp),
+    RealPacketTestCase("REAL-21", "Wi-Fi (IEEE 802.11) MAC Frame", "Non-IP Wireless MAC", "Raw Socket / Link Framing", case_21_wifi_80211),
+    RealPacketTestCase("REAL-22", "Bluetooth & BLE (IEEE 802.15.1)", "Non-IP Wireless PAN", "HCI / L2CAP Raw Framing", case_22_bluetooth),
+    RealPacketTestCase("REAL-23", "Live Linux Kernel eBPF Intercept", "Kernel 7-Layer Hooks", "XDP / Netif / TC / Kprobe", case_23_live_ebpf_correlation),
 ]
+
+
+def _make_live_packet_unittest() -> type:
+    import unittest as _unittest
+
+    def _can_bind_loopback() -> bool:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+            return True
+        except PermissionError:
+            return False
+
+    class TestLivePacketsSuite(_unittest.TestCase):
+        """Assert-enforcing unittest adapter for all 23 live packet wire tests."""
+
+    for tc in ALL_REAL_TESTS:
+
+        def _make_method(case: RealPacketTestCase):
+            def _test_fn(self: _unittest.TestCase) -> None:
+                if not _can_bind_loopback():
+                    self.skipTest("Loopback socket bind restricted in current sandbox")
+                ok, summary, _byte_count = case.run_fn()
+                self.assertTrue(ok, f"{case.test_id} ({case.name}) failed: {summary}")
+
+            _test_fn.__name__ = f"test_{case.test_id.lower().replace('-', '_')}"
+            return _test_fn
+
+        setattr(TestLivePacketsSuite, f"test_{tc.test_id.lower().replace('-', '_')}", _make_method(tc))
+    return TestLivePacketsSuite
+
+
+TestLivePacketsSuite = _make_live_packet_unittest()
 
 
 def run_all_real_packet_tests() -> bool:

@@ -1,13 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ==============================================================================
- * daemon/daemon_preflight.h — Privilege, Kernel BTF, Cgroups v2 & ELF Checks
+ * daemon/daemon_preflight.h — Privilege, Kernel BTF & Cgroups v2 Preflight Checks
  * ==============================================================================
- * Reference Check:
- * - Pre-flight privilege verification: Michael Kerrisk TLPI Chapter 38 (Capabilities)
- * - sysexits status codes: <sysexits.h> EX_NOPERM (77) & EX_UNAVAILABLE (69)
- * - BTF availability: ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/
- * - Cgroups v2 memory limits: docs/specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md
+ * Modern C17 module (forward-declared top-down layout):
+ *   Public entrypoints first (check_system_prerequisites, has_ebpf_capabilities,
+ *   inspect_cgroup_v2_memory_limit), followed by cgroup v2 & sysfs helpers.
  * ==============================================================================
  */
 #ifndef KRAY_DAEMON_PREFLIGHT_H
@@ -18,6 +16,65 @@
 #ifdef __linux__
 #include <linux/capability.h>
 #endif
+
+/* Forward declarations (top-down stepdown order) */
+static bool has_ebpf_capabilities(void);
+static void check_cgroup_v2_memory_headroom(bool json_output);
+static bool inspect_cgroup_v2_memory_limit(
+    uint64_t *out_max_bytes, uint64_t *out_cur_bytes, uint64_t *out_headroom_bytes);
+static void read_self_cgroup_v2_relpath(char *rel_path, size_t rel_cap);
+static bool build_cgroup_v2_memory_paths(
+    const char *rel_path, char *max_path, size_t max_cap, char *cur_path, size_t cur_cap);
+static bool read_cgroup_v2_dir_headroom(
+    const char *max_path, const char *cur_path,
+    uint64_t *out_max_bytes, uint64_t *out_cur_bytes, uint64_t *out_headroom);
+static bool step_parent_cgroup_relpath(char *rel_path);
+static bool read_u64_sysfs_file(const char *path, uint64_t *out_val, bool *out_is_max);
+
+static int check_system_prerequisites(bool json_output)
+{
+    if (!has_ebpf_capabilities()) {
+        if (json_output) {
+            fprintf(stderr, "{\"error\":\"EPERM\",\"message\":\"tracer_daemon requires root privileges or CAP_BPF/CAP_NET_ADMIN\"}\n");
+        } else {
+            fprintf(stderr, "================================================================================\n");
+            fprintf(stderr, " [-] CRITICAL PRE-FLIGHT ERROR: Insufficient Privileges (geteuid=%d)\n", geteuid());
+            fprintf(stderr, "     eBPF telemetry collection requires CAP_BPF, CAP_NET_ADMIN, and CAP_PERFMON.\n");
+            fprintf(stderr, " [!] Remediation Options:\n");
+            fprintf(stderr, "     1. Run with sudo:       sudo kray trace\n");
+            fprintf(stderr, "     2. Grant Capabilities: sudo setcap cap_bpf,cap_net_admin,cap_perfmon+ep /usr/local/bin/kray-daemon\n");
+            fprintf(stderr, "================================================================================\n");
+        }
+        return -EPERM;
+    }
+
+    if (access("/sys/kernel/btf/vmlinux", R_OK) != 0) {
+        if (json_output) {
+            fprintf(stderr, "{\"error\":\"ENOENT\",\"message\":\"Kernel BTF (/sys/kernel/btf/vmlinux) not found\"}\n");
+        } else {
+            fprintf(stderr, "================================================================================\n");
+            fprintf(stderr, " [-] CRITICAL PRE-FLIGHT ERROR: Missing Kernel BTF (/sys/kernel/btf/vmlinux)\n");
+            fprintf(stderr, "     eBPF CO-RE requires kernel BTF type information enabled.\n");
+            fprintf(stderr, " [!] Remediation Options:\n");
+            fprintf(stderr, "     1. Verify kernel config: zcat /proc/config.gz | grep CONFIG_DEBUG_INFO_BTF\n");
+            fprintf(stderr, "     2. Upgrade to a modern kernel (Rocky Linux 9.8 5.14.0+ supports BTF natively)\n");
+            fprintf(stderr, "================================================================================\n");
+        }
+        return -ENOENT;
+    }
+
+    if (access("/sys/fs/bpf", F_OK) != 0) {
+        if (json_output) {
+            fprintf(stderr, "{\"warning\":\"ENODEV\",\"message\":\"BPF filesystem /sys/fs/bpf not found\"}\n");
+        } else {
+            fprintf(stderr, " [!] WARNING: /sys/fs/bpf is not accessible. Pinning maps may fail.\n");
+            fprintf(stderr, "     Remediation: sudo mount -t bpf bpf /sys/fs/bpf\n");
+        }
+    }
+
+    check_cgroup_v2_memory_headroom(json_output);
+    return 0;
+}
 
 static bool has_ebpf_capabilities(void)
 {
@@ -30,133 +87,16 @@ static bool has_ebpf_capabilities(void)
     };
     struct __user_cap_data_struct data[2] = {{0}};
     if (syscall(SYS_capget, &hdr, data) == 0) {
-        /* CAP_SYS_ADMIN (21) in data[0], or CAP_BPF (39) in data[1] + CAP_NET_ADMIN (12) in data[0] */
-        bool has_sys_admin = (data[0].effective & (1U << 21)) != 0;
-        bool has_cap_bpf   = (data[1].effective & (1U << (39 - 32))) != 0;
-        if (has_sys_admin || has_cap_bpf)
+        /* CAP_SYS_ADMIN (21), or least-privilege CAP_BPF (39) + CAP_PERFMON (38) + CAP_NET_ADMIN (12) */
+        const bool has_sys_admin = (data[0].effective & (1U << 21)) != 0;
+        const bool has_net_admin = (data[0].effective & (1U << 12)) != 0;
+        const bool has_perfmon   = (data[1].effective & (1U << (38 - 32))) != 0;
+        const bool has_cap_bpf   = (data[1].effective & (1U << (39 - 32))) != 0;
+        if (has_sys_admin || (has_cap_bpf && has_perfmon && has_net_admin))
             return true;
     }
 #endif
     return false;
-}
-
-static bool read_u64_sysfs_file(const char *path, uint64_t *out_val, bool *out_is_max)
-{
-    if (out_is_max)
-        *out_is_max = false;
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
-        return false;
-    char buf[64] = {0};
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
-    close(fd);
-    if (n <= 0)
-        return false;
-    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' ' || buf[n - 1] == '\r'))
-        buf[--n] = '\0';
-    if (n == 0)
-        return false;
-    if (strcmp(buf, "max") == 0) {
-        if (out_is_max)
-            *out_is_max = true;
-        return true;
-    }
-    errno = 0;
-    char *endptr = NULL;
-    unsigned long long val = strtoull(buf, &endptr, 10);
-    if (endptr == buf || *endptr != '\0' || errno == ERANGE)
-        return false;
-    *out_val = (uint64_t)val;
-    return true;
-}
-
-static void read_self_cgroup_v2_relpath(char *rel_path, size_t rel_cap)
-{
-    if (!rel_path || rel_cap == 0)
-        return;
-    rel_path[0] = '\0';
-
-    FILE *fp = fopen("/proc/self/cgroup", "r");
-    if (!fp)
-        return;
-
-    char line[512];
-    while (fgets(line, sizeof(line), fp)) {
-        if (strncmp(line, "0::/", 4) == 0) {
-            const char *sub = line + 3;
-            size_t len = strlen(sub);
-            while (len > 0 && (sub[len - 1] == '\n' || sub[len - 1] == '\r'))
-                len--;
-            while (len > 1 && sub[len - 1] == '/')
-                len--;
-            if (len < rel_cap) {
-                memcpy(rel_path, sub, len);
-                rel_path[len] = '\0';
-            }
-            break;
-        }
-    }
-    fclose(fp);
-}
-
-static bool inspect_cgroup_v2_memory_limit(
-    uint64_t *out_max_bytes,
-    uint64_t *out_cur_bytes,
-    uint64_t *out_headroom_bytes)
-{
-    char rel_path[512] = {0};
-    read_self_cgroup_v2_relpath(rel_path, sizeof(rel_path));
-
-    bool found = false;
-    uint64_t best_max = 0;
-    uint64_t best_cur = 0;
-    uint64_t best_headroom = 0;
-
-    /* Walk from the process's leaf cgroup v2 path up through ancestors to /sys/fs/cgroup */
-    for (;;) {
-        char max_path[768];
-        char cur_path[768];
-        if (rel_path[0] != '\0' && strcmp(rel_path, "/") != 0) {
-            int nm = snprintf(max_path, sizeof(max_path), "/sys/fs/cgroup%s/memory.max", rel_path);
-            int nc = snprintf(cur_path, sizeof(cur_path), "/sys/fs/cgroup%s/memory.current", rel_path);
-            if (nm <= 0 || (size_t)nm >= sizeof(max_path) || nc <= 0 || (size_t)nc >= sizeof(cur_path))
-                break;
-        } else {
-            snprintf(max_path, sizeof(max_path), "/sys/fs/cgroup/memory.max");
-            snprintf(cur_path, sizeof(cur_path), "/sys/fs/cgroup/memory.current");
-        }
-
-        uint64_t max_bytes = 0;
-        uint64_t cur_bytes = 0;
-        bool is_max = false;
-        bool cur_is_max = false;
-        if (read_u64_sysfs_file(max_path, &max_bytes, &is_max) && !is_max && max_bytes > 0 &&
-            read_u64_sysfs_file(cur_path, &cur_bytes, &cur_is_max) && !cur_is_max) {
-            uint64_t headroom = (max_bytes > cur_bytes) ? (max_bytes - cur_bytes) : 0;
-            if (!found || headroom < best_headroom || (headroom == best_headroom && max_bytes < best_max)) {
-                found = true;
-                best_max = max_bytes;
-                best_cur = cur_bytes;
-                best_headroom = headroom;
-            }
-        }
-
-        if (rel_path[0] == '\0' || strcmp(rel_path, "/") == 0)
-            break;
-        char *slash = strrchr(rel_path, '/');
-        if (!slash || slash == rel_path) {
-            rel_path[0] = '\0';
-        } else {
-            *slash = '\0';
-        }
-    }
-
-    if (found) {
-        *out_max_bytes = best_max;
-        *out_cur_bytes = best_cur;
-        *out_headroom_bytes = best_headroom;
-    }
-    return found;
 }
 
 static void check_cgroup_v2_memory_headroom(bool json_output)
@@ -191,54 +131,142 @@ static void check_cgroup_v2_memory_headroom(bool json_output)
     }
 }
 
-static int check_system_prerequisites(bool json_output)
+static bool inspect_cgroup_v2_memory_limit(
+    uint64_t *out_max_bytes, uint64_t *out_cur_bytes, uint64_t *out_headroom_bytes)
 {
-    /* 1. Check Root Privileges or CAP_BPF / CAP_SYS_ADMIN */
-    if (!has_ebpf_capabilities()) {
-        if (json_output) {
-            fprintf(stderr, "{\"error\":\"EPERM\",\"message\":\"tracer_daemon requires root privileges or CAP_BPF/CAP_NET_ADMIN\"}\n");
-        } else {
-            fprintf(stderr, "================================================================================\n");
-            fprintf(stderr, " [-] CRITICAL PRE-FLIGHT ERROR: Insufficient Privileges (geteuid=%d)\n", geteuid());
-            fprintf(stderr, "     eBPF telemetry collection requires CAP_BPF, CAP_NET_ADMIN, and CAP_PERFMON.\n");
-            fprintf(stderr, " [!] Remediation Options:\n");
-            fprintf(stderr, "     1. Run with sudo:       sudo kray trace\n");
-            fprintf(stderr, "     2. Grant Capabilities: sudo setcap cap_bpf,cap_net_admin,cap_perfmon+ep /usr/local/bin/kray-daemon\n");
-            fprintf(stderr, "================================================================================\n");
+    char rel_path[512] = {0};
+    read_self_cgroup_v2_relpath(rel_path, sizeof(rel_path));
+
+    bool found = false;
+    uint64_t best_max = 0;
+    uint64_t best_cur = 0;
+    uint64_t best_headroom = 0;
+
+    for (;;) {
+        char max_path[768] = {0};
+        char cur_path[768] = {0};
+        if (!build_cgroup_v2_memory_paths(rel_path, max_path, sizeof(max_path), cur_path, sizeof(cur_path)))
+            break;
+
+        uint64_t max_bytes = 0, cur_bytes = 0, headroom = 0;
+        if (read_cgroup_v2_dir_headroom(max_path, cur_path, &max_bytes, &cur_bytes, &headroom)) {
+            if (!found || headroom < best_headroom || (headroom == best_headroom && max_bytes < best_max)) {
+                found = true;
+                best_max = max_bytes;
+                best_cur = cur_bytes;
+                best_headroom = headroom;
+            }
         }
-        return -EPERM;
+        if (!step_parent_cgroup_relpath(rel_path))
+            break;
     }
 
-    /* 2. Check BTF vmlinux Availability */
-    if (access("/sys/kernel/btf/vmlinux", R_OK) != 0) {
-        if (json_output) {
-            fprintf(stderr, "{\"error\":\"ENOENT\",\"message\":\"Kernel BTF (/sys/kernel/btf/vmlinux) not found\"}\n");
-        } else {
-            fprintf(stderr, "================================================================================\n");
-            fprintf(stderr, " [-] CRITICAL PRE-FLIGHT ERROR: Missing Kernel BTF (/sys/kernel/btf/vmlinux)\n");
-            fprintf(stderr, "     eBPF CO-RE requires kernel BTF type information enabled.\n");
-            fprintf(stderr, " [!] Remediation Options:\n");
-            fprintf(stderr, "     1. Verify kernel config: zcat /proc/config.gz | grep CONFIG_DEBUG_INFO_BTF\n");
-            fprintf(stderr, "     2. Upgrade to a modern kernel (Rocky Linux 9.8 5.14.0+ supports BTF natively)\n");
-            fprintf(stderr, "================================================================================\n");
-        }
-        return -ENOENT;
+    if (found) {
+        *out_max_bytes = best_max;
+        *out_cur_bytes = best_cur;
+        *out_headroom_bytes = best_headroom;
     }
+    return found;
+}
 
-    /* 3. Check BPF Filesystem Mount */
-    if (access("/sys/fs/bpf", F_OK) != 0) {
-        if (json_output) {
-            fprintf(stderr, "{\"warning\":\"ENODEV\",\"message\":\"BPF filesystem /sys/fs/bpf not found\"}\n");
-        } else {
-            fprintf(stderr, " [!] WARNING: /sys/fs/bpf is not accessible. Pinning maps may fail.\n");
-            fprintf(stderr, "     Remediation: sudo mount -t bpf bpf /sys/fs/bpf\n");
+static void read_self_cgroup_v2_relpath(char *rel_path, size_t rel_cap)
+{
+    if (!rel_path || rel_cap == 0)
+        return;
+    rel_path[0] = '\0';
+
+    FILE *fp = fopen("/proc/self/cgroup", "r");
+    if (!fp)
+        return;
+
+    char line[512] = {0};
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "0::/", 4) == 0) {
+            const char *sub = line + 3;
+            size_t len = strlen(sub);
+            while (len > 0 && (sub[len - 1] == '\n' || sub[len - 1] == '\r'))
+                len--;
+            while (len > 1 && sub[len - 1] == '/')
+                len--;
+            if (len < rel_cap) {
+                memcpy(rel_path, sub, len);
+                rel_path[len] = '\0';
+            }
+            break;
         }
     }
+    fclose(fp);
+}
 
-    /* 4. Check Cgroups v2 Memory Headroom Guard (headroom < 64MB or memory.max <= 128MB) */
-    check_cgroup_v2_memory_headroom(json_output);
+static bool build_cgroup_v2_memory_paths(
+    const char *rel_path, char *max_path, size_t max_cap, char *cur_path, size_t cur_cap)
+{
+    if (rel_path[0] == '\0' || strcmp(rel_path, "/") == 0) {
+        snprintf(max_path, max_cap, "/sys/fs/cgroup/memory.max");
+        snprintf(cur_path, cur_cap, "/sys/fs/cgroup/memory.current");
+        return true;
+    }
+    const int nm = snprintf(max_path, max_cap, "/sys/fs/cgroup%s/memory.max", rel_path);
+    const int nc = snprintf(cur_path, cur_cap, "/sys/fs/cgroup%s/memory.current", rel_path);
+    return (nm > 0 && (size_t)nm < max_cap && nc > 0 && (size_t)nc < cur_cap);
+}
 
-    return 0;
+static bool read_cgroup_v2_dir_headroom(
+    const char *max_path, const char *cur_path,
+    uint64_t *out_max_bytes, uint64_t *out_cur_bytes, uint64_t *out_headroom)
+{
+    uint64_t max_bytes = 0, cur_bytes = 0;
+    bool is_max = false, cur_is_max = false;
+    if (!read_u64_sysfs_file(max_path, &max_bytes, &is_max) || is_max || max_bytes == 0)
+        return false;
+    if (!read_u64_sysfs_file(cur_path, &cur_bytes, &cur_is_max) || cur_is_max)
+        return false;
+    *out_max_bytes = max_bytes;
+    *out_cur_bytes = cur_bytes;
+    *out_headroom = (max_bytes > cur_bytes) ? (max_bytes - cur_bytes) : 0;
+    return true;
+}
+
+static bool step_parent_cgroup_relpath(char *rel_path)
+{
+    if (rel_path[0] == '\0' || strcmp(rel_path, "/") == 0)
+        return false;
+    char *slash = strrchr(rel_path, '/');
+    if (!slash || slash == rel_path)
+        rel_path[0] = '\0';
+    else
+        *slash = '\0';
+    return true;
+}
+
+static bool read_u64_sysfs_file(const char *path, uint64_t *out_val, bool *out_is_max)
+{
+    if (out_is_max)
+        *out_is_max = false;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    char buf[64] = {0};
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0)
+        return false;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' ' || buf[n - 1] == '\r'))
+        buf[--n] = '\0';
+    if (n == 0)
+        return false;
+    if (strcmp(buf, "max") == 0) {
+        if (out_is_max)
+            *out_is_max = true;
+        return true;
+    }
+    errno = 0;
+    char *endptr = NULL;
+    const unsigned long long val = strtoull(buf, &endptr, 10);
+    if (endptr == buf || *endptr != '\0' || errno == ERANGE)
+        return false;
+    *out_val = (uint64_t)val;
+    return true;
 }
 
 #include "daemon_elf_ehframe.h"

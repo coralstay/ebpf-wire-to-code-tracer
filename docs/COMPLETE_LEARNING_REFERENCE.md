@@ -4,7 +4,7 @@
 
 **네트워크 카드 수신(`L2 XDP`)부터 커널 스택(`L3~L6`)·애플리케이션 함수(`L7 Uprobe`)·송신(`Egress`)까지 단일 `req_id`로 연결해 나노초 지연을 실측하고, 사용하면서 `eBPF` 원리까지 익히는 커널 계측 도구**
 
-`L2~L7 Wire-to-Code` · `CO-RE eBPF` · `Always-On Histogram` · `Static musl Binary`
+`L2~L7 Wire-to-Code` · `CO-RE eBPF` · `Always-On Histogram` · `GNU C Library (glibc 2.34+) Binary`
 
 [![릴리즈](../badges/release.svg)](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4)
 [![실행 환경](../badges/runtime.svg)](#1-실행-지원-환경-및-배포-검증-매트릭스)
@@ -35,10 +35,10 @@
 
 | 구간 | 고수준 언어·APM의 시각 (보이는 것) | 실제 리눅스 커널 내부 (`kray`가 나노초로 실측하는 것) |
 | :--- | :--- | :--- |
-| **① 수신 사각지대 (`Ingress Blindness`)** | [`epoll_wait(2)`](https://man7.org/linux/man-pages/man7/epoll.7.html)가 깨어나 `read()`를 호출한 시점을 요청 시작으로 기록 | 패킷은 이미 수십 ms 전 `NIC`([`xdp_ingress_filter`](../progs/tracer_l2_xdp.bpf.c#L136-L139))와 `TCP` 스택([`kprobe__tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L20-L22))에 도착했지만, `Garbage Collection (가비지 컬렉션)` 멈춤이나 이벤트 루프 포화로 **커널 소켓 수신 버퍼(`sk_rcvbuf`, [`socket(7)`](https://man7.org/linux/man-pages/man7/socket.7.html))에 방치**됨 |
-| **② 스레드 핸드오프와 스케줄러 대기** | 스레드 풀(`ExecutorService` 등)에 작업을 넘기면 곧장 실행되는 것처럼 보임 | 내부에서는 [`Fast Userspace Mutex (futex(2))`](https://man7.org/linux/man-pages/man2/futex.2.html) 락 경합([`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L16-L22))과 운영체제 중앙처리장치 실행 대기열(CPU Runqueue, `sched_wakeup` ➔ `sched_switch`) 대기가 쌓이고, 다른 코어로 밀려나며 캐시 미스가 발생함 |
-| **③ 실행 중 비실행 착시 (`Off-CPU`)** | 특정 함수가 30ms 걸렸으므로 알고리즘이 느리다고 오판 | 실제 연산(On-CPU)은 1ms뿐이고, 나머지 29ms는 메모리 복사 중 페이지 폴트([`kprobe__handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L298-L306)), 디스크 블록 입출력([`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L852-L866)), 또는 스케줄러 선점(`acc_off_cpu_ns`)으로 소모됨 |
-| **④ 송신 완료 착각 (`Egress Blindness`)** | `send()`/`write()`가 0.1ms 만에 반환되면 응답 전송이 끝났다고 기록 | 사용자 버퍼에서 커널 송신 버퍼([`kprobe__tcp_sendmsg`](../progs/tracer_l5_syscall.bpf.c#L390-L398))로 복사만 끝났을 뿐, 실제 패킷은 혼잡 윈도우·큐잉 규칙(Qdisc)에 막히거나 커널 내부에서 드롭([`kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L666-L674))·재전송([`tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L394-L405))되고 있음 |
+| **① 수신 사각지대 (`Ingress Blindness`)** | [`epoll_wait(2)`](https://man7.org/linux/man-pages/man7/epoll.7.html)가 깨어나 `read()`를 호출한 시점을 요청 시작으로 기록 | 패킷은 이미 수십 ms 전 `NIC`([`xdp_ingress_filter`](../progs/tracer_l2_xdp.bpf.c#L21-L77))와 `TCP` 스택([`kprobe__tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L26-L75))에 도착했지만, `Garbage Collection (가비지 컬렉션)` 멈춤이나 이벤트 루프 포화로 **커널 소켓 수신 버퍼(`sk_rcvbuf`, [`socket(7)`](https://man7.org/linux/man-pages/man7/socket.7.html))에 방치**됨 |
+| **② 스레드 핸드오프와 스케줄러 대기** | 스레드 풀(`ExecutorService` 등)에 작업을 넘기면 곧장 실행되는 것처럼 보임 | 내부에서는 [`Fast Userspace Mutex (futex(2))`](https://man7.org/linux/man-pages/man2/futex.2.html) 락 경합([`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L20-L35))과 운영체제 중앙처리장치 실행 대기열(CPU Runqueue, `sched_wakeup` ➔ `sched_switch`) 대기가 쌓이고, 다른 코어로 밀려나며 캐시 미스가 발생함 |
+| **③ 실행 중 비실행 착시 (`Off-CPU`)** | 특정 함수가 30ms 걸렸으므로 알고리즘이 느리다고 오판 | 실제 연산(On-CPU)은 1ms뿐이고, 나머지 29ms는 메모리 복사 중 페이지 폴트([`kprobe__handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L191-L199)), 디스크 블록 입출력([`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L388-L391)), 또는 스케줄러 선점(`acc_off_cpu_ns`)으로 소모됨 |
+| **④ 송신 완료 착각 (`Egress Blindness`)** | `send()`/`write()`가 0.1ms 만에 반환되면 응답 전송이 끝났다고 기록 | 사용자 버퍼에서 커널 송신 버퍼([`kprobe__tcp_sendmsg`](../progs/tracer_l5_syscall.bpf.c#L240-L307))로 복사만 끝났을 뿐, 실제 패킷은 혼잡 윈도우·큐잉 규칙(Qdisc)에 막히거나 커널 내부에서 드롭([`kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L198-L213))·재전송([`tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L170-L185))되고 있음 |
 
 ---
 
@@ -57,9 +57,9 @@
 ### 2) 사전 요구사항 및 정직한 적용 한계 (`Limit`)
 
 - **리눅스 커널 실행 필수 조건 (`kray doctor`로 즉시 진단)**:
-  - **커널 버전 및 `BTF`**: 기반 원시 기능(`BPF_MAP_TYPE_RINGBUF` · `CAP_BPF`)은 `Linux 5.8`부터 도입되었으나, 현재 `kray`의 `eBPF` 프로그램은 [`bpf_get_attach_cookie()`](https://github.com/torvalds/linux/commit/7adfc6c9b315)(`Linux 5.15+`), [`skb:kfree_skb` `reason`](https://github.com/torvalds/linux/commit/c504e5c2f964)(`Linux 5.17+`), [`skb:kfree_skb` `rx_sk`](https://github.com/torvalds/linux/commit/c53795d48ee8)(`Linux 6.11+`)를 직접 참조합니다. 따라서 **업스트림 `Linux 6.11+`** 또는 **해당 필드가 백포트된 RHEL/Rocky/Alma 9 (`5.14`)** 커널과 [`/sys/kernel/btf/vmlinux`](https://github.com/torvalds/linux/blob/master/kernel/bpf/sysfs_btf.c) 읽기 권한이 필요합니다.
+  - **커널 버전 및 `BTF`**: 기반 원시 기능(`BPF_MAP_TYPE_RINGBUF` · `CAP_BPF`)은 `Linux 5.8`부터 도입되었으나, 현재 `kray`의 `eBPF` 프로그램은 [`bpf_get_attach_cookie()`](https://github.com/torvalds/linux/commit/7adfc6c9b315)(`Linux 5.15+`), [`skb:kfree_skb` `reason`](https://github.com/torvalds/linux/commit/c504e5c2f964)(`Linux 5.17+`), [`skb:kfree_skb` `rx_sk`](https://github.com/torvalds/linux/commit/c53795d48ee8)(`Linux 6.11+` · RHEL 9.5+ 백포트)와 `tcp_recvmsg` `PT_REGS_PARM5`(`Linux <5.19` 시그니처)를 동시에 참조합니다. 따라서 비수정 원형은 **RHEL/Rocky/Alma 9.5–9.8 (`5.14` 백포트)** 커널과 [`/sys/kernel/btf/vmlinux`](https://github.com/torvalds/linux/blob/master/kernel/bpf/sysfs_btf.c) 읽기 권한을 기준으로 합니다(업스트림 `Linux 6.11+` 적재에는 `PARM5` 가드 필요).
   - **`BPF` 파일시스템 및 권한**: `/sys/fs/bpf` 마운트 및 `root` / `sudo` (또는 [`capabilities(7)`](https://man7.org/linux/man-pages/man7/capabilities.7.html)의 `CAP_BPF` + `CAP_PERFMON` + `CAP_NET_ADMIN`).
-  - **제어 평면**: `Python 3.9+` (외부 `pip` 의존성 `0`개). 리눅스 대상 서버에 `gcc`/`clang`/`make`/`libbpf-devel`이 없어도 정적 `kray-daemon`이 바로 실행됩니다.
+  - **제어 평면**: `Python 3.9+` (외부 `pip` 의존성 `0`개). 리눅스 대상 서버에 `gcc`/`clang`/`make`/`libbpf-devel`이 없어도 `GNU C Library (glibc 2.34+)` 릴리스 바이너리 `kray-daemon`(`libbpf.a` 정적 내장)이 바로 실행됩니다.
 - **의도적으로 선을 그은 한계 (`Limit`)**:
   - **`M:N` 사용자 공간 다중화 (아직 미지원 · 명시적 보류 · `ADR-02 Proposed`)**: 동일 운영체제 스레드(`tid`) 위에서 여러 비동기 요청이 번갈아 실행되는 `Go goroutine (runtime.g)`, `Rust Tokio`, `Java 21+ Virtual Thread`, `Java WebFlux/Netty`, `Node.js libuv` 동시 인터리빙, `Python asyncio/FastAPI/Uvicorn` 동시 코루틴 문맥 추적과 HTTP/2·gRPC 단일 소켓 다중 스트림 인터리빙 분리는 현 단계(`v2.0.4`)에서 **아직 미지원 · 보류(Deferred)** 상태입니다(현행 `v2.0.4`은 1:1 OS 스레드 및 순차 단일 요청 모델만 정격 지원).
   - `CONFIG_DEBUG_INFO_BTF=n`이거나 `rx_sk` 백포트가 없는 바닐라 `Linux 5.8 ~ 6.10` 커널에서는 `kfree_skb` 트레이스포인트 적재가 실패할 수 있습니다(향후 `bpf_core_field_exists` 가드 추가 대상).
@@ -69,7 +69,7 @@
 ### 3) 설치 · 공급망 무결성 검증 · 제거 (`v2.0.4` 서명 태그 고정 권장)
 
 ```bash
-# 1) 원격 한 줄 즉시 설치 (권장: 불변 서명 태그 v2.0.4 고정 — SHA-256 검증 + musl 정적 바이너리)
+# 1) 원격 한 줄 즉시 설치 (권장: 불변 서명 태그 v2.0.4 고정 — SHA-256 검증 + Rocky Linux 9 glibc 2.34+ 바이너리)
 curl -fsSL https://raw.githubusercontent.com/coralstay/ebpf-wire-to-code-tracer/v2.0.4/install.sh | sh -s -- --version v2.0.4
 
 # 시스템 전역(/usr/local/bin) 고정 설치 / 원격 제거:
@@ -151,8 +151,8 @@ flowchart TD
         RB["BPF Ring Buffer (기본 4 MiB)<br/>64B kray_event_t 무잠금 단방향 전송"]:::map
     end
 
-    subgraph DAEMON["7. 사용자 공간 정적 데몬 및 운영 CLI"]
-        DM["kray-daemon (musl 정적 · ~1.9 MiB · 공유 라이브러리 0개)<br/>__atomic_thread_fence(ACQUIRE) · ELF .symtab/.dynsym 해석 · [VERDICT]"]:::user
+    subgraph DAEMON["7. 사용자 공간 glibc 데몬 및 운영 CLI"]
+        DM["kray-daemon (Rocky 9 glibc 2.34+ · libbpf.a 정적 내장 · NX/RELRO)<br/>__atomic_thread_fence(ACQUIRE) · ELF .symtab/.dynsym 해석 · [VERDICT]"]:::user
         CLI["kray (Python 3.9+ 무의존성 CLI)<br/>로컬 실행 · 원격 SSH 스트리밍 · 22종 프로토콜 해부 · 대시보드"]:::user
         DM --> CLI
     end
@@ -210,8 +210,8 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
 - 계층별 훅을 따로 붙이기만 하면 “L4 재전송이 3건 있었다”와 “L7 함수가 20ms 걸렸다”가 서로 끊어져 인과를 알 수 없습니다. `kray`는 `L2`/`L4`에서 채번한 64비트 `req_id`를 `flow_key` ➔ `sock *` ➔ `tid` ➔ `64-Slot Handoff Ring` ➔ `skb *`로 전파해 **한 요청의 전 생애를 하나로 묶습니다.**
 - 초당 수만 요청이 들어오는 서버에서 모든 이벤트를 사용자 공간으로 올리면 트레이서 자체가 CPU를 점유하는 **관측자 효과(Observer Effect)** 가 발생합니다. 기본 운영 모드인 **`--always-on`** 은 임계치 미만의 정상 고속 요청을 커널 내부 **32구간 `log2(µs)` 히스토그램**(`layer_hist_map`)에만 누적(**정상 요청 100% · 링버퍼 전송 `0 B`**; 혼합 트래픽 전체 억제율 통제 `250+5` 실험 `95.49%`, 소규모 5건 실증 `84.4%~91.5%`)하고, 임계치(`-m`, 기본 `10ms`)를 넘거나 드롭·재전송·`RST`가 발생한 요청만 대표 샘플(`Tail Exemplar`)로 사용자 공간에 보냅니다.
 
-### 개념 7. 왜 `musl` 정적 C 데몬 + `Python 3.9+` 표준 라이브러리 이중 구조인가?
-- **커널 데이터 플레인 (`kray-daemon`)**: [`Alpine Linux 3.21`](https://www.alpinelinux.org/about/)의 `musl` 환경에서 `libbpf`·`libelf`·`zlib`·`zstd`를 `-static` + [`-Wl,-z,noexecstack`](https://sourceware.org/binutils/docs/ld/Options.html) + [`strip --strip-debug`](https://sourceware.org/binutils/docs/binutils/strip.html)로 완전 정적 링크해 사용자 공간 공유 라이브러리 버전 충돌(`GLIBC_2.38 not found` 등)이 `0`건입니다 *(단, 커널 eBPF 적재 호환성은 사용자 공간 libc와 별개이며 `rx_sk` 지원 커널·BTF 요건을 충족해야 합니다)*.
+### 개념 7. 왜 `GNU C Library (glibc 2.34+)` C 데몬 + `Python 3.9+` 표준 라이브러리 이중 구조인가?
+- **커널 데이터 플레인 (`kray-daemon`)**: `Rocky Linux 9` (`glibc 2.34`) 환경에서 `libbpf.a`·`libelf.a`·`libz.a`·`libzstd.a`를 정적 내장하고 C 런타임(`libc.so.6`)만 `glibc`에 동적 링크하며 [`-Wl,-z,noexecstack -Wl,-z,relro,-z,now`](https://sourceware.org/binutils/docs/ld/Options.html) + [`strip --strip-debug`](https://sourceware.org/binutils/docs/binutils/strip.html)를 적용합니다. 로컬 `Makefile`·`Dockerfile`·실커널 테스트와 동일한 `glibc` 런타임으로 통일해 `Rocky/RHEL 9+`, `Debian 12+`, `Ubuntu 22.04+`에서 컴파일러 없이 실행됩니다 *(단, `Alpine musl`·`glibc <= 2.33`은 소스 로컬 빌드가 필요하며, 커널 eBPF 적재 호환성은 `rx_sk`·`tcp_recvmsg` ABI 요건을 별도로 충족해야 합니다 — 상세 결정: [`references/03_glibc_migration_decision.md`](../references/03_glibc_migration_decision.md))*.
 - **운영 제어 플레인 (`kray`)**: 원격 `SSH` 제어, `doctor` 진단, 22종 프로토콜 비트 해부, `HTML` 대시보드, 100대 검증 랩은 [`PEP 517`](https://peps.python.org/pep-0517/) 무의존성 패키징과 `Python 3.9+` 표준 라이브러리만으로 작성해 오프라인·폐쇄망과 `macOS`에서도 그대로 동작합니다.
 
 ---
@@ -267,7 +267,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
 - **동작 원리 (`How`)**: 패킷이 NIC 드라이버에 닿으면 `xdp_ingress_filter`가 [`bpf_ktime_get_ns()`](https://man7.org/linux/man-pages/man7/bpf-helpers.7.html)로 도착 시각을 찍고 `ingress_flow_map`에 `req_id`와 `xdp_ts`를 기록한 뒤 `XDP_PASS`로 커널 스택에 넘깁니다. `-i` 없이 실행하면 기본은 트레이스포인트 전용(`Interface: none (tracepoint-only; pass -i <dev> for XDP)`)이며 `tracepoint:net:netif_receive_skb`가 `sk_buff` 수준에서 보완 채번합니다.
 - **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
   - `tcpdump`(`AF_PACKET`)는 커널이 `sk_buff`를 할당하고 복제한 뒤에야 보지만, `XDP`는 드라이버 링버퍼 직후 가장 이른 시각을 포착합니다([`xdp-tutorial`](https://github.com/xdp-project/xdp-tutorial)).
-  - 가상 NIC나 `lo`에서는 네이티브 드라이버 `XDP`를 지원하지 않을 수 있으므로 [tracer_daemon.c](../daemon/tracer_daemon.c#L655-L670)가 `Native Mode` 시도 후 [`XDP_SKB` (Generic Mode)](https://docs.kernel.org/networking/af_xdp.html)로 자동 폴백합니다.
+  - 가상 NIC나 `lo`에서는 네이티브 드라이버 `XDP`를 지원하지 않을 수 있으므로 [daemon_attach.h](../daemon/daemon_attach.h#L76-L90)가 `Native Mode` 시도 후 [`XDP_SKB` (Generic Mode)](https://docs.kernel.org/networking/af_xdp.html)로 자동 폴백합니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: `DMA (직접 메모리 접근)`, [`NAPI / SoftIRQ (Scaling in the Linux Networking Stack)`](https://docs.kernel.org/networking/scaling.html), `struct sk_buff`, `XDP_PASS`, [`IEEE 802.1Q`](https://1.ieee802.org/maintenance/802-1q-2018/) VLAN 태그, `Qdisc (송신 트래픽 제어 큐)`.
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
   ```bash
@@ -343,7 +343,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
   3. 스레드가 선점되거나 잠들면 `sched_switch`가 `acc_off_cpu_ns`에 누적해 `L7`이 `On-CPU`와 `Off-CPU`를 분리할 수 있게 합니다.
 - **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
   - 단일 슬롯만 쓰면 리액터/수신 스레드가 여러 워커 스레드(`futex`/`sched_waking`)를 연속 깨울 때 마지막 `req_id`가 이전 핸드오프를 덮어쓰는 문제가 생깁니다. 64-슬롯 링은 워커 풀 핸드오프 배치 크기 `<= 64`까지 FIFO 순서를 보존합니다 *(단, 동일 OS 스레드 안에서 코루틴을 교체하는 M:N 비동기 다중화 추적은 `v2.0.4` 미지원 · `ADR-02 Proposed`)*.
-  - `sched_switch`는 고빈도 훅이므로 다른 계층만 볼 때(`-L 4`, `-L 5`)는 [tracer_daemon.c](../daemon/tracer_daemon.c#L522-L528)가 `bpf_program__set_autoload(prog, false)`로 부착 자체를 생략합니다.
+  - `sched_switch`는 고빈도 훅이므로 다른 계층만 볼 때(`-L 4`, `-L 5`)는 [tracer_daemon.c](../daemon/tracer_daemon.c#L179-L192)가 `bpf_program__set_autoload(prog, false)`로 부착 자체를 생략합니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: [`futex(2)` (`FUTEX_WAIT`/`FUTEX_WAKE`)](https://man7.org/linux/man-pages/man2/futex.2.html), [`CFS Scheduler`](https://docs.kernel.org/scheduler/sched-design-CFS.html) 및 `Linux 6.6+` [`EEVDF Scheduler`](https://docs.kernel.org/scheduler/sched-eevdf.html), [`Control Group v2` (`cpu.max` 스로틀링)](https://docs.kernel.org/admin-guide/cgroup-v2.html), 코어 마이그레이션과 캐시 미스.
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
   ```bash
@@ -362,7 +362,7 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
   2. 함수 복귀 시 전체 벽시계 시간(`wall = now - fn_entry_ts`)에서 `Off-CPU` 델타(`acc_off_cpu_ns - fn_off_cpu_snap`)를 빼서 **순수 `On-CPU` 연산 시간과 스케줄러 선점 시간을 분리**합니다.
   3. 활성 네트워크 요청(`tctx->req_id != 0`)과 상관된 호출만 `osi: 7` 이벤트로 방출해 무관한 백그라운드 노이즈를 억제합니다.
 - **왜 이 훅·방식을 선택했는가 (`Why & Trade-offs`)**:
-  - `AArch64`에서는 일반 `uretprobe`가 Link Register 반환 주소를 커널 트램펄린으로 치환해 C++ 예외 언와인딩과 충돌할 수 있으므로, [daemon/daemon_elf_ehframe.h](../daemon/daemon_elf_ehframe.h#L638-L748)가 `EM_AARCH64` 바이너리의 `.eh_frame` FDE([DWARF 5 표준](https://dwarfstd.org/dwarf5std.html))에서 함수 경계를 복원하고 하드웨어 `RET`/`RETAA`/`RETAB` 오프셋에 직접 거는 언와인드 안전 `trace_uprobe_ret_insn`을 사용합니다(`x86_64`에서는 커널 표준 `uretprobe` 사용).
+  - `AArch64`에서는 일반 `uretprobe`가 Link Register 반환 주소를 커널 트램펄린으로 치환해 C++ 예외 언와인딩과 충돌할 수 있으므로, [daemon/daemon_aarch64_ret.h](../daemon/daemon_aarch64_ret.h#L25-L135)가 `EM_AARCH64` 바이너리의 `.eh_frame` FDE([DWARF 5 표준](https://dwarfstd.org/dwarf5std.html))에서 함수 경계를 복원하고 하드웨어 `RET`/`RETAA`/`RETAB` 오프셋에 직접 거는 언와인드 안전 `trace_uprobe_ret_insn`을 사용합니다(`x86_64`에서는 커널 표준 `uretprobe` 사용).
   - `Uprobe`는 호출마다 트랩(`x86 INT3` / `ARM64` [`UPROBES_BRK_IMM = 0x005`](https://github.com/torvalds/linux/blob/master/arch/arm64/include/asm/brk-imm.h#L26)) 비용이 들므로 초당 1만 회 초과 시 자동 스로틀링 가드를 커널에 내장했습니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: [`elf(5)` (`.symtab` vs `.dynsym`)](https://man7.org/linux/man-pages/man5/elf.5.html), [`Uprobe-tracer`](https://docs.kernel.org/trace/uprobetracer.html), [`bpf_get_attach_cookie()`](https://man7.org/linux/man-pages/man7/bpf-helpers.7.html), `On-CPU` vs `Off-CPU` 프로파일링, `Shadow Stack`.
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
@@ -378,14 +378,14 @@ eBPF 프로그램은 이벤트마다 짧게 실행되고 끝나므로, 상태를
 <details>
 <summary><strong>Egress & Always-On 엔진 — 송신 파이프라인 완결 · 커널 내 log2 히스토그램 · Tail Exemplar</strong></summary>
 
-- **구현 내용 (`What`)**: [progs/kray_abi.h](../progs/kray_abi.h#L342-L400), [progs/kray_always_on.h](../progs/kray_always_on.h#L41-L354), [daemon/daemon_hist.h](../daemon/daemon_hist.h)에 `Always-On` 커널 내 집계 엔진을 구현했습니다. 송신 경로는 `L5 tcp_sendmsg` ➔ `L4 __tcp_transmit_skb` ➔ `L3 ip_output` ➔ `L2 net_dev_queue` ➔ `net_dev_xmit`까지 이어집니다.
+- **구현 내용 (`What`)**: [progs/kray_abi.h](../progs/kray_abi.h#L346-L371), [progs/kray_always_on_backfill.h](../progs/kray_always_on_backfill.h#L16-L224), [daemon/daemon_hist.h](../daemon/daemon_hist.h)에 `Always-On` 커널 내 집계 엔진을 구현했습니다. 송신 경로는 `L5 tcp_sendmsg` ➔ `L4 __tcp_transmit_skb` ➔ `L3 ip_output` ➔ `L2 net_dev_queue` ➔ `net_dev_xmit`까지 이어집니다.
 - **동작 원리 (`How`)**:
   1. `--always-on` 활성화 시 모든 계층의 `emit_kray_event()`는 먼저 **7계층 × 32버킷 `log2(µs)` Per-CPU 히스토그램**(`layer_hist_map`: `b[0]=<1µs`, `b[k]=[2^(k-1), 2^k)µs`)에 지연 시간을 O(1)로 누적하고 요청별 누적 맵(`req_exemplar_map`)을 갱신합니다(송신 4-튜플은 인그레스 방향을 덮어쓰지 않고 Keep-Alive 분할 쓰기 동안 미트리거 엔트리를 보존).
   2. 정상 고속 패킷은 여기서 즉시 종료해 **링버퍼 전송 `0 B` (정상 요청 100% 억제)** 로 처리합니다(혼합 트래픽 전체 억제율: 통제 `250+5` 실험 `95.49%`, 소규모 5건 Node.js `91.5%` · OpenJDK 25 `84.4%`).
   3. 임계치(`-m`, 기본 `10,000 µs = 10 ms`) 초과 또는 `DROP`/`RETRANS`/`RST` 이상 플래그 발생 시에만 대표 샘플(`Tail Exemplar`)을 링버퍼로 방출하고, 종료 시 사용자 공간 데몬이 `p50`/`p95`/`p99`/`p999`/`max`와 병목 판정(`[VERDICT]`)을 계산합니다.
 - **왜 이 방식을 선택했는가 (`Why & Trade-offs`)**:
   - 프로덕션 트래픽 전체를 스트리밍하면 링버퍼 드롭과 CPU 오버헤드가 커집니다. 커널 내 `log2` 히스토그램은 고정 메모리로 전체 분포를 보존하면서 이상 요청만 정밀 추출합니다.
-  - 사용자 공간 링버퍼 소비 측([daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L417))에는 [`__atomic_thread_fence(__ATOMIC_ACQUIRE)`](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)([리눅스 메모리 배리어 문서](https://docs.kernel.org/core-api/wrappers/memory-barriers.html))를 배치해 `ARM64` 약한 메모리 순서 환경에서도 텔레메트리 읽기 일관성을 보장합니다.
+  - 사용자 공간 링버퍼 소비 측([daemon/daemon_fmt_event.h](../daemon/daemon_fmt_event.h#L43-L56))에는 [`__atomic_thread_fence(__ATOMIC_ACQUIRE)`](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)([리눅스 메모리 배리어 문서](https://docs.kernel.org/core-api/wrappers/memory-barriers.html))를 배치해 `ARM64` 약한 메모리 순서 환경에서도 텔레메트리 읽기 일관성을 보장합니다.
 - **알아야 할 핵심 개념 (`Concepts to Learn`)**: `Observer Effect (관측자 효과)`, `log2 히스토그램`과 `p99` 백분위수, `Tail-Based Sampling`과 `Exemplar`, [`Memory Barriers (Acquire/Release)`](https://docs.kernel.org/core-api/wrappers/memory-barriers.html).
 - **직접 실행해 보며 배우기 (`Hands-On`)**:
   ```bash
@@ -514,7 +514,7 @@ kray dashboard                  # trace_dashboard.html 시각화 생성
 | **26** | 멀티큐 블록 계층 `blk-mq` | [`Multi-Queue Block IO Queueing Mechanism (blk-mq)` — Linux Kernel Docs](https://docs.kernel.org/block/blk-mq.html) | `"The Multi-Queue Block IO Queueing Mechanism is an API to enable fast storage devices to achieve a huge number of input/output operations per second (IOPS)"` | 일치 |
 | **27** | `ELF` `.symtab` · `.dynsym` · `PT_GNU_STACK` 및 링커/스트립 하드닝 | [`elf(5)`](https://man7.org/linux/man-pages/man5/elf.5.html) · [`strip(1)`](https://sourceware.org/binutils/docs/binutils/strip.html) · [`ld(1)`](https://sourceware.org/binutils/docs/ld/Options.html) | `".symtab This section holds a symbol table."` / `".dynsym This section holds the dynamic linking symbol table."` / `"PT_GNU_STACK GNU extension which is used by the Linux kernel to control the state of the stack"` / `"--strip-debug Remove debugging symbols only."` / `"'noexecstack' Marks the object as not requiring executable stack."` | 일치 |
 | **28** | `__atomic_thread_fence(__ATOMIC_ACQUIRE)` 메모리 순서 | [`__atomic Builtins` — GCC Docs](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html) & [`Linux kernel memory barriers`](https://docs.kernel.org/core-api/wrappers/memory-barriers.html) | `"This built-in function acts as a synchronization fence between threads based on the specified memory order."` / `"__ATOMIC_ACQUIRE Creates an inter-thread happens-before constraint from the release (or stronger) semantic store to this acquire load."` | 정밀 교정 반영 |
-| **29** | `Alpine Linux` (`musl` + `BusyBox`) 및 `Python PEP 517` | [`Alpine Linux About`](https://www.alpinelinux.org/about/) · [`PEP 517`](https://peps.python.org/pep-0517/) | `"Alpine Linux is a security-oriented, lightweight Linux distribution based on musl libc and busybox."` / `"build_wheel"`, `"build_sdist"` (`PEP 517`) | 일치 |
+| **29** | `Alpine Linux` (`musl` + `BusyBox`, 과거 참고) 및 `Python PEP 517` | [`Alpine Linux About`](https://www.alpinelinux.org/about/) · [`PEP 517`](https://peps.python.org/pep-0517/) | `"Alpine Linux is a security-oriented, lightweight Linux distribution based on musl libc and busybox."` / `"build_wheel"`, `"build_sdist"` (`PEP 517`) | `PEP 517` 일치 / `Alpine musl`은 과거 참고 (`v2.0.4`에서 `Rocky 9 glibc 2.34+`로 전환) |
 | **30** | `SLSA` 공급망 프레임워크 · GitHub Artifact Attestations | [`SLSA`](https://slsa.dev/) · [`GitHub Docs`](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) · [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance) | `"Supply-chain Levels for Software Artifacts, or SLSA ('salsa'). It's a security framework, a checklist of standards and controls to prevent tampering, improve integrity"` / `"Generate signed build provenance attestations for workflow artifacts."` / `"gh attestation verify PATH/TO/YOUR/BUILD/ARTIFACT-BINARY -R ORGANIZATION_NAME/REPOSITORY_NAME"` | 일치 |
 
 ### 참조 공식 오픈소스 저장소 및 입문 허브
@@ -542,14 +542,14 @@ ebpf-wire-to-code-tracer/
 ├── LICENSE · README.md · Makefile · pyproject.toml · install.sh · Dockerfile
 ├── bin/kray                    # 단일 통합 CLI 진입점 (`sys.dont_write_bytecode=True`)
 ├── progs/                      # 커널 eBPF 모듈 전체 (kray_abi/maps/always_on/common.h · kray_bpf_core_compat.h · tracer_kernel.c · tracer_l2~l7.bpf.c)
-├── daemon/                     # C 사용자 공간 정적 데몬 전체 (daemon/tracer_daemon.c · preflight · elf_ehframe · sweeper · hist · formatter)
+├── daemon/                     # GNU C Library (glibc 2.34+) C 사용자 공간 데몬 전체 (daemon/tracer_daemon.c · preflight · elf_ehframe · sweeper · hist · formatter)
 ├── kray/                       # 무의존성 Python 3.9+ 제어 평면 (cli · abi · runtime · proto · sla · transport · gateway)
 ├── tests/                      # Python 단위·통합·품질 회귀 스위트(test_*.py) + 네이티브 C 테스트·하네스·목업(tests/native/)
 ├── playground/                 # 1,000시나리오 인터랙티브 장난감놀이 (10트랙×100 · 무의존성 로컬 웹 UI · CLI 검증기)
 ├── docs/                       # 프로젝트 내부 설계 명세·ADR·커널 분석·검증 감사·프롬프트 아카이브·샘플(docs/samples/)
 ├── ref/                        # 116종 외부 공식 원전·포스트모템·오픈소스 정본(sources.tsv)·동기화 CLI(sync_ref.py) 단일 허브
 ├── scripts/                    # 릴리스 패키징(package_release.py) · 배포 검증 게이트(verify_release_gate.py) · 프롬프트 아카이브 추출기
-├── .github/workflows/          # 멀티 아키텍처 musl 정적 빌드 · GitHub Actions CI(컨테이너/macOS) 게이트 · SLSA 릴리스(release.yml) *(로컬 실커널 검증은 Rocky Linux 9.8 단일 VM 한정)*
+├── .github/workflows/          # 멀티 아키텍처 Rocky Linux 9 glibc 2.34+ 빌드 · GitHub Actions CI(glibc 배포판 매트릭스/macOS) 게이트 · SLSA 릴리스(release.yml) *(로컬 실커널 검증은 Rocky Linux 9.8 단일 VM 한정)*
 └── badges/ · backlog/          # 정적 SVG 배지 4종 및 작업 백로그
 ```
 
@@ -572,7 +572,7 @@ ebpf-wire-to-code-tracer/
 </details>
 
 ### 라이선스
-- **저장소 전체(커널 `eBPF` 프로그램 · C 정적 데몬 · Python 제어 평면 및 CLI · 테스트 · 문서)**: [LICENSE](../LICENSE) — [`GNU General Public License v2.0 (GPL-2.0-only)`](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) 단일 라이선스로 통일되었습니다 *(자세한 설명은 하단 `[Book IV]` 참조)*.
+- **저장소 전체(커널 `eBPF` 프로그램 · `glibc` C 데몬 · Python 제어 평면 및 CLI · 테스트 · 문서)**: [LICENSE](../LICENSE) — [`GNU General Public License v2.0 (GPL-2.0-only)`](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) 단일 라이선스로 통일되었습니다 *(자세한 설명은 하단 `[Book IV]` 참조)*.
 
 ---
 
@@ -780,7 +780,7 @@ flowchart TD
   3. 검증을 통과한 바이트코드는 <strong>ARM64 BPF JIT 컴파일러 ([`arch/arm64/net/bpf_jit_comp.c`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/arch/arm64/net/bpf_jit_comp.c))</strong>에 의해 네이티브 ARM64 기계어로 변환됩니다. 커널 구조체 필드나 함수 시그니처가 하나라도 실제 커널과 다르면 이 단계에서 커널이 로드를 즉시 거부(`-EINVAL` / `-EACCES`)하므로 거짓 통과가 원천 불가능합니다.
 
 ### ② 2단계: 실제 커널 함수(Kprobe/Tracepoint/XDP) 및 ELF 오프셋(Uprobe) 실장착
-* **실행 주체**: [tracer_daemon.c](../daemon/tracer_daemon.c#L470-L623) 및 [daemon/daemon_elf_ehframe.h](../daemon/daemon_elf_ehframe.h#L42-L141)
+* **실행 주체**: [daemon_uprobe.h](../daemon/daemon_uprobe.h#L46-L193) 및 [daemon/daemon_elf_symbols.h](../daemon/daemon_elf_symbols.h#L16-L135)
 * **커널 내부 동작**:
   1. `bpf_program__attach()`(`perf_event_open` 및 `BPF_LINK_CREATE`)를 호출하여 실제 커널 심볼([`ip_rcv`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L549-L569), [`tcp_v4_rcv`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945-L2150), [`tcp_recvmsg`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742-L2772), `handle_mm_fault`)과 커널 트레이스포인트(`netif_receive_skb`, `kfree_skb`, `sched_wakeup`, `sched_switch`), 그리고 루프백 인터페이스(`lo`)의 XDP 훅(`bpf_xdp_attach`)에 프로브를 직접 장착합니다.
   2. `-L <2..7>` 선택적 계층 격리 지정 시에는 불필요한 고빈도 L6 스케줄러/Futex 커널 훅 6개의 장착을 건너뛰어(`Selective Layer Isolation`) 프로덕션 커널 오버헤드를 차단합니다.
@@ -793,7 +793,7 @@ flowchart TD
   2. 패킷이 커널 네트워크 스택을 통과할 때마다 각 계층의 BPF 프로그램이 실행되어 `bpf_ktime_get_ns()`로 나노초 타임스탬프를 기록하고, 커널 내부 LRU 해시맵([`ingress_flow_map` -> `pending_handoff_map` -> `active_ctx_map`](../progs/kray_abi.h#L329-L347))을 통해 <strong>동일한 64비트 `req_id`</strong>를 L2 NIC 진입부터 L7 공유 라이브러리 C 함수 반환(`uretprobe`)까지 바통 터치하며 64바이트 바이너리 이벤트(`struct kray_event_t`)를 커널 BPF 링버퍼(`events`)로 방출합니다.
 
 ### ④ 4단계: BPF 링버퍼 수거, 자동 병목 판정(`[VERDICT]`) 및 테스트 어설션 검증
-* **실행 주체**: [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L179-L464) 및 [test_all_command_scenarios.py](../tests/test_all_command_scenarios.py)
+* **실행 주체**: [daemon/daemon_fmt_event.h](../daemon/daemon_fmt_event.h#L36-L350) 및 [test_all_command_scenarios.py](../tests/test_all_command_scenarios.py)
 * **검증 방식**:
   1. 유저 공간 C 데몬이 ARM64 약한 메모리 순서 방어 배리어(`__atomic_thread_fence(__ATOMIC_ACQUIRE)` / `dmb ishld`)를 거쳐 링버퍼에서 이벤트를 수거하고, 종료 시 계층별 지연 통계(`s_layer_stats[L2..L7]`)와 1순위 병목 계층(`[VERDICT] Primary Bottleneck:`)을 산출합니다.
   2. 파이썬 테스트 스위트가 데몬의 `stdout`(순수 JSON 또는 ANSI 이벤트 스트림), `stderr`(사전 점검 경고, 심볼 해석 오프셋, 병목 판정 요약표), 프로세스 종료 코드(`<sysexits.h>` `0, 2, 64, 65, 69, 77`)를 캡처하여 59개 unittest 메서드(111개 CLI 시나리오)의 기대값과 `assertEqual` / `assertIn`으로 엄격히 대조합니다.
@@ -904,10 +904,10 @@ eBPF Wire-to-Code Tracer(`kray`)는 물리 NIC 수신부터 CPU ALU 연산 완�
 | 검증 시나리오 | 검증 대상 (고수준 I/O 사각지대) | 커널 BPF 훅 & BPF 맵 | 지연 시간 산출 수식 및 인코딩 | CLI 실행 명령어 |
 | :--- | :--- | :--- | :--- | :--- |
 | **검증 1: 소켓 수신 버퍼 적체 (`sk_rcvbuf`)** | JVM GC / 이벤트 루프 지연으로 패킷이 커널 소켓 큐에 방치된 시간 | [`kprobe/tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L20) → [`kprobe/tcp_recvmsg`](../progs/tracer_l5_syscall.bpf.c#L32) ([`ingress_flow_map`](../progs/kray_maps.h#L21)) | `dwell_ns = t_tcp_recvmsg - state->tcp_rcv_ts` (`L5:SOCKET_RECV`) | `krayctl verify 1` / `krayctl trace -L 5` |
-| **검증 2: 스레드 핸드오프 & 런큐 지연** | Epoll 리스너 → 워커 스레드 풀 핸드오프 시 Futex 락 및 OS 스케줄러 대기 | [`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L16) → [`sched_wakeup`](../progs/tracer_l6_sched.bpf.c#L260) → [`sched_switch`](../progs/tracer_l6_sched.bpf.c#L269) ([`pending_handoff_map`](../progs/kray_maps.h#L24)) | `runq_ns = t_switch - t_wakeup`, `ip = (lock_wait << 16) \| (prev_cpu << 8) \| cur_cpu` | `krayctl verify 2` / `krayctl trace -L 6` |
-| **검증 3: 순수 On-CPU ALU vs Off-CPU 선점** | 유저 함수 실행 중 실제 CPU 연산 시간과 스케줄러 선점(Preemption) 분리 | [`trace_uprobe_entry`](../progs/tracer_l7_uprobe.bpf.c#L20) / [`trace_uprobe_return`](../progs/tracer_l7_uprobe.bpf.c#L270) ([`active_ctx_map`](../progs/kray_maps.h#L22)) | `fn_dur = t_return - fn_entry_ts[slot]` vs `acc_off_cpu_ns` 스냅샷 대조 | `krayctl verify 3` / `krayctl trace -L 7` |
-| **검증 4: 커널-유저 복사 & 페이지 폴트 / I/O** | 대용량 버퍼 복사 중 발생하는 페이지 폴트 및 디스크 블록 I/O 지연 귀속 | [`kretprobe/skb_copy_datagram_iter`](../progs/tracer_l5_syscall.bpf.c#L248), [`kprobe/handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L289), [`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L844) | `copy_dur = now - copy_enter_ts`, `ip = (page_faults << 32) \| copied_bytes` | `krayctl verify 4` / `krayctl trace -L 5 -j` |
-| **검증 5: Egress 착시 & 패킷 드롭/재전송** | `writeAndFlush()` 성공 반환 후 커널 내부 드롭 사유 및 재전송을 `req_id`에 매핑 | [`kprobe/__tcp_transmit_skb`](../progs/tracer_l4_tcp.bpf.c#L645), [`tp/skb/kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L462), [`tp/tcp/tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L394) ([`skb_egress_map`](../progs/kray_maps.h#L27)) | `FLAG_SKB_DROP (0x08)` + `args->reason`, `FLAG_TCP_RETRANSMIT (0x04)` + `retransmits` | `krayctl verify 5` / `krayctl trace -L 4` |
+| **검증 2: 스레드 핸드오프 & 런큐 지연** | Epoll 리스너 → 워커 스레드 풀 핸드오프 시 Futex 락 및 OS 스케줄러 대기 | [`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L20) → [`sched_wakeup`](../progs/tracer_l6_sched.bpf.c#L147) → [`sched_switch`](../progs/tracer_l6_sched.bpf.c#L156) ([`pending_handoff_map`](../progs/kray_maps.h#L24)) | `runq_ns = t_switch - t_wakeup`, `ip = (lock_wait << 16) \| (prev_cpu << 8) \| cur_cpu` | `krayctl verify 2` / `krayctl trace -L 6` |
+| **검증 3: 순수 On-CPU ALU vs Off-CPU 선점** | 유저 함수 실행 중 실제 CPU 연산 시간과 스케줄러 선점(Preemption) 분리 | [`trace_uprobe_entry`](../progs/tracer_l7_uprobe.bpf.c#L19) / [`trace_uprobe_return`](../progs/tracer_l7_uprobe.bpf.c#L84) ([`active_ctx_map`](../progs/kray_maps.h#L22)) | `fn_dur = t_return - fn_entry_ts[slot]` vs `acc_off_cpu_ns` 스냅샷 대조 | `krayctl verify 3` / `krayctl trace -L 7` |
+| **검증 4: 커널-유저 복사 & 페이지 폴트 / I/O** | 대용량 버퍼 복사 중 발생하는 페이지 폴트 및 디스크 블록 I/O 지연 귀속 | [`kretprobe/skb_copy_datagram_iter`](../progs/tracer_l5_syscall.bpf.c#L248), [`kprobe/handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L289), [`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L388) | `copy_dur = now - copy_enter_ts`, `ip = (page_faults << 32) \| copied_bytes` | `krayctl verify 4` / `krayctl trace -L 5 -j` |
+| **검증 5: Egress 착시 & 패킷 드롭/재전송** | `writeAndFlush()` 성공 반환 후 커널 내부 드롭 사유 및 재전송을 `req_id`에 매핑 | [`kprobe/__tcp_transmit_skb`](../progs/tracer_l4_tcp.bpf.c#L234), [`tp/skb/kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L198), [`tp/tcp/tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L170) ([`skb_egress_map`](../progs/kray_maps.h#L27)) | `FLAG_SKB_DROP (0x08)` + `args->reason`, `FLAG_TCP_RETRANSMIT (0x04)` + `retransmits` | `krayctl verify 5` / `krayctl trace -L 4` |
 
 ---
 
@@ -946,11 +946,11 @@ eBPF Wire-to-Code Tracer(`kray`)는 물리 NIC 수신부터 CPU ALU 연산 완�
 
 # 단일 라이선스 (`GPL-2.0-only`)
 
-이 저장소는 커널 eBPF 프로그램과 사용자 공간 데몬·CLI·테스트·문서 전체를 **[GNU General Public License v2.0 (`GPL-2.0-only`)](./LICENSE)** 단일 라이선스로 배포한다. 저작권자는 coralstay다.
+이 저장소는 커널 eBPF 프로그램과 사용자 공간 데몬·CLI·테스트·문서 전체를 **[GNU General Public License v2.0 (`GPL-2.0-only`)](../LICENSE)** 단일 라이선스로 배포한다. 저작권자는 coralstay다.
 
 | 범위 | 라이선스 | 파일 |
 |---|---|---|
-| 저장소 전체 (커널 BPF 프로그램, C 데몬, Python CLI, 테스트, 문서) | [GPL-2.0-only](./LICENSE) | `progs/`, `daemon/`, `kray/`, `bin/kray`, `tests/`, `playground/`, `scripts/`, `docs/`, `Makefile` |
+| 저장소 전체 (커널 BPF 프로그램, C 데몬, Python CLI, 테스트, 문서) | [GPL-2.0-only](../LICENSE) | `progs/`, `daemon/`, `kray/`, `bin/kray`, `tests/`, `playground/`, `scripts/`, `docs/`, `Makefile` |
 
 BPF 프로그램은 리눅스 커널의 GPL 전용 helper를 호출하므로 `SEC("license") = "GPL"` 선언이 필수이며, 사용자 공간 코드도 동일한 `GPL-2.0-only`로 통일해 단일 `LICENSE` 파일로 관리한다.
 
@@ -992,10 +992,10 @@ When a client reports a 100ms tail latency spike while the application server lo
 
 | Blind Spot Domain | High-Level Language I/O API View (Java / Go / Node.js) | Actual Linux Kernel Reality Observed by `kray` eBPF |
 | :--- | :--- | :--- |
-| **1. Ingress Socket Queue Dwell (`sk_rcvbuf`)** | Request timer only starts after `epoll_wait()` / `Selector.select()` wakes up and `read()` / `recvmsg()` is invoked. | Packet arrived at the NIC ([`xdp_ingress_filter`](../progs/tracer_l2_xdp.bpf.c#L136)) and TCP stack ([`kprobe__tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L20)) 50ms earlier, sitting unconsumed in `sk_rcvbuf` due to JVM GC pauses or EventLoop saturation. |
-| **2. Thread Handoff & Scheduler Runqueue** | Submitting a task to `ExecutorService` or a channel appears instantaneous at the language API boundary. | Epoll listener thread wakes worker via [`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L16); worker endures lock contention, OS scheduler runqueue delay ([`sched_wakeup`](../progs/tracer_l6_sched.bpf.c#L260) -> [`sched_switch`](../progs/tracer_l6_sched.bpf.c#L269)), and cross-core CPU migration. |
-| **3. Off-CPU Preemption & Faults in Code** | A method taking 30ms wall-clock time is misdiagnosed as an inefficient user algorithm. | Pure CPU ALU execution ([`trace_uprobe_entry`](../progs/tracer_l7_uprobe.bpf.c#L20)) took 1ms; 29ms was spent in kernel-to-user copy page faults ([`kprobe__handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L290)), block I/O ([`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L844)), or OS thread preemption (`acc_off_cpu_ns`). |
-| **4. Egress Completion Illusion** | `channel.writeAndFlush()` or `send()` returns in 0.1ms as soon as bytes copy into kernel `sk_sndbuf`. | Packet is stalled in TCP congestion/receive window or Qdisc, or dropped inside the kernel ([`kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L462)) and retransmitted ([`tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L394)). |
+| **1. Ingress Socket Queue Dwell (`sk_rcvbuf`)** | Request timer only starts after `epoll_wait()` / `Selector.select()` wakes up and `read()` / `recvmsg()` is invoked. | Packet arrived at the NIC ([`xdp_ingress_filter`](../progs/tracer_l2_xdp.bpf.c#L21)) and TCP stack ([`kprobe__tcp_v4_rcv`](../progs/tracer_l4_tcp.bpf.c#L26)) 50ms earlier, sitting unconsumed in `sk_rcvbuf` due to JVM GC pauses or EventLoop saturation. |
+| **2. Thread Handoff & Scheduler Runqueue** | Submitting a task to `ExecutorService` or a channel appears instantaneous at the language API boundary. | Epoll listener thread wakes worker via [`sys_enter_futex`](../progs/tracer_l6_sched.bpf.c#L20); worker endures lock contention, OS scheduler runqueue delay ([`sched_wakeup`](../progs/tracer_l6_sched.bpf.c#L147) -> [`sched_switch`](../progs/tracer_l6_sched.bpf.c#L156)), and cross-core CPU migration. |
+| **3. Off-CPU Preemption & Faults in Code** | A method taking 30ms wall-clock time is misdiagnosed as an inefficient user algorithm. | Pure CPU ALU execution ([`trace_uprobe_entry`](../progs/tracer_l7_uprobe.bpf.c#L19)) took 1ms; 29ms was spent in kernel-to-user copy page faults ([`kprobe__handle_mm_fault`](../progs/tracer_l5_syscall.bpf.c#L191)), block I/O ([`block_rq_complete`](../progs/tracer_l5_syscall.bpf.c#L388)), or OS thread preemption (`acc_off_cpu_ns`). |
+| **4. Egress Completion Illusion** | `channel.writeAndFlush()` or `send()` returns in 0.1ms as soon as bytes copy into kernel `sk_sndbuf`. | Packet is stalled in TCP congestion/receive window or Qdisc, or dropped inside the kernel ([`kfree_skb`](../progs/tracer_l4_tcp.bpf.c#L198)) and retransmitted ([`tcp_retransmit_skb`](../progs/tracer_l4_tcp.bpf.c#L170)). |
 
 #### 1.2 The 5 Real-World Architectural Verifications (`krayctl verify`)
 Using [krayctl](../bin/kray) (`krayctl verify [list|1..5]`), engineers can empirically prove or falsify five critical production hypotheses:
@@ -1003,7 +1003,7 @@ Using [krayctl](../bin/kray) (`krayctl verify [list|1..5]`), engineers can empir
 * **Verification 2 (`krayctl verify 2` / `handoff`)**: Quantify **Reactor-to-Worker Thread Handoff Tax** in [`progs/tracer_l6_sched.bpf.c`](../progs/tracer_l6_sched.bpf.c) across the 64-slot lock-free [`pending_handoff_map`](../progs/kray_maps.h#L24) (`HANDOFF_RING_SIZE=64`), measuring Futex wait (`lock_wait_ns`), CPU runqueue wait (`runq_ns`), and core migration (`prev_cpu_id` -> `target_cpu_id`).
 * **Verification 3 (`krayctl verify 3` / `offcpu`)**: Separate **Pure On-CPU ALU Compute Time from Off-CPU Preemption** in [`progs/tracer_l7_uprobe.bpf.c`](../progs/tracer_l7_uprobe.bpf.c) by comparing 16-depth shadow stack duration (`fn_dur`) against `sched_switch` off-CPU snapshots (`fn_off_cpu_snap`).
 * **Verification 4 (`krayctl verify 4` / `mm`)**: Attribute **Kernel-to-User Buffer Copy (`skb_copy_datagram_iter`), Page Faults (`handle_mm_fault`), and Block I/O (`block_rq_*`)** directly to the active request ID (`req_id`) in [`progs/tracer_l5_syscall.bpf.c`](../progs/tracer_l5_syscall.bpf.c#L271-L370).
-* **Verification 5 (`krayctl verify 5` / `drops`)**: Eliminate **Egress Blindness** by mapping kernel packet drop reasons (`tracepoint:skb:kfree_skb`, `reason > 2`) and TCP retransmissions (`tracepoint:tcp:tcp_retransmit_skb`) to the exact `req_id` and worker `tid` in [`progs/tracer_l4_tcp.bpf.c`](../progs/tracer_l4_tcp.bpf.c#L394-L714).
+* **Verification 5 (`krayctl verify 5` / `drops`)**: Eliminate **Egress Blindness** by mapping kernel packet drop reasons (`tracepoint:skb:kfree_skb`, `reason > 2`) and TCP retransmissions (`tracepoint:tcp:tcp_retransmit_skb`) to the exact `req_id` and worker `tid` in [`progs/l4_drop_helpers.h`](../progs/l4_drop_helpers.h#L16-L200).
 
 #### 2. Target Operating Environment Specifications
 * **Operating System**: Rocky Linux release 9.8 (Blue Onyx), enterprise Linux binary-compatible with Red Hat Enterprise Linux 9.8.
@@ -1251,7 +1251,7 @@ Operating high-velocity eBPF tracing on Rocky Linux 9.8 aarch64 introduces speci
 * **Root Cause 2: Single-Buffer MTU Truncation in Kernel 5.14**:
   - Rocky Linux 9.8 (Kernel 5.14) lacks multi-buffer XDP (`XDP_FLAGS_FRAGS`, upstream in 5.18+). Packets exceeding a single 4KB page (minus 256B headroom) cause driver drops or pointer truncation.
 * **Tracer Hardening**:
-  - [tracer_daemon.c](../daemon/tracer_daemon.c#L507-L534): Inspects XDP attachment return codes. When `-EOPNOTSUPP` is returned, logs an explicit operator advisory before transitioning to `XDP_FLAGS_SKB_MODE`.
+  - [daemon_uprobe.h](../daemon/daemon_uprobe.h#L48-L72): Inspects XDP attachment return codes. When `-EOPNOTSUPP` is returned, logs an explicit operator advisory before transitioning to `XDP_FLAGS_SKB_MODE`.
   - Clean detachment logic handles both native links and generic SKB modes.
   - Boundary guards reject packets exceeding 3,500 bytes before attempting protocol parsing.
 
@@ -1292,7 +1292,7 @@ Operating high-velocity eBPF tracing on Rocky Linux 9.8 aarch64 introduces speci
   - Under microburst traffic, container memory usage hits `memory.max`, triggering the cgroup OOM-killer.
 * **Tracer Hardening**:
   - [daemon/daemon_preflight.h](../daemon/daemon_preflight.h#L71-L221): Walks the active `/proc/self/cgroup` v2 ancestor hierarchy to inspect `memory.max` and `memory.current` (with fallback to `/sys/fs/cgroup/memory.max`).
-  - Default BPF RingBuf size is rationalized to `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, overridable via `--ringbuf-mb <1..256 power of 2>`). If headroom is under 64MB or `memory.max <= 128MB`, [tracer_daemon.c](../daemon/tracer_daemon.c#L384-L426) dynamically scales 8 LRU maps (`req_exemplar_map` included) to 2,048 entries and clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
+  - Default BPF RingBuf size is rationalized to `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, overridable via `--ringbuf-mb <1..256 power of 2>`). If headroom is under 64MB or `memory.max <= 128MB`, [tracer_daemon.c](../daemon/tracer_daemon.c#L290-L307) dynamically scales 8 LRU maps (`req_exemplar_map` included) to 2,048 entries and clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
 
 #### 6. TCP RST Abrupt Teardown Leaking Unclosed Connection State
 * **Incident Scope**: High-frequency microservices showing artificially inflated latencies (jumping from 50µs to 4 hours).
@@ -1320,19 +1320,19 @@ Operating high-velocity eBPF tracing on Rocky Linux 9.8 aarch64 introduces speci
 The table of code implementations across the repository:
 
 #### 1. ARM64 Memory Barrier & Weak Ordering Defense
-* **Userspace**: [`daemon/daemon_formatter.h`](../daemon/daemon_formatter.h#L179-L200) executes `__atomic_thread_fence(__ATOMIC_ACQUIRE)` upon ringbuffer event arrival, compiling to hardware instruction `dmb ishld` (opcode `d50339bf`). Sequence and drop counters use `__atomic_load_n` and `__atomic_store_n`.
+* **Userspace**: [`daemon/daemon_fmt_labels.h`](../daemon/daemon_fmt_labels.h#L177-L186) executes `__atomic_thread_fence(__ATOMIC_ACQUIRE)` upon ringbuffer event arrival, compiling to hardware instruction `dmb ishld` (opcode `d50339bf`). Sequence and drop counters use `__atomic_load_n` and `__atomic_store_n`.
 * **Kernel & Handoff**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/kray_always_on.h`](../progs/kray_always_on.h#L18-L25) enforce `asm volatile("dmb ish" ::: "memory")` on aarch64 and `barrier()` in BPF bytecode prior to updating `ring->write_idx`.
 
 #### 2. XDP Driver Fallback to Generic SKB Mode
-* **Implementation**: [`tracer_daemon.c`](../daemon/tracer_daemon.c#L507-L534).
+* **Implementation**: [`daemon_uprobe.h`](../daemon/daemon_uprobe.h#L48-L72).
 * **Behavior**: Detects `-EOPNOTSUPP` / `-EINVAL` on `bpf_program__attach_xdp()`, logs an advisory banner to `stderr`, and calls `bpf_xdp_attach(ifindex, prog_fd, XDP_FLAGS_SKB_MODE, NULL)`. Clean detachment executes `bpf_xdp_detach()`.
 
 #### 3. Cgroups v2 Memory Headroom Guard & `--ringbuf-mb` RingBuf Sizing
-* **Implementation**: [`daemon/daemon_preflight.h`](../daemon/daemon_preflight.h#L71-L221) and [`tracer_daemon.c`](../daemon/tracer_daemon.c#L384-L426).
+* **Implementation**: [`daemon/daemon_preflight.h`](../daemon/daemon_preflight.h#L71-L221) and [`tracer_daemon.c`](../daemon/tracer_daemon.c#L290-L307).
 * **Behavior**: Evaluates effective cgroup v2 memory limits across `/proc/self/cgroup` ancestors (`memory.max - memory.current` and total `memory.max`). Default `__bpf_rb_events` is `4 MiB` (`1 << 10` 4 KiB pages, tunable via `--ringbuf-mb <MB>`). If headroom `< 64MB` or `memory.max <= 128MB`, scales 8 high-memory LRU maps (`req_exemplar_map` included) down to 2,048 entries and clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) before calling `tracer_kernel_bpf__load()`.
 
 #### 4. Adaptive Uprobe Rate-Limiting Guard
-* **Implementation**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/tracer_l7_uprobe.bpf.c`](../progs/tracer_l7_uprobe.bpf.c#L103-L125).
+* **Implementation**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/l7_uprobe_helpers.h`](../progs/l7_uprobe_helpers.h#L97-L108).
 * **Behavior**: 1-second sliding window rate limiter in per-CPU array. Throttles event emission when call frequency exceeds 10,000 calls/sec while maintaining shadow stack depth counters.
 
 #### 5. Kprobe Recursion Guard
@@ -1340,15 +1340,15 @@ The table of code implementations across the repository:
 * **Behavior**: `kprobe_enter_guard()` checks per-CPU depth > 0; aborts reentrant calls immediately with `0`. `kprobe_exit_guard()` resets the guard.
 
 #### 6. Immediate TCP RST Flow Eviction
-* **Implementation**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/tracer_l2_xdp.bpf.c`](../progs/tracer_l2_xdp.bpf.c#L246-L265).
+* **Implementation**: [`tracer_kernel.c`](../progs/tracer_kernel.c) and [`progs/l2_parse_helpers.h`](../progs/l2_parse_helpers.h#L46-L89).
 * **Behavior**: Detects `FLAG_TCP_RST (0x04)`, immediately deletes key from `ingress_flow_map`, and emits a teardown event.
 
 #### 7. High-Concurrency `kretprobe` `maxactive` Pool Guard & Linux Standard SLA Scorecard (`DRAFT-2`)
-* **Implementation**: [`kray_attach_kernel_program`](../daemon/daemon_sweeper.h#L159-L171), [`tracer_daemon.c`](../daemon/tracer_daemon.c#L500-L530), and reproducible benchmark harness [runner.py](../kray/sla/runner.py).
+* **Implementation**: [`kray_attach_kernel_program`](../daemon/daemon_sweeper.h#L112-L132), [`daemon_uprobe.h`](../daemon/daemon_uprobe.h#L48-L72), and reproducible benchmark harness [runner.py](../kray/sla/runner.py).
 * **Behavior**: Prevents Rocky Linux 9.8 (`5.14`) default `max(10, 2 * NR_CPUS)` kretprobe pool exhaustion (`54` silent return misses at 64 concurrent blocking `tcp_recvmsg` sockets) by attaching `kretprobe/*` via tracefs `r2048:` (`r256:` under `s_cgroup_low_headroom`) + `perf_event_open`, verified empirically to achieve `nmissed == 0` at 128 concurrent blocking sockets, `2.209%` 4-core BPF CPU at `1,000 RPS`, `21.21 MiB` total locked kernel BPF memory, and `8,000 RPS` Zero-Drop Open-Loop throughput in [03_bpf_profiling_and_zero_drop_sla_benchmark.md](../docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) ([bpf_sla_benchmark_report.json](../docs/audit_and_verification/bpf_sla_benchmark_report.json)).
 
 #### 8. Always-On In-Kernel `log2` Latency Histogram & Tail Exemplar Engine (`DRAFT-3`, `--always-on`)
-* **Implementation**: [`kray_always_on_handle`](../progs/kray_always_on.h#L150-L274) (6 Always-On BPF maps raising total to **24 BPF maps**: `always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`), [`print_always_on_kernel_histogram`](../daemon/daemon_formatter.h#L645-L686), and `--always-on` CLI option in [`tracer_daemon.c`](../daemon/tracer_daemon.c#L120-L240).
+* **Implementation**: [`kray_always_on_handle`](../progs/kray_always_on.h#L21-L79) (6 Always-On BPF maps raising total to **24 BPF maps**: `always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`), [`print_always_on_kernel_histogram`](../daemon/daemon_fmt_summary.h#L75-L112), and `--always-on` CLI option in [`tracer_daemon.c`](../daemon/tracer_daemon.c#L120-L240).
 * **Behavior**: Aggregates per-layer (`L2_DATALINK`..`L7_APP`) `log2(us)` latency histograms in `BPF_PERCPU_ARRAY` (`layer_hist_map`) in `O(1)` time with `0 B` RingBuf traffic for fast normal requests, and emits causally backfilled multi-layer Exemplar traces only when latency exceeds `-m` (default `10,000 us`) or an anomaly flag (`DROP 0x08`, `RETRANS 0x04`, network `RST 0x02`) fires. Verified on Rocky Linux 9.8 (`5.14` aarch64): `-Wframe-larger-than=320 -Wall -Werror` `0` warnings, `test_progs` `7/7`, **`95.18%` RingBuf reduction** (`6,433 -> 310`, kernel suppression `95.49%`) with **`5/5 (100%)`** `50ms` tail spikes captured + `[2..7]` causal backfill, `iptables INPUT DROP` (`0xb`) anomaly bypass under `-m 50000`, and `MemoryMax=96M` cgroup v2 `0 ENOMEM`.
 
 ---
@@ -1391,7 +1391,9 @@ The table of code implementations across the repository:
 
 ### Part 8: Empirical 20-Iteration Reliability Verification Telemetry
 
-The automated failure verification test suite [test_failure_conditions.py](../tests/test_failure_conditions.py) was executed across 20 continuous iterations (160 evaluations per environment):
+> **[현행 v2.0.4 감사 정정 주석]**: 아래 `160 / 160` 과거 기록은 실커널 장애 주입 160종이 아니라, 로컬 단위·사용자 공간 C 시뮬레이터 검사 **8종(`FAIL-01..08`)을 동일 조건으로 20회 반복 실행**(`8 x 20 = 160`)한 결정론적 반복 결과입니다. 현행 정본 감사는 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md)를 우선합니다.
+
+The automated failure verification test suite [test_failure_conditions.py](../tests/test_failure_conditions.py) was executed across 20 continuous iterations (8 local unit/simulator checks x 20 runs = 160 evaluations per environment):
 
 #### Empirical Performance Telemetry
 * **Local Host (macOS Darwin arm64)**:
@@ -1410,7 +1412,7 @@ The automated failure verification test suite [test_failure_conditions.py](../te
 
 #### Complete Verification Status Across All 7 Test Suites
 * **Michael Kerrisk CLI Standards ([test_cli_standards.py](../tests/test_cli_standards.py))**: **9 / 9 PASSED (100%)**
-* **Failure Conditions 20 Iterations ([test_failure_conditions.py](../tests/test_failure_conditions.py))**: **160 / 160 PASSED (100%)**
+* **Failure Conditions 20 Iterations ([test_failure_conditions.py](../tests/test_failure_conditions.py))**: **8/8 local unit/simulator checks x 20 runs (160/160 historical repetition)**
 * **Real Live Packet Wire Transmission ([test_live_packets.py](../tests/test_live_packets.py))**: **23 / 23 PASSED (100%)**
 * **22-Protocol Data Frame Decode ([__init__.py](../kray/proto/__init__.py))**: **22 / 22 PASSED (100%)**
 * **Integration Verification Suite ([test_verification_suite.py](../tests/test_verification_suite.py))**: **24 / 24 PASSED (100%)**
@@ -1496,7 +1498,7 @@ Every module, header, algorithm, and defense mechanism in this codebase is direc
   - XDP Parsing & VLAN Unrolling: [test_xdp_vlan.c](../ref/local/upstream-kernel-bpf-docs/selftests/) informs the dual-tag unrolling in [progs/tracer_l2_xdp.bpf.c](../progs/tracer_l2_xdp.bpf.c#L26-L36).
   - VM Automated Control & Sync Modules: [kray/host_ops.py](../kray/host_ops.py) and [kray/remote_target.py](../kray/remote_target.py) replace legacy shell scripts with `shell=False` remote compilation, artifact syncing, and headless verification.
 * **Modern BPF CO-RE & Libbpf-Bootstrap**:
-  - Ring Buffer Consumer & Skeleton Lifecycle: [bootstrap.c](../ref/oss/oss_libbpf_bootstrap/examples/c/bootstrap.c#L115-L165) provides the basis for `ring_buffer__new` and `ring_buffer__poll` in [tracer_daemon.c](../daemon/tracer_daemon.c#L630-L669) and [daemon/daemon_formatter.h](../daemon/daemon_formatter.h).
+  - Ring Buffer Consumer & Skeleton Lifecycle: [bootstrap.c](../ref/oss/oss_libbpf_bootstrap/examples/c/bootstrap.c#L115-L165) provides the basis for `ring_buffer__new` and `ring_buffer__poll` in [daemon_attach.h](../daemon/daemon_attach.h#L67-L111) and [daemon/daemon_formatter.h](../daemon/daemon_formatter.h).
   - Uprobe Attachment & Binary Offset: [uprobe.c](../ref/oss/oss_libbpf_bootstrap/examples/c/uprobe.c) provides the basis for userspace symbol probing in [progs/tracer_l7_uprobe.bpf.c](../progs/tracer_l7_uprobe.bpf.c).
 
 #### 3. Target Host Kernel Release & BTF Types (Rocky Linux 9.8 aarch64)
@@ -1508,11 +1510,11 @@ Every module, header, algorithm, and defense mechanism in this codebase is direc
 
 #### 4. Production Postmortems & Defensive Hardening Specifications
 * **Reference Document**: [ebpf-production-postmortems-and-arm64-limits.md](../README.md)
-  - CrowdStrike 2024 Null Pointer & RingBuffer Boundary: Interception of null map pointers and ring buffer drop alert banner in [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L286-L299).
+  - CrowdStrike 2024 Null Pointer & RingBuffer Boundary: Interception of null map pointers and ring buffer drop alert banner in [daemon/daemon_fmt_event.h](../daemon/daemon_fmt_event.h#L224-L238).
   - Datadog / Meta Verifier Limits & LRU Cache Churn: BPF zero-template allocation and periodic TTL sweep in [daemon/daemon_sweeper.h](../daemon/daemon_sweeper.h#L25-L60).
-  - Cloudflare / Cilium XDP Driver Fallback: Automatic fallback from Native Driver Mode to Generic SKB Mode (`XDP_FLAGS_SKB_MODE`) in [tracer_daemon.c](../daemon/tracer_daemon.c#L507-L534).
-  - Container Cgroups v2 Memory Headroom Guard: Detection of memory headroom `< 64MB` or `memory.max <= 128MB` to dynamically scale 7 LRU maps (`2048`) and `__bpf_rb_events` (`<= 2 MB`, default `1 MB`) and prevent container OOM in [daemon/daemon_preflight.h](../daemon/daemon_preflight.h#L71-L221) and [tracer_daemon.c](../daemon/tracer_daemon.c#L366-L407).
-  - ARM64 Weakly Ordered Memory Barrier: Hardware memory fence `__atomic_thread_fence(__ATOMIC_ACQUIRE)` in [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L179-L200) and ARM64 `BRK #0x004` software breakpoint trapping awareness.
+  - Cloudflare / Cilium XDP Driver Fallback: Automatic fallback from Native Driver Mode to Generic SKB Mode (`XDP_FLAGS_SKB_MODE`) in [daemon_uprobe.h](../daemon/daemon_uprobe.h#L48-L72).
+  - Container Cgroups v2 Memory Headroom Guard: Detection of memory headroom `< 64MB` or `memory.max <= 128MB` to dynamically scale 7 LRU maps (`2048`) and `__bpf_rb_events` (`<= 2 MB`, default `1 MB`) and prevent container OOM in [daemon/daemon_preflight.h](../daemon/daemon_preflight.h#L71-L221) and [daemon_cli.h](../daemon/daemon_cli.h#L39-L73).
+  - ARM64 Weakly Ordered Memory Barrier: Hardware memory fence `__atomic_thread_fence(__ATOMIC_ACQUIRE)` in [daemon/daemon_fmt_labels.h](../daemon/daemon_fmt_labels.h#L177-L186) and ARM64 `BRK #0x004` software breakpoint trapping awareness.
 
 #### 5. RFC & IEEE Communication Protocols Specifications
 * **Hardware & Data Link Standards**:
@@ -3460,7 +3462,7 @@ To ensure complete resilience against system failure, the tracer has been analyz
 * **Degradation / Failure Impact**:
   - Telemetry traces have missing stages (e.g. Ingress observed, but userspace socket receive absent), artificially truncating traces without operator notification.
 * **Implemented Hardening & Remediation**:
-  - In [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L286-L299), the userspace reader continuously monitors `ev->drop_count` against previous polling snapshots.
+  - In [daemon/daemon_fmt_event.h](../daemon/daemon_fmt_event.h#L224-L238), the userspace reader continuously monitors `ev->drop_count` against previous polling snapshots.
   - When a drop delta is observed, the daemon triggers an immediate high-visibility banner:
     * `[!] WARNING: Ring Buffer Overrun Detected! +N events dropped (Cumulative: M)`
   - Telemetry JSON Lines output includes cumulative drop metrics (`"drops": N`) to alert downstream observability pipelines.
@@ -3597,7 +3599,7 @@ Full structured JSON telemetry data is persisted in [tests/test_failure_conditio
 
 ### Overall System Test Verification Status
 
-* **Failure Conditions 20-Iteration Reliability ([test_failure_conditions.py](../tests/test_failure_conditions.py))**: **160/160 PASSED (100% Deterministic Pass)**
+* **Failure Conditions 20-Iteration Reliability ([test_failure_conditions.py](../tests/test_failure_conditions.py))**: **8/8 local unit/simulator checks x 20 runs (historical 160/160 repetition — see [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md))**
 * **Real Packet Wire Transmission & Interception ([test_live_packets.py](../tests/test_live_packets.py))**: **23/23 PASSED (100% Verified)**
 * **22-Protocol Data Frame Decode Verification ([__init__.py](../kray/proto/__init__.py))**: **22/22 PASSED (100% Verified)**
 * **Full Integration Test Verification Suite ([test_verification_suite.py](../tests/test_verification_suite.py))**: **24/24 PASSED (100% Verified)**
@@ -3628,7 +3630,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * Concurrently checking `claimed == 0` without atomic operations allows multiple worker threads to both claim the same slot, corrupting telemetry.
 * **Defensive Implementation**:
   * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/kray_always_on.h](../progs/kray_always_on.h#L18-L25): In `publish_handoff_slot()`, memory ordering is enforced using hardware memory barriers (`asm volatile("dmb ish" ::: "memory")` on aarch64 and compiler `barrier()` in BPF bytecode) before updating `write_idx`.
-  * [daemon/daemon_formatter.h](../daemon/daemon_formatter.h#L179-L200): In userspace `handle_event()`, atomic acquire semantics (`__atomic_thread_fence(__ATOMIC_ACQUIRE)`) are executed upon ringbuffer ingress, and counters are loaded and stored via `__atomic_load_n` and `__atomic_store_n` with explicit memory order parameters.
+  * [daemon/daemon_fmt_labels.h](../daemon/daemon_fmt_labels.h#L177-L186): In userspace `handle_event()`, atomic acquire semantics (`__atomic_thread_fence(__ATOMIC_ACQUIRE)`) are executed upon ringbuffer ingress, and counters are loaded and stored via `__atomic_load_n` and `__atomic_store_n` with explicit memory order parameters.
 
 #### 2. ARM64 Uprobe Breakpoint TRAP Penalty & Adaptive Rate-Limiting
 * **Failure Mechanism (Datadog & Pixie Post-Mortems)**:
@@ -3637,7 +3639,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * Cost: 3.5 to 8.0 microseconds per invocation. High-throughput functions (>10,000 calls/sec) suffer latency spikes from 2ms to 500ms and 100% CPU saturation solely handling `el0_sync` traps.
   * Instrumented returns (uretprobes) double this penalty by hijacking the Link Register (`LR` / `X30`).
 * **Defensive Implementation**:
-  * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/tracer_l7_uprobe.bpf.c](../progs/tracer_l7_uprobe.bpf.c#L103-L125): Implemented a per-CPU sliding-window rate limiter (`uprobe_rate_limit_map`).
+  * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/l7_uprobe_helpers.h](../progs/l7_uprobe_helpers.h#L97-L108): Implemented a per-CPU sliding-window rate limiter (`uprobe_rate_limit_map`).
   * Calculates call frequency within a 1-second window (`1,000,000,000 ns`). If call frequency exceeds 10,000 calls/sec, throttle mode engages and silences event emission to protect application throughput.
   * Stack Depth Resilience: In throttle mode, `trace_uprobe_entry` still tracks `call_depth++` and `trace_uprobe_return` performs `call_depth--`, preserving shadow stack alignment without metric desynchronization.
 
@@ -3647,7 +3649,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * On virtualized NICs (VirtIO-Net, AWS ENA), native driver XDP can fail with `-EOPNOTSUPP` or `-EINVAL`. Silent fallback to Generic SKB mode allocates full `sk_buff` structures, causing kernel slab exhaustion (`kmem_cache_alloc`) and 100% `ksoftirqd` CPU saturation under high load.
   * Additionally, Rocky Linux 9.8 (Kernel 5.14) lacks multi-buffer XDP (`XDP_FLAGS_FRAGS`), so packets exceeding a single 4KB page cause driver drops or pointer truncation.
 * **Defensive Implementation**:
-  * [tracer_daemon.c](../daemon/tracer_daemon.c#L507-L534): During XDP attachment, driver support is checked. If `-EOPNOTSUPP` is returned, the daemon logs an operator advisory explaining the hardware constraint and explicitly switches to `XDP_FLAGS_SKB_MODE`.
+  * [daemon_uprobe.h](../daemon/daemon_uprobe.h#L48-L72): During XDP attachment, driver support is checked. If `-EOPNOTSUPP` is returned, the daemon logs an operator advisory explaining the hardware constraint and explicitly switches to `XDP_FLAGS_SKB_MODE`.
   * Safe clean-up ensures detachment handles both native and SKB modes via `bpf_xdp_detach(ifindex, XDP_FLAGS_SKB_MODE, NULL)`.
   * Packet boundary guards in [progs/tracer_l2_xdp.bpf.c](../progs/tracer_l2_xdp.bpf.c#L152-L163) reject fragmented and oversized payloads before memory access.
 
@@ -3667,7 +3669,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * When deployed inside a container with a 256MB memory limit, unexpected traffic microbursts push `memory.current` past `memory.max`, triggering the cgroup OOM-killer to SIGKILL the tracing daemon.
 * **Defensive Implementation**:
   * [daemon/daemon_preflight.h](../daemon/daemon_preflight.h#L71-L221): Added pre-flight cgroup inspection in `check_system_prerequisites()` via `inspect_cgroup_v2_memory_limit()`. It walks `/proc/self/cgroup` v2 ancestors (with fallback to `/sys/fs/cgroup`) to evaluate `memory.max` and `memory.current`.
-  * Default BPF RingBuf size is `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, tunable via `--ringbuf-mb <1..256 power of 2>`). If available headroom is under 64MB or `memory.max <= 128MB`, `s_cgroup_low_headroom` is set, a warning is logged, and [tracer_daemon.c](../daemon/tracer_daemon.c#L384-L426) dynamically downscales 8 LRU maps (`ingress_flow_map`, `active_ctx_map`, `egress_flow_map`, `skb_egress_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `req_exemplar_map`) to 2,048 entries AND clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
+  * Default BPF RingBuf size is `4 MiB` (`BPF_RINGBUF_OUTPUT(events, 1 << 10)`, tunable via `--ringbuf-mb <1..256 power of 2>`). If available headroom is under 64MB or `memory.max <= 128MB`, `s_cgroup_low_headroom` is set, a warning is logged, and [tracer_daemon.c](../daemon/tracer_daemon.c#L290-L307) dynamically downscales 8 LRU maps (`ingress_flow_map`, `active_ctx_map`, `egress_flow_map`, `skb_egress_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `req_exemplar_map`) to 2,048 entries AND clamps `skel->maps.__bpf_rb_events` to `<= 2 MB` (`1 MB` default) via `bpf_map__set_max_entries()` before calling `tracer_kernel_bpf__load()`.
 
 #### 6. TCP RST Abrupt Teardown Leaking Unclosed Connection State
 * **Failure Mechanism**:
@@ -3675,7 +3677,7 @@ Production eBPF tracing at high packet velocities on ARM64 enterprise Linux dist
   * Abrupt resets (client aborts, timeouts, load balancer RST injection) bypass `tcp_close` and execute `tcp_reset()` -> `tcp_done()`, immediately switching socket state to `CLOSED` without FIN generation.
   * Tracers inspecting only FIN flags fail to detect RST packets, leaving orphaned flow records in `ingress_flow_map`. When dynamic ports recycle, new connections inherit stale timestamps, inflating wire-to-code latencies from microseconds to hours.
 * **Defensive Implementation**:
-  * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/tracer_l2_xdp.bpf.c](../progs/tracer_l2_xdp.bpf.c#L246-L265): Added `FLAG_TCP_RST 0x04` extraction via `extract_tcp_flags()`.
+  * [tracer_kernel.c](../progs/tracer_kernel.c) & [progs/l2_parse_helpers.h](../progs/l2_parse_helpers.h#L46-L89): Added `FLAG_TCP_RST 0x04` extraction via `extract_tcp_flags()`.
   * In `xdp_ingress_filter()`, `kprobe__tcp_v4_rcv()`, and `kprobe__tcp_v6_rcv()`, detecting `FLAG_TCP_RST` immediately invokes `ingress_flow_map.delete(&key)`.
   * Emits an explicit teardown event with `FLAG_TCP_RST (0x04)` to flush downstream aggregators.
 
@@ -3836,32 +3838,32 @@ Claude Desktop, Cursor, Antigravity 등 AI 에이전트가 표준 JSON-RPC 2.0(`
 데이터가 시스템에 들어와서 <strong>실제 연산장치(CPU Core / ALU)에 들어가기 직전(`L6 Pre-Compute Gate`)</strong>을 거쳐 다시 외부로 나갈 때까지, **7개의 하드웨어·커널·메모리·스케줄러·연산 계층**을 타겟 머신(**Rocky Linux 9.8 `5.14.0-687.10.1.el9_8.0.1.aarch64`**)의 실제 커널 심볼 및 트레이스포인트에 1:1로 매핑하여 대칭 검증합니다.
 
 #### 1) `l2` (`OSI_L2_DATALINK = 2`) — L2 하드웨어 NIC DMA / SoftIRQ & Qdisc
-- **입력 경로 (Ingress -> Pre-Compute) eBPF 훅**: `xdp_ingress_filter` (`BPF_PROG_TYPE_XDP`) + `tracepoint:irq:softirq_entry` (`vec=NET_RX_SOFTIRQ`) + `tracepoint:net:netif_receive_skb` ([`net.h:150`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L150))
-- **출력 경로 (Compute -> Egress) eBPF 훅**: `tracepoint:net:net_dev_queue` ([`net.h:143`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L143)) → `tracepoint:net:net_dev_xmit` ([`net.h:71`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71))
+- **입력 경로 (Ingress -> Pre-Compute) eBPF 훅**: `xdp_ingress_filter` (`BPF_PROG_TYPE_XDP`) + `tracepoint:irq:softirq_entry` (`vec=NET_RX_SOFTIRQ`) + `tracepoint:net:netif_receive_skb` ([`net.h:150`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L150))
+- **출력 경로 (Compute -> Egress) eBPF 훅**: `tracepoint:net:net_dev_queue` ([`net.h:143`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L143)) → `tracepoint:net:net_dev_xmit` ([`net.h:71`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71))
 - **가시성 확보 및 판정 기준 (`Verdict`)**: 수신 NIC 인터페이스(`iface`), 처리 CPU 코어(`rx_cpu_id`), 프레임 길이(`rx_pkt_bytes`), `XDP_PASS` 확인 및 송신 프레임 길이(`tx_pkt_bytes`), **Qdisc 큐 대기 시간(`qdisc_delay_ms`)**, 드라이버 송신 결과(`rc == 0`) 검증.
 
 #### 2) `l3` (`OSI_L3_IP = 3`) — L3 네트워크 / IPv4 라우팅 & Netfilter
-- **입력 경로 eBPF 훅**: `kprobe:ip_rcv` (`PARM1 = struct sk_buff *skb`, [`ip_input.c:552`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552)) → `kprobe:ip_rcv_finish`
-- **출력 경로 eBPF 훅**: `kprobe:ip_output` (`PARM1 = net`, `PARM2 = sk`, **`PARM3 = skb`**, [`ip_output.c:426`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426))
+- **입력 경로 eBPF 훅**: `kprobe:ip_rcv` (`PARM1 = struct sk_buff *skb`, [`ip_input.c:552`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552)) → `kprobe:ip_rcv_finish`
+- **출력 경로 eBPF 훅**: `kprobe:ip_output` (`PARM1 = net`, `PARM2 = sk`, **`PARM3 = skb`**, [`ip_output.c:426`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426))
 - **가시성 확보 및 판정 기준 (`Verdict`)**: 수신 IPv4 헤더(`src_ip -> dst_ip`, `ihl=20B`, `ttl`), L2→L3 라우팅/Netfilter 통과 지연($`\Delta t_{\text{L3\_in}}`$) 및 송신 IPv4 역방향 튜플 일치 여부, L4→L3 출력 라우팅 지연($`\Delta t_{\text{L3\_out}}`$) 검증.
 
 #### 3) `l4` (`OSI_L4_TCP = 4`) — L4 전송 / TCP·UDP 프로토콜 상태
-- **입력 경로 eBPF 훅**: `kprobe:tcp_v4_rcv` (`PARM1 = struct sk_buff *skb`, [`tcp_ipv4.c:1945`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945))
-- **출력 경로 eBPF 훅**: `kprobe:__tcp_transmit_skb` (`PARM1 = sk`, `PARM2 = skb`, [`tcp_output.c:1238`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238)) + `tracepoint:tcp:tcp_retransmit_skb` + `tracepoint:skb:kfree_skb` ([`skb.h:24`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24))
+- **입력 경로 eBPF 훅**: `kprobe:tcp_v4_rcv` (`PARM1 = struct sk_buff *skb`, [`tcp_ipv4.c:1945`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945))
+- **출력 경로 eBPF 훅**: `kprobe:__tcp_transmit_skb` (`PARM1 = sk`, `PARM2 = skb`, [`tcp_output.c:1238`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238)) + `tracepoint:tcp:tcp_retransmit_skb` + `tracepoint:skb:kfree_skb` ([`skb.h:24`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24))
 - **가시성 확보 및 판정 기준 (`Verdict`)**: 포트(`src_port -> dst_port`), TCP 플래그(`[PSH,ACK]`), 소켓 상태(`TCP_ESTABLISHED`), L3→L4 지연($`\Delta t_{\text{L4\_in}}`$) 및 응답 세그먼트 TCP 플래그, **재전송(`retransmits == 0`) 및 커널 SKB 드롭(`skb_drops == 0`, `enum skb_drop_reason`) 무결성 검증**.
 
 #### 4) `socket` (`OSI_L4_SOCKET = 5`) — L4.5 커널 소켓 버퍼 큐 (`sk_rcvbuf` / `sk_sndbuf`)
-- **입력 경로 eBPF 훅**: `kprobe:tcp_recvmsg` ([`tcp.c:2742`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742), `PARM1 = struct sock *sk`) & **`kretprobe:tcp_recvmsg`** (`PT_REGS_RC(ctx) = int copied`, 패킷 도착 전 `sk_wait_data` [`tcp.c:2638`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2638)에서 블로킹 대기하던 서버 스레드의 지연 바인딩 및 실제 수신 바이트 수 `copied` 획득 보장)
-- **출력 경로 eBPF 훅**: `kprobe:tcp_sendmsg` (`PARM1 = struct sock *sk`, `PARM3 = size_t size`, [`tcp.c:1510`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510)) & `kretprobe:tcp_sendmsg`
+- **입력 경로 eBPF 훅**: `kprobe:tcp_recvmsg` ([`tcp.c:2742`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742), `PARM1 = struct sock *sk`) & **`kretprobe:tcp_recvmsg`** (`PT_REGS_RC(ctx) = int copied`, 패킷 도착 전 `sk_wait_data` [`tcp.c:2638`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2638)에서 블로킹 대기하던 서버 스레드의 지연 바인딩 및 실제 수신 바이트 수 `copied` 획득 보장)
+- **출력 경로 eBPF 훅**: `kprobe:tcp_sendmsg` (`PARM1 = struct sock *sk`, `PARM3 = size_t size`, [`tcp.c:1510`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510)) & `kretprobe:tcp_sendmsg`
 - **가시성 확보 및 판정 기준 (`Verdict`)**: **소켓 수신 버퍼(`sk_rcvbuf`) 체류 시간($`\Delta t_{\text{sock\_in}} = t_{\text{recvmsg}} - t_{\text{tcp\_rcv}}`$)**, SoftIRQ 4-Tuple ↔ 유저 `PID/TID` 바인딩(비블로킹/선도착 시 `kprobe` 진입 즉시, 블로킹 `sk_wait_data` 대기 시 `kretprobe` 복귀 즉시 바인딩) 및 **소켓 송신 버퍼(`sk_sndbuf`) → TCP/IP 스택 전달 지연($`\Delta t_{\text{sock\_out}}`$)** 검증.
 
 #### 5) `syscall` (`OSI_L5_SYSCALL_MEM = 6`) — L5 시스템콜 / 커널↔유저 메모리 복사 / 페이지 폴트 / 스토리지 Block I/O
-- **입력 경로 eBPF 훅**: `tracepoint:syscalls:sys_enter_read` + `tracepoint:skb:skb_copy_datagram_iovec` ([`skb.h:76`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L76), [`datagram.c:534`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L534)) + `kprobe:skb_copy_datagram_iter` & **`kretprobe:skb_copy_datagram_iter`** ([`datagram.c:531-537`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L531-L537), `simple_copy_to_iter` 완료 후 측정) + `kprobe:handle_mm_fault` ([`memory.c:5313`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/mm/memory.c#L5313)) + `tracepoint:kmem:mm_page_alloc` + `tracepoint:block:block_rq_insert` ([`block.h:238`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L238)) + `tracepoint:block:block_rq_issue` ([`block.h:252`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L252))
-- **출력 경로 eBPF 훅**: `tracepoint:block:block_rq_complete` ([`block.h:167`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167)) + `tracepoint:syscalls:sys_enter_write` / `sys_enter_sendto`
+- **입력 경로 eBPF 훅**: `tracepoint:syscalls:sys_enter_read` + `tracepoint:skb:skb_copy_datagram_iovec` ([`skb.h:76`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L76), [`datagram.c:534`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L534)) + `kprobe:skb_copy_datagram_iter` & **`kretprobe:skb_copy_datagram_iter`** ([`datagram.c:531-537`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L531-L537), `simple_copy_to_iter` 완료 후 측정) + `kprobe:handle_mm_fault` ([`memory.c:5313`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/mm/memory.c#L5313)) + `tracepoint:kmem:mm_page_alloc` + `tracepoint:block:block_rq_insert` ([`block.h:238`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L238)) + `tracepoint:block:block_rq_issue` ([`block.h:252`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L252))
+- **출력 경로 eBPF 훅**: `tracepoint:block:block_rq_complete` ([`block.h:167`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167)) + `tracepoint:syscalls:sys_enter_write` / `sys_enter_sendto`
 - **가시성 확보 및 판정 기준 (`Verdict`)**: 커널 소켓 버퍼에서 유저 가상 메모리(`iov_iter`)로의 실제 복사 소요 시간(`kretprobe:skb_copy_datagram_iter` - `copy_enter_ts`) 및 바이트(`copy_to_user_bytes`), 복사 도중 발생한 `aarch64` 호환 유저 메모리 **페이지 폴트(`handle_mm_fault` / `mm_page_alloc`)**, 스토리지/디스크 **블록 I/O 대기 시간(`storage_block_io_ms`)** 및 시스템콜 경계 확인.
 
 #### 6) `sched` (`OSI_L6_PRE_COMPUTE = 8`) — L6 연산장치 진입 직전 게이트 (`Pre-Compute Gate`: Futex Lock + CPU Runqueue + Core Dispatch)
-- **입력 경로 eBPF 훅**: `tracepoint:syscalls:sys_enter_futex` → `tracepoint:sched:sched_waking` ([`sched.h:170`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170)) / `sched_wakeup` ([`sched.h:178`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L178)) → **`tracepoint:sched:sched_switch` ([`sched.h:222`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L222), `args->next_pid == tid` On-CPU Dispatch 직전!)**
+- **입력 경로 eBPF 훅**: `tracepoint:syscalls:sys_enter_futex` → `tracepoint:sched:sched_waking` ([`sched.h:170`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170)) / `sched_wakeup` ([`sched.h:178`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L178)) → **`tracepoint:sched:sched_switch` ([`sched.h:222`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L222), `args->next_pid == tid` On-CPU Dispatch 직전!)**
 - **출력 경로 eBPF 훅**: `tracepoint:sched:sched_switch` (`args->prev_pid == tid`, Off-CPU 전환 시점)
 - **가시성 확보 및 판정 기준 (`Verdict`)**: ① **락/뮤텍스 대기(`lock_wait_ms`)**, ② **연산 진입 전 CPU 런큐 대기(`call_depth == 0`일 때 `runq_latency_ms = t_sched_switch - t_sched_wakeup`) 및 유저 함수 내부(`call_depth > 0`) 전체 Off-CPU Sleep+Runqueue 대기(`total_off_cpu_ns = t_sched_switch - off_cpu_enter_ts`)**, ③ **CPU 코어 마이그레이션 & 캐시 로컬리티(`prev_cpu_id -> target_cpu_id`, `CPU #0 -> CPU #2`)** 검증.
 
@@ -3898,28 +3900,28 @@ $ python3 tracer_agent.py --binary ./mock_server --port 8080 --net-layer all
 타겟 머신인 **Rocky Linux 9.8 (`5.14.0-687.10.1.el9_8.0.1.aarch64`)** 위에서는 단일 TCP 포트(`8080`)만 동작하는 것이 아니라, <strong>다양한 프로토콜(`TCP`, `UDP`, `IPv4`, `IPv6`, `ICMP`, `ARP`, `UNIX Domain Socket`, `TLS`)</strong>과 <strong>`0 ~ 65535`번 전 대역의 다양한 포트들(Well-Known `1..1023`, Registered `1024..49151`, Ephemeral `32768..65535`)</strong>이 동시에 통신합니다. 본 시스템은 이를 모두 찾아내고(`--discover-ports`) 프로토콜별·포트별로 추적합니다.
 
 #### 1) `tcp` (IPv4 & IPv6 연결 지향)
-- **해당 포트 대역 (`0 ~ 65535`)**: Well-Known (`1..1023`: `:22` sshd, `:80`/`:443` nginx, `:111` rpcbind), Registered (`1024..49151`: `:3000` Next.js, `:5432` PostgreSQL, `:6379` Redis, `:8080` Spring/C++), Ephemeral (`32768..65535`: 아웃바운드 클라이언트 포트, [`af_inet.c:1865`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/af_inet.c#L1865))
-- **검증된 커널 eBPF 훅**: `kprobe:tcp_v4_rcv` ([`tcp_ipv4.c:1945`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945)), `kprobe:tcp_v6_rcv` ([`tcp_ipv6.c:1582`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/tcp_ipv6.c#L1582)), `kprobe:tcp_recvmsg` & `kretprobe:tcp_recvmsg` ([`tcp.c:2742`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742)) ↔ `kprobe:tcp_sendmsg` & `kretprobe:tcp_sendmsg` ([`tcp.c:1510`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510)), `kprobe:__tcp_transmit_skb` ([`tcp_output.c:1238`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238))
+- **해당 포트 대역 (`0 ~ 65535`)**: Well-Known (`1..1023`: `:22` sshd, `:80`/`:443` nginx, `:111` rpcbind), Registered (`1024..49151`: `:3000` Next.js, `:5432` PostgreSQL, `:6379` Redis, `:8080` Spring/C++), Ephemeral (`32768..65535`: 아웃바운드 클라이언트 포트, [`af_inet.c:1865`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/af_inet.c#L1865))
+- **검증된 커널 eBPF 훅**: `kprobe:tcp_v4_rcv` ([`tcp_ipv4.c:1945`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945)), `kprobe:tcp_v6_rcv` ([`tcp_ipv6.c:1582`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/tcp_ipv6.c#L1582)), `kprobe:tcp_recvmsg` & `kretprobe:tcp_recvmsg` ([`tcp.c:2742`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742)) ↔ `kprobe:tcp_sendmsg` & `kretprobe:tcp_sendmsg` ([`tcp.c:1510`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510)), `kprobe:__tcp_transmit_skb` ([`tcp_output.c:1238`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238))
 - **핵심 검증 항목**: 3-Way Handshake, `sk_rcvbuf`/`sk_sndbuf` 체류 지연, 양방향 재전송(`tcp_retransmit_skb`: Ingress `dport == target_port` 및 Egress `sport == target_port` 모두 감지), 멀티 포트 서비스 체인(`:80 -> :3000 -> :8080 -> :5432`) 및 Ephemeral 포트 고갈 검증.
 
 #### 2) `udp` (IPv4 & IPv6 비연결 데이터그램)
 - **해당 포트 대역**: Well-Known (`1..1023`: `:53` DNS, `:111` rpcbind, `:123`/`:323` chronyd NTP, `:443` HTTP/3 QUIC), Dynamic/Ephemeral (`1024..65535`: `:60698` 등 동적 UDP 소켓)
-- **검증된 커널 eBPF 훅**: `kprobe:udp_rcv` ([`udp.c:2672`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L2672)), `kprobe:udp_recvmsg` & **`kretprobe:udp_recvmsg`** ([`udp.c:1868-1945`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L1868-L1945)) ↔ `kprobe:udp_sendmsg` ([`udp.c:1069`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L1069)), `tracepoint:skb:kfree_skb` ([`skb.h:24`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24))
-- **핵심 검증 항목**: 비연결(unconnected) UDP 서버 소켓은 `skc_daddr == 0`, `skc_dport == 0`이므로 **`kretprobe:udp_recvmsg`(`udp.c:1938`에서 `DECLARE_SOCKADDR(struct sockaddr_in *, sin, msg->msg_name)`가 채워진 직후) 및 `kprobe:udp_sendmsg`의 `msg->msg_name`에서 피어 주소/포트 추출(또는 `{ .daddr = 0, .dport = skc_num, .proto = IPPROTO_UDP }` 포트 단위 폴백 매칭)**, 선형 UDP SKB 복사(`copy_linear_skb`, [`udp.c:1911`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L1911)) 및 DNS(`:53`)/NTP(`:323`) 지연 검증.
+- **검증된 커널 eBPF 훅**: `kprobe:udp_rcv` ([`udp.c:2672`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L2672)), `kprobe:udp_recvmsg` & **`kretprobe:udp_recvmsg`** ([`udp.c:1868-1945`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L1868-L1945)) ↔ `kprobe:udp_sendmsg` ([`udp.c:1069`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L1069)), `tracepoint:skb:kfree_skb` ([`skb.h:24`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24))
+- **핵심 검증 항목**: 비연결(unconnected) UDP 서버 소켓은 `skc_daddr == 0`, `skc_dport == 0`이므로 **`kretprobe:udp_recvmsg`(`udp.c:1938`에서 `DECLARE_SOCKADDR(struct sockaddr_in *, sin, msg->msg_name)`가 채워진 직후) 및 `kprobe:udp_sendmsg`의 `msg->msg_name`에서 피어 주소/포트 추출(또는 `{ .daddr = 0, .dport = skc_num, .proto = IPPROTO_UDP }` 포트 단위 폴백 매칭)**, 선형 UDP SKB 복사(`copy_linear_skb`, [`udp.c:1911`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L1911)) 및 DNS(`:53`)/NTP(`:323`) 지연 검증.
 
 #### 3) `ipv4` / `ipv6` (L3 듀얼 스택)
 - **해당 주소/포트 대역**: IPv4 (`0.0.0.0:0..65535`), IPv6 (`[::]:0..65535`, IPv4-mapped `[::ffff:127.0.0.1]`)
-- **검증된 커널 eBPF 훅**: IPv4 `kprobe:ip_rcv` ([`ip_input.c:552`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552)) ↔ `kprobe:ip_output` ([`ip_output.c:426`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426)), IPv6 `kprobe:ipv6_rcv` ([`ip6_input.c:302`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/ip6_input.c#L302)) ↔ `kprobe:ip6_output` ([`ip6_output.c:220`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/ip6_output.c#L220))
-- **핵심 검증 항목**: ① `kprobe:ipv6_rcv` 진입 시점에는 `ip6_rcv_core()`([`ip6_input.c:260`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/ip6_input.c#L260)) 실행 전이므로 `trans_off = net_off + sizeof(struct ipv6hdr)`(`+40`)로 L4 헤더 오프셋 산출, ② 순수 IPv6 소켓(`skc_family == AF_INET6 && skc_daddr == 0`)에서 `sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0..3]` 및 `skc_v6_rcv_saddr.in6_u.u6_addr32[0..3]`([`sock.h:192-193`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/sock.h#L192-L193)) 32비트 XOR 폴딩, ③ 듀얼스택 IPv4-mapped IPv6 소켓(`skc_family == AF_INET6 && skc_daddr != 0`, `::ffff:a.b.c.d`)에서 `key.family = AF_INET (2)` 정규화 매칭 검증.
+- **검증된 커널 eBPF 훅**: IPv4 `kprobe:ip_rcv` ([`ip_input.c:552`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552)) ↔ `kprobe:ip_output` ([`ip_output.c:426`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426)), IPv6 `kprobe:ipv6_rcv` ([`ip6_input.c:302`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/ip6_input.c#L302)) ↔ `kprobe:ip6_output` ([`ip6_output.c:220`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/ip6_output.c#L220))
+- **핵심 검증 항목**: ① `kprobe:ipv6_rcv` 진입 시점에는 `ip6_rcv_core()`([`ip6_input.c:260`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/ip6_input.c#L260)) 실행 전이므로 `trans_off = net_off + sizeof(struct ipv6hdr)`(`+40`)로 L4 헤더 오프셋 산출, ② 순수 IPv6 소켓(`skc_family == AF_INET6 && skc_daddr == 0`)에서 `sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0..3]` 및 `skc_v6_rcv_saddr.in6_u.u6_addr32[0..3]`([`sock.h:192-193`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/sock.h#L192-L193)) 32비트 XOR 폴딩, ③ 듀얼스택 IPv4-mapped IPv6 소켓(`skc_family == AF_INET6 && skc_daddr != 0`, `::ffff:a.b.c.d`)에서 `key.family = AF_INET (2)` 정규화 매칭 검증.
 
 #### 4) `icmp` / `arp` (L2/L3 제어 프로토콜)
-- **해당 포트 인코딩**: 포트 없음 (`Port 0` 또는 ICMP `(type<<8)|code` & `un.echo.id` [`icmp.h:89-95`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/uapi/linux/icmp.h#L89-L95) 인코딩, ARP는 `struct arphdr` [`if_arp.h:144-161`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/uapi/linux/if_arp.h#L144-L161) 뒤 가변 페이로드 오프셋 `(u8 *)(arp + 1) + 6`에서 `ar_sip(4B)`, `(u8 *)(arp + 1) + 16`에서 `ar_tip(4B)` 추출 — `ar_sip`/`ar_tip`는 커널 헤더 내 `#if 0`으로 비활성화되어 있으므로 구조체 멤버 직접 참조 금지)
-- **검증된 커널 eBPF 훅**: `kprobe:icmp_rcv` ([`icmp.c:1200`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/icmp.c#L1200)), `kprobe:arp_rcv` ([`arp.c:943`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/arp.c#L943))
+- **해당 포트 인코딩**: 포트 없음 (`Port 0` 또는 ICMP `(type<<8)|code` & `un.echo.id` [`icmp.h:89-95`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/uapi/linux/icmp.h#L89-L95) 인코딩, ARP는 `struct arphdr` [`if_arp.h:144-161`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/uapi/linux/if_arp.h#L144-L161) 뒤 가변 페이로드 오프셋 `(u8 *)(arp + 1) + 6`에서 `ar_sip(4B)`, `(u8 *)(arp + 1) + 16`에서 `ar_tip(4B)` 추출 — `ar_sip`/`ar_tip`는 커널 헤더 내 `#if 0`으로 비활성화되어 있으므로 구조체 멤버 직접 참조 금지)
+- **검증된 커널 eBPF 훅**: `kprobe:icmp_rcv` ([`icmp.c:1200`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/icmp.c#L1200)), `kprobe:arp_rcv` ([`arp.c:943`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/arp.c#L943))
 - **핵심 검증 항목**: 유저 소켓을 거치지 않는 순수 커널 L2/L3 네트워크 왕복 베이스라인 지연 및 ARP 캐시 미스 지연 검증.
 
 #### 5) `unix` (`AF_UNIX` 로컬 IPC)
 - **해당 소켓 식별자**: Inode / 소켓 포인터 기반 로컬 IPC (`/run/systemd/*`, `/run/dbus/*`, `podman.sock`, `/tmp/.s.PGSQL.5432`)
-- **검증된 커널 eBPF 훅**: `kprobe:unix_stream_recvmsg` (`PARM1 = struct socket *sock`, `sk = sock->sk`, [`af_unix.c:2733`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/unix/af_unix.c#L2733)) ↔ `kprobe:unix_stream_sendmsg` (`PARM1 = struct socket *sock`, [`af_unix.c:2053`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/unix/af_unix.c#L2053))
+- **검증된 커널 eBPF 훅**: `kprobe:unix_stream_recvmsg` (`PARM1 = struct socket *sock`, `sk = sock->sk`, [`af_unix.c:2733`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/unix/af_unix.c#L2733)) ↔ `kprobe:unix_stream_sendmsg` (`PARM1 = struct socket *sock`, [`af_unix.c:2053`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/unix/af_unix.c#L2053))
 - **핵심 검증 항목**: TCP/IP 스택(L2~L4)을 우회하는 로컬 프로세스 간 메모리 직결 IPC 지연(`sock->sk` 및 `unix_sk(sk)->peer` 매핑) 및 연산장치 진입 직전(`L6`) 스케줄링 검증.
 
 #### 6) `tls` (L7 OpenSSL 암호화 경계)
@@ -3979,40 +3981,40 @@ AI 코딩/SRE 에이전트는 MCP 도구 호출(또는 CLI JSON 출력)만으로
 
 본 명세서의 모든 커널 훅, 맵 타입, 헬퍼 제약 조건, 함수 시그니처, 그리고 CO-RE 런타임 설계는 프로젝트 내 다음 <strong>3대 레퍼런스(공식 문서, 전문 서적, 그리고 실제 타겟 머신인 Rocky Linux 9.8 커널 `5.14.0-687.10.1.el9_8.0.1.aarch64` 원본 소스 코드)</strong>에 엄격히 근거합니다.
 
-1. **`docs.ebpf.io` 공식 레퍼런스 ([`references/ebpf-docs-master/docs/`](ref/local/ebpf-docs-master/docs/))**:
-   - [`BPF_PROG_TYPE_XDP.md`](ref/local/ebpf-docs-master/docs/linux/program-type/BPF_PROG_TYPE_XDP.md): `struct xdp_md` 컨텍스트(`data`, `data_end`, `data_meta`), Ingress 전용 제약, Driver 모드(`XDP_FLAGS_DRV_MODE`) 및 Generic/SKB 모드(`XDP_FLAGS_SKB_MODE`), 반환 액션(`XDP_PASS`)
-   - [`BPF_PROG_TYPE_SCHED_CLS.md`](ref/local/ebpf-docs-master/docs/linux/program-type/BPF_PROG_TYPE_SCHED_CLS.md): `tc clsact` Ingress/Egress, `direct-action`(`da`) 모드, `TC_ACT_OK`
-   - [`BPF_PROG_TYPE_KPROBE.md`](ref/local/ebpf-docs-master/docs/linux/program-type/BPF_PROG_TYPE_KPROBE.md) & [`BPF_PROG_TYPE_TRACEPOINT.md`](ref/local/ebpf-docs-master/docs/linux/program-type/BPF_PROG_TYPE_TRACEPOINT.md): `kprobe`/`kretprobe`, `uprobe`/`uretprobe`, `PT_REGS_PARM1`, `PT_REGS_IP`, `PT_REGS_RC`
-   - [`BPF_MAP_TYPE_RINGBUF.md`](ref/local/ebpf-docs-master/docs/linux/map-type/BPF_MAP_TYPE_RINGBUF.md) & [`bpf_ringbuf_reserve.md`](ref/local/ebpf-docs-master/docs/linux/helper-function/bpf_ringbuf_reserve.md): 다중 CPU 공유 MPSC 링버퍼의 전역 순서 보장 및 Reserve/Submit 프로토콜
-   - [`BPF_MAP_TYPE_LRU_HASH.md`](ref/local/ebpf-docs-master/docs/linux/map-type/BPF_MAP_TYPE_LRU_HASH.md): 커널 자동 LRU Eviction을 통한 해시맵 고갈 방지
-   - [`bpf_get_current_pid_tgid.md`](ref/local/ebpf-docs-master/docs/linux/helper-function/bpf_get_current_pid_tgid.md): 프로그램 타입별 호출 허용 여부(커널 v6.10 미만 XDP/TC 호출 불가)
-   - [`concepts/core.md`](ref/local/ebpf-docs-master/docs/concepts/core.md) & [`ebpf-library/libbpf/index.md`](ref/local/ebpf-docs-master/docs/ebpf-library/libbpf/index.md): BPF CO-RE(Compile Once – Run Everywhere), BTF 재배치, 런타임 Clang 의존성 제거 아키텍처
-   - [`linux/concepts/verifier.md`](ref/local/ebpf-docs-master/docs/linux/concepts/verifier.md): 512바이트 BPF 스택 제한, 포인터 경계 검사, 유한 루프 제약
-2. **Brendan Gregg, *BPF 성능 분석 도구 (BPF Performance Tools)* ([`references/BPF-성능-분석-도구.pdf`](ref/local/BPF-성능-분석-도구.pdf))**:
+1. **`docs.ebpf.io` 공식 레퍼런스 ([`references/ebpf-docs-master/docs/`](../ref/local/ebpf-docs-master/docs/))**:
+   - [`BPF_PROG_TYPE_XDP.md`](../ref/local/ebpf-docs-master/docs/linux/program-type/BPF_PROG_TYPE_XDP.md): `struct xdp_md` 컨텍스트(`data`, `data_end`, `data_meta`), Ingress 전용 제약, Driver 모드(`XDP_FLAGS_DRV_MODE`) 및 Generic/SKB 모드(`XDP_FLAGS_SKB_MODE`), 반환 액션(`XDP_PASS`)
+   - [`BPF_PROG_TYPE_SCHED_CLS.md`](../ref/local/ebpf-docs-master/docs/linux/program-type/BPF_PROG_TYPE_SCHED_CLS.md): `tc clsact` Ingress/Egress, `direct-action`(`da`) 모드, `TC_ACT_OK`
+   - [`BPF_PROG_TYPE_KPROBE.md`](../ref/local/ebpf-docs-master/docs/linux/program-type/BPF_PROG_TYPE_KPROBE.md) & [`BPF_PROG_TYPE_TRACEPOINT.md`](../ref/local/ebpf-docs-master/docs/linux/program-type/BPF_PROG_TYPE_TRACEPOINT.md): `kprobe`/`kretprobe`, `uprobe`/`uretprobe`, `PT_REGS_PARM1`, `PT_REGS_IP`, `PT_REGS_RC`
+   - [`BPF_MAP_TYPE_RINGBUF.md`](../ref/local/ebpf-docs-master/docs/linux/map-type/BPF_MAP_TYPE_RINGBUF.md) & [`bpf_ringbuf_reserve.md`](../ref/local/ebpf-docs-master/docs/linux/helper-function/bpf_ringbuf_reserve.md): 다중 CPU 공유 MPSC 링버퍼의 전역 순서 보장 및 Reserve/Submit 프로토콜
+   - [`BPF_MAP_TYPE_LRU_HASH.md`](../ref/local/ebpf-docs-master/docs/linux/map-type/BPF_MAP_TYPE_LRU_HASH.md): 커널 자동 LRU Eviction을 통한 해시맵 고갈 방지
+   - [`bpf_get_current_pid_tgid.md`](../ref/local/ebpf-docs-master/docs/linux/helper-function/bpf_get_current_pid_tgid.md): 프로그램 타입별 호출 허용 여부(커널 v6.10 미만 XDP/TC 호출 불가)
+   - [`concepts/core.md`](../ref/local/ebpf-docs-master/docs/concepts/core.md) & [`ebpf-library/libbpf/index.md`](../ref/local/ebpf-docs-master/docs/ebpf-library/libbpf/index.md): BPF CO-RE(Compile Once – Run Everywhere), BTF 재배치, 런타임 Clang 의존성 제거 아키텍처
+   - [`linux/concepts/verifier.md`](../ref/local/ebpf-docs-master/docs/linux/concepts/verifier.md): 512바이트 BPF 스택 제한, 포인터 경계 검사, 유한 루프 제약
+2. **Brendan Gregg, *BPF 성능 분석 도구 (BPF Performance Tools)* ([`references/BPF-성능-분석-도구.pdf`](../ref/local/BPF-성능-분석-도구.pdf))**:
    - **2장 기술 배경 (p.43–95)**: 동적 계측(`kprobe`, `uprobe`)과 정적 계측(`tracepoint`)의 선택 기준 및 오버헤드 특성
    - **6장 CPUs, 7장 메모리, 8·9장 파일/디스크 I/O & 14장 커널 (p.205–450, p.645–690)**: `sched:sched_wakeup`, `sched:sched_switch`, `sched:sched_process_fork`, `kprobe:handle_mm_fault`(`kmem:mm_page_alloc`), `block:block_rq_issue`/`block:block_rq_complete`를 이용한 연산장치(CPU 코어) 진입 직전 런큐 대기(`runqlat`), 락 경합, 페이지 폴트, 블록 I/O 추적
    - **10장 네트워킹 (p.451–556)**: 리눅스 네트워크 스택 계층도(그림 10-1), 네트워크 이벤트 근원(표 10-1), **10.1.4 흔히 저지르는 트레이싱 실수(SoftIRQ 컨텍스트에서 `PID` 참조 오류, p.458)**
    - **12장 프로그래밍 언어 (p.587–605)**: 컴파일 언어 바이너리의 `.symtab` vs `.dynsym` 구조, Stripped 바이너리 오프셋 해석, `uprobe` 선택적 부착을 통한 오버헤드 제어
-3. **타겟 머신 (Rocky Linux 9.8 `aarch64`, 커널 `5.14.0-687.10.1.el9_8.0.1.aarch64`) 원본 소스 코드 및 BTF 헤더 ([`references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/))**:
+3. **타겟 머신 (Rocky Linux 9.8 `aarch64`, 커널 `5.14.0-687.10.1.el9_8.0.1.aarch64`) 원본 소스 코드 및 BTF 헤더 ([`references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/))**:
    - **타겟 호스트 환경**: 단일 실측 UTM 가상 머신(`ebpf-wire-to-code-tracer`, 4 vCPU, 4.5 GiB RAM) 및 AWS EC2 `t4g.large` 호스트 OS인 **Rocky Linux 9.8 (Blue Onyx) `aarch64`**
    - **타겟 커널 BTF 헤더 및 `libbpf` 헤더**:
-     - [`btf-and-headers/vmlinux.h`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h): `ebpf-wire-to-code-tracer` 가상 머신의 `/sys/kernel/btf/vmlinux`에서 직접 덤프한 2.7MB CO-RE BTF 타입 정의 헤더
-     - [`btf-and-headers/bpf/`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/): 타겟 VM의 `/usr/include/bpf/` (`bpf_helpers.h`, `bpf_tracing.h` — `#define __TARGET_ARCH_arm64` 레지스터 매핑 [`bpf_tracing.h:199`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/bpf_tracing.h#L199), `bpf_core_read.h`, `bpf_endian.h`)
-     - [`btf-and-headers/kernel-aarch64-rhel.config`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/kernel-aarch64-rhel.config) & [`btf-and-headers/kernel.spec`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/kernel.spec)
-   - **타겟 커널 원본 소스 트리 ([`linux-5.14.0-687.10.1.el9_8/`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/)) 및 `/proc/kallsyms` 검증 완료된 7-Layer eBPF 훅 실제 시그니처 매핑**:
-     - **L2 Ingress/Egress**: [`include/trace/events/net.h#L71-L155`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71-L155) — `net_dev_xmit(struct sk_buff *skb, int rc, struct net_device *dev, unsigned int skb_len)` ([`net.h:71`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71)), `net_dev_queue(struct sk_buff *skb)` ([`net.h:143`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L143)), `netif_receive_skb(struct sk_buff *skb)` ([`net.h:150`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L150))
-     - **L3 IP Ingress**: [`net/ipv4/ip_input.c#L552`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552) — `int ip_rcv(struct sk_buff *skb, struct net_device *dev, struct packet_type *pt, struct net_device *orig_dev)` (`PT_REGS_PARM1 = skb`)
+     - [`btf-and-headers/vmlinux.h`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h): `ebpf-wire-to-code-tracer` 가상 머신의 `/sys/kernel/btf/vmlinux`에서 직접 덤프한 2.7MB CO-RE BTF 타입 정의 헤더
+     - [`btf-and-headers/bpf/`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/): 타겟 VM의 `/usr/include/bpf/` (`bpf_helpers.h`, `bpf_tracing.h` — `#define __TARGET_ARCH_arm64` 레지스터 매핑 [`bpf_tracing.h:199`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/bpf_tracing.h#L199), `bpf_core_read.h`, `bpf_endian.h`)
+     - [`btf-and-headers/kernel-aarch64-rhel.config`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/kernel-aarch64-rhel.config) & [`btf-and-headers/kernel.spec`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/kernel.spec)
+   - **타겟 커널 원본 소스 트리 ([`linux-5.14.0-687.10.1.el9_8/`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/)) 및 `/proc/kallsyms` 검증 완료된 7-Layer eBPF 훅 실제 시그니처 매핑**:
+     - **L2 Ingress/Egress**: [`include/trace/events/net.h#L71-L155`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71-L155) — `net_dev_xmit(struct sk_buff *skb, int rc, struct net_device *dev, unsigned int skb_len)` ([`net.h:71`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71)), `net_dev_queue(struct sk_buff *skb)` ([`net.h:143`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L143)), `netif_receive_skb(struct sk_buff *skb)` ([`net.h:150`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L150))
+     - **L3 IP Ingress**: [`net/ipv4/ip_input.c#L552`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552) — `int ip_rcv(struct sk_buff *skb, struct net_device *dev, struct packet_type *pt, struct net_device *orig_dev)` (`PT_REGS_PARM1 = skb`)
      - **L4 TCP Ingress/Egress & Drop/Retransmit**:
-       - [`net/ipv4/tcp_ipv4.c#L1945`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945) — `int tcp_v4_rcv(struct sk_buff *skb)` (`PT_REGS_PARM1 = skb`)
-       - [`net/ipv4/tcp_output.c#L1238`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238) — `static int __tcp_transmit_skb(struct sock *sk, struct sk_buff *skb, int clone_it, gfp_t gfp_mask, u32 rcv_nxt)` (**주의**: 래퍼 함수인 `tcp_transmit_skb` [`tcp_output.c:1420`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1420)는 컴파일러에 의해 인라인되어 `/proc/kallsyms`에 없으므로 반드시 실제 심볼인 <strong>`__tcp_transmit_skb`</strong>에 부착하며, `PT_REGS_PARM1 = sk`, `PT_REGS_PARM2 = skb`)
-       - [`include/trace/events/skb.h#L24-L36`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24-L36) — `TRACE_EVENT(kfree_skb, TP_PROTO(struct sk_buff *skb, void *location, enum skb_drop_reason reason, struct sock *rx_sk))` (RHEL/Rocky 9.8에 백포트된 `skb_drop_reason` 및 `rx_sk` 포함)
-     - **L4.5 Socket Queue Ingress/Egress**: [`net/ipv4/tcp.c#L2742`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742) — `int tcp_recvmsg(struct sock *sk, struct msghdr *msg, size_t len, int nonblock, int flags, int *addr_len)` (`PT_REGS_PARM1 = sk`, `PT_REGS_PARM3 = len`) 및 [`net/ipv4/tcp.c#L1510`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510) — `int tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)` (`PT_REGS_PARM1 = sk`, `PT_REGS_PARM3 = size`)
+       - [`net/ipv4/tcp_ipv4.c#L1945`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945) — `int tcp_v4_rcv(struct sk_buff *skb)` (`PT_REGS_PARM1 = skb`)
+       - [`net/ipv4/tcp_output.c#L1238`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238) — `static int __tcp_transmit_skb(struct sock *sk, struct sk_buff *skb, int clone_it, gfp_t gfp_mask, u32 rcv_nxt)` (**주의**: 래퍼 함수인 `tcp_transmit_skb` [`tcp_output.c:1420`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1420)는 컴파일러에 의해 인라인되어 `/proc/kallsyms`에 없으므로 반드시 실제 심볼인 <strong>`__tcp_transmit_skb`</strong>에 부착하며, `PT_REGS_PARM1 = sk`, `PT_REGS_PARM2 = skb`)
+       - [`include/trace/events/skb.h#L24-L36`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24-L36) — `TRACE_EVENT(kfree_skb, TP_PROTO(struct sk_buff *skb, void *location, enum skb_drop_reason reason, struct sock *rx_sk))` (RHEL/Rocky 9.8에 백포트된 `skb_drop_reason` 및 `rx_sk` 포함)
+     - **L4.5 Socket Queue Ingress/Egress**: [`net/ipv4/tcp.c#L2742`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742) — `int tcp_recvmsg(struct sock *sk, struct msghdr *msg, size_t len, int nonblock, int flags, int *addr_len)` (`PT_REGS_PARM1 = sk`, `PT_REGS_PARM3 = len`) 및 [`net/ipv4/tcp.c#L1510`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510) — `int tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)` (`PT_REGS_PARM1 = sk`, `PT_REGS_PARM3 = size`)
      - **L5 Syscall / Kernel-to-User Memory Copy / Page Fault / Block Storage I/O**:
-       - [`net/core/datagram.c#L531-L535`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L531-L535) & [`include/trace/events/skb.h#L76-L88`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L76-L88) — `skb_copy_datagram_iter(const struct sk_buff *skb, int offset, struct iov_iter *to, int len)` 내부에서 `trace_skb_copy_datagram_iovec(skb, len)` 호출
-       - [`mm/memory.c#L5313`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/mm/memory.c#L5313) & [`vmlinux.h#L118284`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L118284) — `aarch64`에는 x86 전용인 `exceptions:page_fault_user` 트레이스포인트가 없으므로 `/proc/kallsyms`에 존재하는 `vm_fault_t handle_mm_fault(struct vm_area_struct *vma, unsigned long address, unsigned int flags, struct pt_regs *regs)` (`kprobe:handle_mm_fault`) 및 `tracepoint:kmem:mm_page_alloc`을 사용
-       - [`include/trace/events/block.h#L167-L257`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167-L257) — `tracepoint:block:block_rq_complete` ([`block.h:167`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167)), `tracepoint:block:block_rq_insert` ([`block.h:238`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L238)) 및 `tracepoint:block:block_rq_issue` ([`block.h:252`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L252))
-     - **L6 Pre-Compute Scheduler Gate**: [`include/trace/events/sched.h#L170-L238`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170-L238) — `sched_waking(struct task_struct *p)` ([`sched.h:170`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170), Waker 컨텍스트 보장), `sched_wakeup(struct task_struct *p)` ([`sched.h:178`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L178), Runqueue 진입 시점) 및 `TRACE_EVENT(sched_switch, TP_PROTO(bool preempt, struct task_struct *prev, struct task_struct *next, unsigned int prev_state))` ([`sched.h:222`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L222))
-     - **L3 IP Egress**: [`net/ipv4/ip_output.c#L426`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426) — `int ip_output(struct net *net, struct sock *sk, struct sk_buff *skb)` (**주의**: `ip_rcv`와 달리 세 번째 인자인 <strong>`PT_REGS_PARM3 = skb`</strong>가 패킷 포인터임)
+       - [`net/core/datagram.c#L531-L535`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L531-L535) & [`include/trace/events/skb.h#L76-L88`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L76-L88) — `skb_copy_datagram_iter(const struct sk_buff *skb, int offset, struct iov_iter *to, int len)` 내부에서 `trace_skb_copy_datagram_iovec(skb, len)` 호출
+       - [`mm/memory.c#L5313`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/mm/memory.c#L5313) & [`vmlinux.h#L118284`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L118284) — `aarch64`에는 x86 전용인 `exceptions:page_fault_user` 트레이스포인트가 없으므로 `/proc/kallsyms`에 존재하는 `vm_fault_t handle_mm_fault(struct vm_area_struct *vma, unsigned long address, unsigned int flags, struct pt_regs *regs)` (`kprobe:handle_mm_fault`) 및 `tracepoint:kmem:mm_page_alloc`을 사용
+       - [`include/trace/events/block.h#L167-L257`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167-L257) — `tracepoint:block:block_rq_complete` ([`block.h:167`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167)), `tracepoint:block:block_rq_insert` ([`block.h:238`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L238)) 및 `tracepoint:block:block_rq_issue` ([`block.h:252`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L252))
+     - **L6 Pre-Compute Scheduler Gate**: [`include/trace/events/sched.h#L170-L238`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170-L238) — `sched_waking(struct task_struct *p)` ([`sched.h:170`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170), Waker 컨텍스트 보장), `sched_wakeup(struct task_struct *p)` ([`sched.h:178`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L178), Runqueue 진입 시점) 및 `TRACE_EVENT(sched_switch, TP_PROTO(bool preempt, struct task_struct *prev, struct task_struct *next, unsigned int prev_state))` ([`sched.h:222`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L222))
+     - **L3 IP Egress**: [`net/ipv4/ip_output.c#L426`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426) — `int ip_output(struct net *net, struct sock *sk, struct sk_buff *skb)` (**주의**: `ip_rcv`와 달리 세 번째 인자인 <strong>`PT_REGS_PARM3 = skb`</strong>가 패킷 포인터임)
 
 ---
 
@@ -4128,7 +4130,7 @@ Provide an absolute production-ready, highly commented, and clean codebase compr
 #### 3. 다중 코어 이벤트 순서 역전 및 해시맵 고갈
 - **초기 프롬프트의 한계점**: 일반 해시맵(`BPF_HASH`) 사용 시 비정상 연결 종료 시 엔트리가 영구 잔류하여 맵이 고갈됩니다.
 - **레퍼런스 근거**: `BPF_MAP_TYPE_RINGBUF.md` (전 CPU 공유 MPSC 링버퍼만이 전역 시간 순서를 보장) 및 `BPF_MAP_TYPE_LRU_HASH.md`.
-- **고도화된 아키텍처 해법**: [progs/kray_abi.h](../progs/kray_abi.h#L329-L400)의 총 **24개 BPF 맵** 중 12종 상태 맵(`ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `sock_req_map`, `sock_role_map`, `req_exemplar_map`)을 모두 `BPF_LRU_HASH`로 선언하고, `DRAFT-3` 상시 관측 맵 6종(`always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`)으로 커널 내 `O(1)` L2~L7 `log2` 히스토그램 및 꼬리 지연 Exemplar 게이팅을 수행합니다. 이벤트 스트리밍은 `BPF_RINGBUF_OUTPUT(events, 1 << 10)`(`kray_bpf_core_compat.h`에서 `(1 << 10) * 4096 = 4 MiB` 기본값으로 전개, `--ringbuf-mb` 옵션 제어 및 `s_cgroup_low_headroom` 시 `<= 2 MiB` 자동 축소)을 사용하며 `ringbuf_reserve()` 실패 시 `drop_cnt_map`을 원자적으로 증가시킵니다.
+- **고도화된 아키텍처 해법**: [progs/kray_abi.h](../progs/kray_abi.h#L279-L371)의 총 **24개 BPF 맵** 중 12종 상태 맵(`ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`, `ipv6_addr_map`, `req_meta_map`, `flow_meta_map`, `sock_req_map`, `sock_role_map`, `req_exemplar_map`)을 모두 `BPF_LRU_HASH`로 선언하고, `DRAFT-3` 상시 관측 맵 6종(`always_on_cfg_map`, `always_on_stats_map`, `layer_hist_map`, `req_exemplar_map`, `zero_exemplar_map`, `always_on_scratch_map`)으로 커널 내 `O(1)` L2~L7 `log2` 히스토그램 및 꼬리 지연 Exemplar 게이팅을 수행합니다. 이벤트 스트리밍은 `BPF_RINGBUF_OUTPUT(events, 1 << 10)`(`kray_bpf_core_compat.h`에서 `(1 << 10) * 4096 = 4 MiB` 기본값으로 전개, `--ringbuf-mb` 옵션 제어 및 `s_cgroup_low_headroom` 시 `<= 2 MiB` 자동 축소)을 사용하며 `ringbuf_reserve()` 실패 시 `drop_cnt_map`을 원자적으로 증가시킵니다.
 
 #### 4. C 구조체 암묵적 패딩 및 512B 스택 한계
 - **초기 프롬프트의 한계점**: 초기 `struct kray_event_t`가 42바이트로 끝나 컴파일러가 암묵적 패딩을 삽입하여 `ctypes` 매핑 시 오프셋 불일치가 발생하며, `tid_ctx_t`(`>400B`)를 BPF 스택에 선언하면 512바이트 한계를 초과합니다.
@@ -4136,7 +4138,7 @@ Provide an absolute production-ready, highly commented, and clean codebase compr
 - **고도화된 아키텍처 해법**: 64바이트 고정 크기 `struct __attribute__((packed)) kray_event_t`를 `ringbuf_reserve()` 포인터에 직접 기록하고, `tid_ctx_t` 초기화는 `BPF_PERCPU_ARRAY(zero_ctx_map, struct tid_ctx_t, 1)` 스크래치 버퍼를 사용하여 스택 소모를 0바이트로 제거합니다.
 
 #### 5. 스레드 풀(Thread Pool) 컨텍스트 단절 및 SMP 원격 Wakeup 함정
-- **초기 프롬프트의 한계점**: `sched_process_fork`만 언급되어 있으나 현대 서버는 워커 스레드 풀(`futex`/`pthread_cond_signal`)을 사용하며, 멀티코어(SMP)에서 `sched_wakeup`은 타겟 CPU IPI 컨텍스트에서 실행될 수 있고 워커가 이미 `TASK_RUNNING`일 때는 `sched_waking`과 `FUTEX_WAKE` 시스콜조차 생략될 수 있습니다([`sched.h:167-180`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L167-L180)).
+- **초기 프롬프트의 한계점**: `sched_process_fork`만 언급되어 있으나 현대 서버는 워커 스레드 풀(`futex`/`pthread_cond_signal`)을 사용하며, 멀티코어(SMP)에서 `sched_wakeup`은 타겟 CPU IPI 컨텍스트에서 실행될 수 있고 워커가 이미 `TASK_RUNNING`일 때는 `sched_waking`과 `FUTEX_WAKE` 시스콜조차 생략될 수 있습니다([`sched.h:167-180`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L167-L180)).
 - **레퍼런스 근거**: *BPF 성능 분석 도구* 6장 & 14장 및 `sched.h:170`.
 - **고도화된 아키텍처 해법**: Tier 1 `tracepoint:sched:sched_waking`(`args->pid`) 직접 전파 + Tier 2 `kprobe__tcp_recvmsg` 및 `sys_enter_futex`에서 게시하는 **64-슬롯 FIFO `pending_handoff_map[tgid]` (`HANDOFF_RING_SIZE = 64`)** 결합으로 동시 요청 및 `TASK_RUNNING` 스핀 워커까지 100% 핸드오프를 추적합니다.
 
@@ -4252,7 +4254,7 @@ flowchart TB
 - **발굴된 설계 결함**: 기존 설계는 오직 `sched_waking`/`sched_wakeup` 커널 트레이스포인트에만 의존하여 `TID A -> TID B`로 `req_id`를 전달했습니다. 그러나 멀티코어 환경에서 워커 스레드(`TID B`)가 이전 작업을 막 끝내고 아직 Sleep(`futex_wait`)에 들어가기 직전(`TASK_RUNNING`)에 I/O 스레드(`TID A`)가 큐에 작업을 넣고 `notify_one()`을 호출하면 커널 `sched_waking`/`sched_wakeup`이 아예 호출되지 않습니다. 심지어 `glibc`의 `pthread_cond_signal` 구현은 대기 중인 스레드 수(`__wrefs`)가 0이면 유저 공간에서 즉시 반환하므로 `sys_enter_futex(FUTEX_WAKE)`조차 호출되지 않을 수 있습니다! 또한 프로세스(`tgid`)당 단일 슬롯만 두면 동시 요청(`req_id #1`, `req_id #2`, `TEST-03`) 도착 시 후속 요청이 선행 요청의 핸드오프 상태를 덮어씁니다.
 - **방치 시 런타임 장애**: 고부하 또는 연속 요청 시 워커 스레드(`TID B`)가 `sched_wakeup`과 `futex` 시스템콜을 모두 거치지 않고 곧바로 큐에서 작업을 꺼내 `execute_storage_query()`를 실행하므로, Layer 4(워커 스레드)와 Layer 5/6(응답 송신) 전체가 트레이스에서 통째로 증발하거나(`TEST-04` 실패), 동시 다중 요청 간 `req_id`가 교차 오염됩니다(`TEST-03` 실패).
 - **아키텍처 재설계 해결책**:
-  - **Tier 1 (Sleeping Worker)**: SMP 원격 CPU에서도 Waker 컨텍스트가 보장되는 `sched_waking`([`sched.h:170`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170))에서 `args->pid`를 사용해 `active_ctx_map[target_tid]`로 즉시 상속하고 해당 `req_id`의 `pending_handoff_map` 슬롯을 `claimed = 1`로 마킹합니다.
+  - **Tier 1 (Sleeping Worker)**: SMP 원격 CPU에서도 Waker 컨텍스트가 보장되는 `sched_waking`([`sched.h:170`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170))에서 `args->pid`를 사용해 `active_ctx_map[target_tid]`로 즉시 상속하고 해당 `req_id`의 `pending_handoff_map` 슬롯을 `claimed = 1`로 마킹합니다.
   - **Tier 2 (Multi-Request Safe 64-Slot Ring `pending_handoff_map` & Early Publication)**: `BPF_LRU_HASH(pending_handoff_map, u32 /* tgid */, struct handoff_ring_t, 1024)`를 도입하여 프로세스별 64-슬롯 링버퍼(`slots[HANDOFF_RING_SIZE]`, `HANDOFF_RING_SIZE = 64`, `write_idx`, `read_idx`)를 유지합니다. `glibc` 유저 공간 Fastpath로 인해 `sys_enter_futex(FUTEX_WAKE)`가 생략되는 경우까지 100% 방어하기 위해, 디스패처 스레드(`TID A`)가 `kprobe__tcp_recvmsg`에서 `req_id`를 바인딩할 때 곧바로 `ring->slots[w_idx & HANDOFF_RING_MASK]`에 `{req_id, wakeup_ts=now, waker_tid=tid, claimed=0}`을 선행 게시(`write_idx++`)하고 이후 `sys_enter_futex`(`FUTEX_WAKE=1`, `FUTEX_REQUEUE=3`, `FUTEX_CMP_REQUEUE=4`, `FUTEX_WAKE_OP=5`, `FUTEX_UNLOCK_PI=7`, `FUTEX_WAKE_BITSET=10`, `FUTEX_CMP_REQUEUE_PI=12`) 호출 시 `wakeup_ts`를 최신화합니다. 동일 프로세스(`tgid`) 내 다른 워커 스레드(`tid != waker_tid`)가 아직 `req_id`가 없는 상태에서 `sys_exit_futex` 또는 첫 `uprobe`에 진입하면 `claim_handoff_slot()`이 `ring->slots[cur & HANDOFF_RING_MASK]`(`claimed == 0`)을 FIFO 순서로 인계받아 동시 요청 덮어쓰기나 Fastpath 누락 없이 `FLAG_THREAD_HANDOFF` 및 `parent_tid = waker_tid`를 100% 보장합니다.
 
 ### Iteration 4 — 동일 호스트 루프백(`lo`, `127.0.0.1`) 환경에서 클라이언트(`curl`)와 서버(`mock_server`) 소켓 이벤트 충돌 결함
@@ -4265,7 +4267,7 @@ flowchart TB
     3. **Egress Wire (`__tcp_transmit_skb`/`ip_output`)**: 반드시 **`sport == target_port`** 인 패킷만 Egress 응답으로 추적합니다.
 
 ### Iteration 5 — `kprobe:ip_rcv` 진입 시점의 미초기화 `skb->transport_header` 참조 결함 및 `net_dev_xmit` 해제 후 포인터 역참조 결함
-- **발굴된 설계 결함**: Rocky 9.8 커널 [`net/ipv4/ip_input.c:552`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552)의 `ip_rcv()` 진입 시점에는 아직 `ip_rcv_core()` 및 `skb_set_transport_header()`가 실행되기 전이므로 `skb->transport_header`가 L4 TCP 헤더를 가리키지 않습니다. 또한 Egress `net_dev_xmit`([`net.h:71`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71))는 드라이버 송신(`ndo_start_xmit`) 직후 호출되어 `skb->head`가 이미 해제(free)되었을 수 있습니다.
+- **발굴된 설계 결함**: Rocky 9.8 커널 [`net/ipv4/ip_input.c:552`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552)의 `ip_rcv()` 진입 시점에는 아직 `ip_rcv_core()` 및 `skb_set_transport_header()`가 실행되기 전이므로 `skb->transport_header`가 L4 TCP 헤더를 가리키지 않습니다. 또한 Egress `net_dev_xmit`([`net.h:71`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71))는 드라이버 송신(`ndo_start_xmit`) 직후 호출되어 `skb->head`가 이미 해제(free)되었을 수 있습니다.
 - **방치 시 런타임 장애**: `kprobe:ip_rcv`에서 `skb->head + skb->transport_header`로 TCP 포트를 읽으면 쓰레기 값이 읽혀 `ingress_flow_map` 조회가 **100% 실패**하고 L3(`OSI_L3_IP`) 계층 이벤트가 전부 유실됩니다.
 - **아키텍처 재설계 해결책**:
   - **`kprobe:ip_rcv` L4 오프셋 직접 산출 규칙**: `kprobe:ip_rcv`에서는 절대 `skb->transport_header`를 쓰지 않고, **`u16 net_off = skb->network_header;`** 로 IP 헤더를 먼저 읽은 뒤 **`u16 trans_off = net_off + ((iph.ihl & 0x0f) * 4);`** 수식으로 `skb->head + trans_off`에서 TCP/UDP 포트를 정확히 추출합니다.
@@ -4286,7 +4288,7 @@ flowchart TB
   - `parent_tid`는 전 계층에서 오직 `waker_tid` 보존에만 사용합니다. 유저 함수 실행 도중(`call_depth > 0`) 발생하는 모든 Off-CPU 구간(`sched_switch`에서 `args->prev_pid == tid`로 빠져나간 뒤 `args->next_pid == tid`로 복귀할 때의 `now - ctx->off_cpu_enter_ts` 및 `block_rq_complete`의 `now - bio->issue_ts`)마다 즉시 `layer_type = LAYER_USER_ENTRY (3)`, `call_depth = OSI_L6_PRE_COMPUTE (8)`(또는 `OSI_L5_SYSCALL_MEM (6)`) 이벤트를 방출하여, 유저 영역(`tracer_agent.py`)이 함수의 `[t_entry, t_return]` 구간 내에 발생한 직접 대기 이벤트들의 합(`fn_off_cpu_ns`)을 `total_fn_duration_ns`에서 차감함으로써 `pure_on_cpu_compute_ms`와 `off_cpu_io_wait_ms`를 100% 무손실로 분리합니다.
 
 ### Iteration 8 — 타겟 커널(`5.14.0-687.10.1.el9_8.0.1.aarch64`) 심볼/트레이스포인트 필드 불일치, `kfree_skb` 정상 해제 오탐, `tcp_retransmit_skb` 이중 엔디안 변환 및 512B BPF 스택 초과 결함
-- **발굴된 설계 결함**: ① `tcp_transmit_skb`는 인라인되어 `/proc/kallsyms`에 없으며, `exceptions:page_fault_user`는 x86 전용입니다. ② `tracepoint:skb:kfree_skb`([`skb.h:24`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24), [`dropreason-core.h:129`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/dropreason-core.h#L129))는 정상 소비(`SKB_CONSUMED = 1`)나 미지정(`SKB_DROP_REASON_NOT_SPECIFIED = 2`) 시에도 호출될 수 있어 무조건 드롭으로 집계하면 정상 패킷도 드롭(`skb_drops > 0`)으로 오탐됩니다. ③ `tracepoint:tcp:tcp_retransmit_skb`([`tcp.h:49-57`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/tcp.h#L49-L57))는 커널 `TP_fast_assign` 내부에서 이미 `ntohs()`를 수행해 `args->sport`/`args->dport`를 호스트 바이트 오더로 저장하며 `args->saddr`/`daddr`는 `u8[4]` 배열입니다. ④ `tracepoint:block:block_rq_complete`([`block.h:124`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L124))에는 `args->bytes` 필드가 없고 `args->nr_sector`만 존재하며, `sched_process_fork`([`sched.h:378`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L378))는 `args->parent_pid`/`args->child_pid` 필드를 노출합니다. ⑤ `sizeof(struct tid_ctx_t) > 400B`를 BPF 스택에 선언하면 512B 한계를 즉시 초과합니다.
+- **발굴된 설계 결함**: ① `tcp_transmit_skb`는 인라인되어 `/proc/kallsyms`에 없으며, `exceptions:page_fault_user`는 x86 전용입니다. ② `tracepoint:skb:kfree_skb`([`skb.h:24`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24), [`dropreason-core.h:129`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/dropreason-core.h#L129))는 정상 소비(`SKB_CONSUMED = 1`)나 미지정(`SKB_DROP_REASON_NOT_SPECIFIED = 2`) 시에도 호출될 수 있어 무조건 드롭으로 집계하면 정상 패킷도 드롭(`skb_drops > 0`)으로 오탐됩니다. ③ `tracepoint:tcp:tcp_retransmit_skb`([`tcp.h:49-57`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/tcp.h#L49-L57))는 커널 `TP_fast_assign` 내부에서 이미 `ntohs()`를 수행해 `args->sport`/`args->dport`를 호스트 바이트 오더로 저장하며 `args->saddr`/`daddr`는 `u8[4]` 배열입니다. ④ `tracepoint:block:block_rq_complete`([`block.h:124`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L124))에는 `args->bytes` 필드가 없고 `args->nr_sector`만 존재하며, `sched_process_fork`([`sched.h:378`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L378))는 `args->parent_pid`/`args->child_pid` 필드를 노출합니다. ⑤ `sizeof(struct tid_ctx_t) > 400B`를 BPF 스택에 선언하면 512B 한계를 즉시 초과합니다.
 - **방치 시 런타임 장애**: BPF 로드 실패, Verifier 512B 스택 초과, 트레이스포인트 구조체 멤버 컴파일 에러, 또는 정상 요청에서 `skb_drops > 0` 오탐으로 인한 `TEST-12` 실패가 발생합니다.
 - **아키텍처 재설계 해결책**:
   - 실제 커널 심볼(`__tcp_transmit_skb`, `handle_mm_fault`, `skb_copy_datagram_iovec`, `ip_output` `PARM3=skb`, `unix_stream_recvmsg` `PARM1=sock->sk` 및 `unix_sk(sk)->peer` 정규화)로 정확히 매핑합니다.
@@ -4449,15 +4451,15 @@ assert ctypes.sizeof(KrayEvent) == 64
 ### 3.2.1 Dual-Mode 설정 메커니즘, Rocky 9.8 `aarch64` CO-RE 가드 & Universal Symbol Auto-Resolver
 1. **컴파일 타임 기본값 토큰 + 런타임 Hot-Reload**: `__TARGET_PID__`, `__TARGET_PORT__`, `__NET_IFACE__`를 기본 상수로 정의하되, 커널 함수 진입 시 `runtime_config_map[0]`을 먼저 조회하여 `cfg->target_pid != 0` 또는 `cfg->target_port != 0`이면 **재컴파일 없이 맵의 동적 설정값을 우선 사용**합니다 (`target_port == 0`인 Wildcard 모드일 때는 포트(`0~65535`) 전체 트래픽 허용).
 2. **Rocky Linux 9.8 (`5.14.0-687.10.1.el9_8.0.1.aarch64`) BTF & BPF CO-RE 호환 설계**:
-   - `#ifdef KRAY_BPF_CORE` 분기를 통해 레퍼런스 디렉토리에 다운로드된 [`references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h) 및 [`bpf/bpf_tracing.h`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/bpf_tracing.h), [`bpf/bpf_core_read.h`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/bpf_core_read.h) 환경과 **BCC Python 환경** 양쪽에서 모두 컴파일 가능하도록 매크로 추상화 레이어를 제공합니다. 특히 시스템콜 트레이스포인트(`sys_enter_futex`, `sys_enter_read`, `sys_enter_write`)의 경우 [`vmlinux.h:119889`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L119889)에 정의된 CO-RE 구조체는 `struct trace_event_raw_sys_enter { unsigned short common_type; ... long int id; long unsigned int args[6]; };` 형태이므로 **`#ifdef KRAY_BPF_CORE`에서는 `(u32)ctx->args[1] & 0x7f`, BCC `TRACEPOINT_PROBE(syscalls, sys_enter_futex)`에서는 `(u32)args->op & 0x7f`** 로 접근하도록 이중 호환 매크로를 제공합니다.
-   - 타겟 아키텍처인 `aarch64`의 `struct user_pt_regs` 레지스터(`regs[0..7]`) 매핑을 위해 `#if defined(__aarch64__) || !defined(__x86_64__)`일 때 **`#define __TARGET_ARCH_arm64`** (x86_64 호스트 폴백 시 `#define __TARGET_ARCH_x86`)를 명시합니다 ([`bpf_tracing.h:199-224`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/bpf_tracing.h#L199-L224) 근거).
+   - `#ifdef KRAY_BPF_CORE` 분기를 통해 레퍼런스 디렉토리에 다운로드된 [`references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h) 및 [`bpf/bpf_tracing.h`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/bpf_tracing.h), [`bpf/bpf_core_read.h`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/bpf_core_read.h) 환경과 **BCC Python 환경** 양쪽에서 모두 컴파일 가능하도록 매크로 추상화 레이어를 제공합니다. 특히 시스템콜 트레이스포인트(`sys_enter_futex`, `sys_enter_read`, `sys_enter_write`)의 경우 [`vmlinux.h:119889`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L119889)에 정의된 CO-RE 구조체는 `struct trace_event_raw_sys_enter { unsigned short common_type; ... long int id; long unsigned int args[6]; };` 형태이므로 **`#ifdef KRAY_BPF_CORE`에서는 `(u32)ctx->args[1] & 0x7f`, BCC `TRACEPOINT_PROBE(syscalls, sys_enter_futex)`에서는 `(u32)args->op & 0x7f`** 로 접근하도록 이중 호환 매크로를 제공합니다.
+   - 타겟 아키텍처인 `aarch64`의 `struct user_pt_regs` 레지스터(`regs[0..7]`) 매핑을 위해 `#if defined(__aarch64__) || !defined(__x86_64__)`일 때 **`#define __TARGET_ARCH_arm64`** (x86_64 호스트 폴백 시 `#define __TARGET_ARCH_x86`)를 명시합니다 ([`bpf_tracing.h:199-224`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/bpf/bpf_tracing.h#L199-L224) 근거).
 3. **범용 런타임 심볼 자동 해석기 (Universal Runtime Symbol Auto-Resolver) & 플러그형 프로토콜 어댑터**:
    - 유저 영역(`tracer_agent.py`) 초기화 시 `/proc/kallsyms` 및 `/sys/kernel/tracing/events`를 스캔하여, Rocky 9.8(`5.14.0-687.10.1.el9_8.0.1.aarch64`)뿐만 아니라 타 배포판/커널 버전에서도 훅이 100% 안전하게 부착되도록 자동 바인딩합니다:
      - **L4 TCP 송신 훅**: `/proc/kallsyms`에 `__tcp_transmit_skb`가 존재하면 우선 부착(Rocky 9.8 기본)하고, 없을 경우 `tcp_transmit_skb`로 자동 폴백.
      - **L5 페이지 폴트 훅**: `/sys/kernel/tracing/events/exceptions/page_fault_user`가 존재하면 Tracepoint로 부착(`x86_64`)하고, 없을 경우 `kprobe:handle_mm_fault`로 자동 부착(`aarch64` Rocky 9.8 기본).
      - **가변 프로토콜 어댑터(`--proto`)**: `TCP`(`tcp_v4_rcv`/`tcp_v6_rcv`/`tcp_recvmsg`+`kretprobe`/`tcp_sendmsg`+`kretprobe`), `UDP`(`udp_rcv`/`udp_recvmsg`+`kretprobe`/`udp_sendmsg`), `IPv4`(`ip_rcv`/`ip_output`), `IPv6`(`ipv6_rcv`/`ip6_output`), `ICMP`(`icmp_rcv`), `ARP`(`arp_rcv`), `UNIX`(`unix_stream_recvmsg`/`unix_stream_sendmsg`), `TLS`(`uprobe:libssl.so:SSL_read`/`SSL_write`) 어댑터를 선택적/통합적으로 부착하고, 모든 프로토콜 이벤트를 동일한 불변 코어(`L5 -> L6 Pre-Compute Gate -> L7 ALU`)로 합류시킵니다.
 
-### 3.2.2 eBPF 맵 아키텍처 (총 24개 BPF 맵: `BPF_LRU_HASH` 12종, `BPF_ARRAY` 4종, `BPF_PERCPU_ARRAY` 7종, `BPF_RINGBUF_OUTPUT` 1종 — [progs/kray_abi.h](../progs/kray_abi.h#L329-L400))
+### 3.2.2 eBPF 맵 아키텍처 (총 24개 BPF 맵: `BPF_LRU_HASH` 12종, `BPF_ARRAY` 4종, `BPF_PERCPU_ARRAY` 7종, `BPF_RINGBUF_OUTPUT` 1종 — [progs/kray_abi.h](../progs/kray_abi.h#L279-L371))
 ```c
 #define MAX_CALL_DEPTH 16
 
@@ -4583,45 +4585,45 @@ BPF_ARRAY(drop_cnt_map, u64, 1);
 ### 3.2.3 6개 매크로 Layer 및 7대 세부 계층별 필수 커널 훅 명세 (Rocky Linux 9.8 `5.14.0-687.10.1.el9_8.0.1.aarch64` 기준)
 
 #### Layer 1 — `INGRESS_NIC` (`OSI_L2_DATALINK = 2`, NAPI SoftIRQ 컨텍스트)
-- **부착 커널 훅**: `xdp_ingress_filter` (`BPF_PROG_TYPE_XDP`) + `tracepoint:net:netif_receive_skb` ([`net.h:150`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L150))
+- **부착 커널 훅**: `xdp_ingress_filter` (`BPF_PROG_TYPE_XDP`) + `tracepoint:net:netif_receive_skb` ([`net.h:150`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L150))
 - **핵심 수행 로직 및 Verifier 안전 규칙**:
   - `void *data = (void *)(long)ctx->data; void *data_end = (void *)(long)ctx->data_end;`에서 `ethhdr` → `iphdr`(가변 헤더 길이 `ihl * 4` 검증) → `tcphdr` 순차 파싱 시 매 단계 `if ((void *)(hdr + 1) > data_end) return XDP_PASS;`를 강제합니다.
   - **[Loopback Server-Role Direction Guard]**: `u16 dport = bpf_ntohs(tcp->dest); u16 sport = bpf_ntohs(tcp->source);`에서 `target_port != 0`일 때 반드시 **`dport == target_port`** 인 서버 수신 패킷만 통과시킵니다 (`sport == target_port`인 루프백 응답 반사 패킷은 Ingress에서 즉시 `return XDP_PASS;`).
   - **[Payload-Gated `req_id` Minting]**: `u16 tcp_payload_len = bpf_ntohs(iph->tot_len) - (iph->ihl * 4) - (tcp->doff * 4);`를 계산하여, 기존 `ingress_flow_map[key]`에 아직 소비되지 않은(`consumed == 0`) `req_id`가 존재하고 현재 패킷이 `tcp_payload_len == 0`인 순수 제어 패킷(`ACK`)이면 기존 `req_id`를 덮어쓰지 않고 보존합니다.
-  - **[`tracepoint:net:netif_receive_skb`의 미초기화 `skb->network_header` 회피(`skb->data` 직접 읽기) 및 양방향(Bidirectional) L2 중복 방출 방지 가드]**: 커널 [`net/core/dev.c:5606-5626`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/dev.c#L5606-L5626)의 `__netif_receive_skb_core()`를 확인하면, `trace_netif_receive_skb(skb)`(line 5606)는 **`skb_reset_network_header(skb)`(line 5610)가 호출되기 직전**에 실행되며, 또한 **Generic XDP인 `do_xdp_generic()`(line 5626)보다도 먼저 실행**됩니다! 따라서 ① `netif_receive_skb`에서는 아직 리셋되지 않은 `skb->network_header` 대신 이미 `eth_type_trans()`가 L2 이더넷 헤더를 벗겨낸 **`skb->data` 포인터(`unsigned char *data = NULL; bpf_probe_read_kernel(&data, sizeof(data), &skb->data);`)에서 직접 L3 `struct iphdr`를 읽어야** 하며, ② Native Driver XDP(`XDP_FLAGS_DRV_MODE`)에서는 `xdp_ingress_filter` → `netif_receive_skb` 순으로 실행되는 반면 Generic XDP(`XDP_FLAGS_SKB_MODE`, `lo`/`veth`)에서는 `netif_receive_skb` → `xdp_ingress_filter` 순으로 실행되므로, **`xdp_ingress_filter`와 `tracepoint:net:netif_receive_skb` 양쪽 모두에서 `state->xdp_ts != 0 && state->consumed == 0`이면 중복 `LAYER_INGRESS_NIC` 이벤트를 방출하지 않도록 양방향 중복 방지 가드**를 적용합니다.
+  - **[`tracepoint:net:netif_receive_skb`의 미초기화 `skb->network_header` 회피(`skb->data` 직접 읽기) 및 양방향(Bidirectional) L2 중복 방출 방지 가드]**: 커널 [`net/core/dev.c:5606-5626`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/dev.c#L5606-L5626)의 `__netif_receive_skb_core()`를 확인하면, `trace_netif_receive_skb(skb)`(line 5606)는 **`skb_reset_network_header(skb)`(line 5610)가 호출되기 직전**에 실행되며, 또한 **Generic XDP인 `do_xdp_generic()`(line 5626)보다도 먼저 실행**됩니다! 따라서 ① `netif_receive_skb`에서는 아직 리셋되지 않은 `skb->network_header` 대신 이미 `eth_type_trans()`가 L2 이더넷 헤더를 벗겨낸 **`skb->data` 포인터(`unsigned char *data = NULL; bpf_probe_read_kernel(&data, sizeof(data), &skb->data);`)에서 직접 L3 `struct iphdr`를 읽어야** 하며, ② Native Driver XDP(`XDP_FLAGS_DRV_MODE`)에서는 `xdp_ingress_filter` → `netif_receive_skb` 순으로 실행되는 반면 Generic XDP(`XDP_FLAGS_SKB_MODE`, `lo`/`veth`)에서는 `netif_receive_skb` → `xdp_ingress_filter` 순으로 실행되므로, **`xdp_ingress_filter`와 `tracepoint:net:netif_receive_skb` 양쪽 모두에서 `state->xdp_ts != 0 && state->consumed == 0`이면 중복 `LAYER_INGRESS_NIC` 이벤트를 방출하지 않도록 양방향 중복 방지 가드**를 적용합니다.
   - `layer_type = LAYER_INGRESS_NIC (1)`, `call_depth = OSI_L2_DATALINK (2)`로 설정하여 이벤트를 방출합니다 (`bpf_get_current_pid_tgid()` 호출 금지, 반환값은 항상 `XDP_PASS`).
 
 #### Layer 2 — `KERNEL_NET` (`OSI_L3_IP = 3` & `OSI_L4_TCP = 4`, SoftIRQ 컨텍스트)
-- **부착 커널 훅**: `kprobe__ip_rcv` ([`ip_input.c:552`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552)), `kprobe__tcp_v4_rcv` ([`tcp_ipv4.c:1945`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945)), `tracepoint:tcp:tcp_retransmit_skb` ([`tcp.h:35`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/tcp.h#L35)), `tracepoint:skb:kfree_skb` ([`skb.h:24`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24))
+- **부착 커널 훅**: `kprobe__ip_rcv` ([`ip_input.c:552`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_input.c#L552)), `kprobe__tcp_v4_rcv` ([`tcp_ipv4.c:1945`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_ipv4.c#L1945)), `tracepoint:tcp:tcp_retransmit_skb` ([`tcp.h:35`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/tcp.h#L35)), `tracepoint:skb:kfree_skb` ([`skb.h:24`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L24))
 - **핵심 수행 로직 및 오프셋·엔디안 산출 규칙**:
-  - **L3 (`kprobe__ip_rcv` / `kprobe__ipv6_rcv`) — [`bpf_probe_read_kernel` 강제 및 미초기화 `skb->transport_header` 사용 금지]**: `BPF_PROG_TYPE_KPROBE`에서는 `skb->head`가 비신뢰 커널 포인터이므로 직접 역참조 시 Verifier가 거부(`R1 invalid mem access 'scalar'`)합니다. 반드시 `unsigned char *head = NULL; u16 net_off = 0; bpf_probe_read_kernel(&head, sizeof(head), &skb->head); bpf_probe_read_kernel(&net_off, sizeof(net_off), &skb->network_header);` 후 `bpf_probe_read_kernel(&iph, sizeof(iph), head + net_off);`로 읽어야 합니다. 또한 `ip_rcv` 진입 시점에는 `skb->transport_header`가 미초기화 상태이므로 **`u16 trans_off = net_off + ((iph.ihl & 0x0f) * 4); bpf_probe_read_kernel(&tcph, sizeof(tcph), head + trans_off);`** (IPv6 `kprobe__ipv6_rcv` [`ip6_input.c:302`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/ip6_input.c#L302)에서는 `ip6_rcv_core()` 실행 전이므로 `u16 trans_off = net_off + sizeof(struct ipv6hdr);`)로 L4 포트를 추출합니다. `dport == target_port` 확인 후 `state->ip_rcv_ts = now`, `layer_type = LAYER_KERNEL_NET (2)`, `call_depth = OSI_L3_IP (3)` 이벤트를 방출합니다.
+  - **L3 (`kprobe__ip_rcv` / `kprobe__ipv6_rcv`) — [`bpf_probe_read_kernel` 강제 및 미초기화 `skb->transport_header` 사용 금지]**: `BPF_PROG_TYPE_KPROBE`에서는 `skb->head`가 비신뢰 커널 포인터이므로 직접 역참조 시 Verifier가 거부(`R1 invalid mem access 'scalar'`)합니다. 반드시 `unsigned char *head = NULL; u16 net_off = 0; bpf_probe_read_kernel(&head, sizeof(head), &skb->head); bpf_probe_read_kernel(&net_off, sizeof(net_off), &skb->network_header);` 후 `bpf_probe_read_kernel(&iph, sizeof(iph), head + net_off);`로 읽어야 합니다. 또한 `ip_rcv` 진입 시점에는 `skb->transport_header`가 미초기화 상태이므로 **`u16 trans_off = net_off + ((iph.ihl & 0x0f) * 4); bpf_probe_read_kernel(&tcph, sizeof(tcph), head + trans_off);`** (IPv6 `kprobe__ipv6_rcv` [`ip6_input.c:302`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv6/ip6_input.c#L302)에서는 `ip6_rcv_core()` 실행 전이므로 `u16 trans_off = net_off + sizeof(struct ipv6hdr);`)로 L4 포트를 추출합니다. `dport == target_port` 확인 후 `state->ip_rcv_ts = now`, `layer_type = LAYER_KERNEL_NET (2)`, `call_depth = OSI_L3_IP (3)` 이벤트를 방출합니다.
   - **L4 (`kprobe__tcp_v4_rcv`)**: `PT_REGS_PARM1(ctx) = skb`에서 `bpf_probe_read_kernel`로 헤더 추출 및 `dport == target_port` 검증 후 `ingress_flow_map.lookup(&key)`를 조회합니다(XDP 미경유 루프백 패킷이거나 이전 요청이 `consumed == 1`이고 `tcp_payload_len > 0`인 신규 요청이면 새 `req_id` 생성 및 `consumed = 0` 초기화). `duration_ns = now - state->ip_rcv_ts`, `state->tcp_rcv_ts = now`, `layer_type = LAYER_KERNEL_NET (2)`, `call_depth = OSI_L4_TCP (4)` 이벤트를 방출합니다.
   - **TCP 양방향 재전송 (`tracepoint:tcp:tcp_retransmit_skb`) & 패킷 드롭 (`tracepoint:skb:kfree_skb`) 3단계 플로우 조회**:
-    - [`include/trace/events/tcp.h:47-48`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/tcp.h#L47-L48)에서 `args->sport`와 `args->dport`는 커널이 이미 `ntohs()`를 적용한 **호스트 바이트 오더**이므로 절대 `bpf_ntohs()`를 중복 호출하지 않으며, IPv4 주소는 `*(__be32 *)args->saddr` / `*(__be32 *)args->daddr`로 읽습니다. 특히 서버가 응답 세그먼트를 재전송할 때는 `args->sport == target_port`(`egress_flow_map`)이고 클라이언트 요청 재전송일 때는 `args->dport == target_port`(`ingress_flow_map`)이므로 **양방향(`dport == target_port` → `ingress_flow_map`, `sport == target_port` → `egress_flow_map`)을 모두 검사**하여 `state->retransmits++` 및 `FLAG_TCP_RETRANSMIT`을 기록합니다.
-    - [`include/net/dropreason-core.h:129-138`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/dropreason-core.h#L129-L138) 및 [`vmlinux.h:117515`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L117515)에서 `SKB_CONSUMED (1)` 및 `SKB_DROP_REASON_NOT_SPECIFIED (2)`는 정상 해제를 포함하므로 **`args->reason > 2`** 일 때만：① `skb_egress_map.lookup(&(u64)args->skbaddr)`(Egress 드롭), ② `args->rx_sk` 소켓 포인터, ③ `(struct sk_buff *)args->skbaddr`의 `head + network_header` 4-Tuple(`ingress_flow_map` Ingress 드롭) 3단계로 조회하여 실제 패킷 드롭(`FLAG_SKB_DROP`) 이벤트를 방출합니다.
+    - [`include/trace/events/tcp.h:47-48`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/tcp.h#L47-L48)에서 `args->sport`와 `args->dport`는 커널이 이미 `ntohs()`를 적용한 **호스트 바이트 오더**이므로 절대 `bpf_ntohs()`를 중복 호출하지 않으며, IPv4 주소는 `*(__be32 *)args->saddr` / `*(__be32 *)args->daddr`로 읽습니다. 특히 서버가 응답 세그먼트를 재전송할 때는 `args->sport == target_port`(`egress_flow_map`)이고 클라이언트 요청 재전송일 때는 `args->dport == target_port`(`ingress_flow_map`)이므로 **양방향(`dport == target_port` → `ingress_flow_map`, `sport == target_port` → `egress_flow_map`)을 모두 검사**하여 `state->retransmits++` 및 `FLAG_TCP_RETRANSMIT`을 기록합니다.
+    - [`include/net/dropreason-core.h:129-138`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/dropreason-core.h#L129-L138) 및 [`vmlinux.h:117515`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h#L117515)에서 `SKB_CONSUMED (1)` 및 `SKB_DROP_REASON_NOT_SPECIFIED (2)`는 정상 해제를 포함하므로 **`args->reason > 2`** 일 때만：① `skb_egress_map.lookup(&(u64)args->skbaddr)`(Egress 드롭), ② `args->rx_sk` 소켓 포인터, ③ `(struct sk_buff *)args->skbaddr`의 `head + network_header` 4-Tuple(`ingress_flow_map` Ingress 드롭) 3단계로 조회하여 실제 패킷 드롭(`FLAG_SKB_DROP`) 이벤트를 방출합니다.
 
 #### Layer 3 — `USER_ENTRY` (`OSI_L4_SOCKET = 5` & `OSI_L5_SYSCALL_MEM = 6`, User Thread 컨텍스트)
-- **부착 커널 훅**: `kprobe__tcp_recvmsg` & **`kretprobe__tcp_recvmsg`** ([`tcp.c:2742`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742)), `tracepoint:syscalls:sys_enter_read`, `tracepoint:skb:skb_copy_datagram_iovec` ([`skb.h:76`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L76)), `kprobe__skb_copy_datagram_iter` & **`kretprobe__skb_copy_datagram_iter`** ([`datagram.c:531-537`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L531-L537)), `kprobe__handle_mm_fault` ([`memory.c:5313`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/mm/memory.c#L5313))
+- **부착 커널 훅**: `kprobe__tcp_recvmsg` & **`kretprobe__tcp_recvmsg`** ([`tcp.c:2742`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2742)), `tracepoint:syscalls:sys_enter_read`, `tracepoint:skb:skb_copy_datagram_iovec` ([`skb.h:76`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/skb.h#L76)), `kprobe__skb_copy_datagram_iter` & **`kretprobe__skb_copy_datagram_iter`** ([`datagram.c:531-537`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L531-L537)), `kprobe__handle_mm_fault` ([`memory.c:5313`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/mm/memory.c#L5313))
 - **핵심 수행 로직 및 정규화 규칙**:
   - **[핵심 브릿지, 루프백 서버 소켓 가드 & 블로킹 `sk_wait_data` 대응 `kprobe`+`kretprobe:tcp_recvmsg` 이중 바인딩 (`OSI_L4_SOCKET = 5`)]**:
     - `tcp_recvmsg(struct sock *sk, ...)` 진입 시 `sk->__sk_common.skc_num`(로컬 포트, 호스트 바이트 오더)이 `target_port`와 일치하는지 먼저 검사하여 **동일 호스트 루프백 클라이언트(`curl`)의 `tcp_recvmsg`를 완벽히 배제**합니다.
     - 읽기 전용 올-제로 템플릿인 `zero_ctx_map[0]`을 절대 직접 수정하지 않고 먼저 `active_ctx_map.update(&tid, zero_template)`로 초기화한 뒤 `ctx = active_ctx_map.lookup(&tid)`를 얻어 `ctx->active_sk_ptr = (u64)sk;`를 저장합니다.
-    - 커널 [`net/ipv4/tcp.c:2585-2638`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2585-L2638)의 `tcp_recvmsg_locked()`를 보면, 블로킹 소켓이나 Keep-Alive 대기 중인 서버 스레드는 클라이언트 패킷이 도착하기 전에 먼저 `tcp_recvmsg`에 진입하여 `sk_wait_data()`(line 2638)에서 슬립합니다. 따라서:
+    - 커널 [`net/ipv4/tcp.c:2585-2638`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L2585-L2638)의 `tcp_recvmsg_locked()`를 보면, 블로킹 소켓이나 Keep-Alive 대기 중인 서버 스레드는 클라이언트 패킷이 도착하기 전에 먼저 `tcp_recvmsg`에 진입하여 `sk_wait_data()`(line 2638)에서 슬립합니다. 따라서:
       1) **선도착 패킷(Non-blocking / Epoll Ready)**: `kprobe__tcp_recvmsg` 진입 시점에 이미 `ingress_flow_map[key]`에 미소비(`state->consumed == 0`) 패킷이 존재하면 진입 즉시 `state->consumed = 1`로 마킹하고 `ctx->req_id = state->req_id`를 바인딩합니다.
       2) **블로킹 대기 패킷(`sk_wait_data` Sleep 후 수신)**: `kprobe__tcp_recvmsg` 진입 시점에 아직 패킷이 도착하지 않았다면 대기 후 패킷이 수신되어 복귀하는 **`kretprobe__tcp_recvmsg`**(`int copied = PT_REGS_RC(ctx); if (copied <= 0) return 0;`)에서 `ctx->active_sk_ptr`로 다시 `ingress_flow_map.lookup(&key)`를 조회하여 `state->consumed = 1` 마킹 및 `ctx->req_id = state->req_id` 바인딩을 완수하고, 요청 버퍼 크기(`size_t len = 4096`)가 아닌 <strong>실제 수신된 바이트 수(`ev->ip = (u64)copied`)</strong>와 정확한 `sk_rcvbuf` 체류 시간(`duration_ns = now - state->tcp_rcv_ts`), `layer_type = LAYER_USER_ENTRY (3)`, `call_depth = OSI_L4_SOCKET (5)` 이벤트를 방출합니다. 또한 `pending_handoff_map[tgid]`의 64-슬롯 FIFO(`HANDOFF_RING_SIZE=64`)에 `{req_id, wakeup_ts = now, waker_tid = tid, claimed = 0}` 슬롯을 게시합니다.
   - **[IPv4 / 순수 IPv6 / Dual-Stack(`::ffff:`) / 비연결 UDP / `AF_UNIX` 소켓 키 정규화]**:
-    - **IPv4 및 Dual-Stack(`::ffff:a.b.c.d`)**: `sk->__sk_common`([`sock.h:155-194`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/sock.h#L155-L194))에서 `skc_daddr != 0`이면(`skc_family == AF_INET6`인 Dual-Stack IPv4-mapped IPv6 소켓 포함) `key = { .saddr = skc_daddr(Client), .daddr = skc_rcv_saddr(Server), .sport = bpf_ntohs(skc_dport)(ClientPort), .dport = skc_num(ServerPort), .proto = IPPROTO_TCP, .family = AF_INET (2) }`로 정규화하여 L2/L3/L4 IPv4 패킷 키(`AF_INET`)와 100% 일치시킵니다.
+    - **IPv4 및 Dual-Stack(`::ffff:a.b.c.d`)**: `sk->__sk_common`([`sock.h:155-194`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/net/sock.h#L155-L194))에서 `skc_daddr != 0`이면(`skc_family == AF_INET6`인 Dual-Stack IPv4-mapped IPv6 소켓 포함) `key = { .saddr = skc_daddr(Client), .daddr = skc_rcv_saddr(Server), .sport = bpf_ntohs(skc_dport)(ClientPort), .dport = skc_num(ServerPort), .proto = IPPROTO_TCP, .family = AF_INET (2) }`로 정규화하여 L2/L3/L4 IPv4 패킷 키(`AF_INET`)와 100% 일치시킵니다.
     - **순수 IPv6(`skc_family == AF_INET6 && skc_daddr == 0`)**: `skc_v6_daddr.in6_u.u6_addr32[0..3]` 및 `skc_v6_rcv_saddr.in6_u.u6_addr32[0..3]` 4개 워드를 각각 XOR 폴딩하여 `key.saddr`, `key.daddr`에 저장하고 `key.family = AF_INET6 (10)`으로 설정합니다.
-    - **비연결(Unconnected) UDP 서버 소켓(`udp_recvmsg` / `udp_sendmsg`)**: `bind(8080)`만 수행한 UDP 서버 소켓은 `skc_daddr == 0`, `skc_dport == 0`이고 [`net/ipv4/udp.c:1938-1944`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L1938-L1944)에서 함수 종료 직전에야 `struct sockaddr_in *sin = (struct sockaddr_in *)msg->msg_name;`에 클라이언트 IP/포트를 기록합니다. 따라서 `kprobe__udp_recvmsg`에서 `ctx->active_msg_name = (u64)msg->msg_name`을 저장한 뒤 **`kretprobe__udp_recvmsg`** 에서 `sin->sin_addr.s_addr` 및 `bpf_ntohs(sin->sin_port)`를 읽어 `ingress_flow_map`을 조회합니다(`msg_name == NULL`일 때는 `{ .daddr = 0, .dport = skc_num, .proto = IPPROTO_UDP }` 포트 키 폴백 사용).
-    - **`AF_UNIX` 도메인 소켓 피어 정규화**: `unix_stream_sendmsg`([`af_unix.c:2053`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/unix/af_unix.c#L2053))에서는 `{ .saddr = (u32)(u64)sk, .daddr = (u32)(u64)unix_sk(sk)->peer }`, `unix_stream_recvmsg`([`af_unix.c:2733`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/unix/af_unix.c#L2733))에서는 `{ .saddr = (u32)(u64)unix_sk(sk)->peer, .daddr = (u32)(u64)sk }`로 정규화합니다.
+    - **비연결(Unconnected) UDP 서버 소켓(`udp_recvmsg` / `udp_sendmsg`)**: `bind(8080)`만 수행한 UDP 서버 소켓은 `skc_daddr == 0`, `skc_dport == 0`이고 [`net/ipv4/udp.c:1938-1944`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/udp.c#L1938-L1944)에서 함수 종료 직전에야 `struct sockaddr_in *sin = (struct sockaddr_in *)msg->msg_name;`에 클라이언트 IP/포트를 기록합니다. 따라서 `kprobe__udp_recvmsg`에서 `ctx->active_msg_name = (u64)msg->msg_name`을 저장한 뒤 **`kretprobe__udp_recvmsg`** 에서 `sin->sin_addr.s_addr` 및 `bpf_ntohs(sin->sin_port)`를 읽어 `ingress_flow_map`을 조회합니다(`msg_name == NULL`일 때는 `{ .daddr = 0, .dport = skc_num, .proto = IPPROTO_UDP }` 포트 키 폴백 사용).
+    - **`AF_UNIX` 도메인 소켓 피어 정규화**: `unix_stream_sendmsg`([`af_unix.c:2053`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/unix/af_unix.c#L2053))에서는 `{ .saddr = (u32)(u64)sk, .daddr = (u32)(u64)unix_sk(sk)->peer }`, `unix_stream_recvmsg`([`af_unix.c:2733`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/unix/af_unix.c#L2733))에서는 `{ .saddr = (u32)(u64)unix_sk(sk)->peer, .daddr = (u32)(u64)sk }`로 정규화합니다.
   - **[커널→유저 메모리 복사 완료 시점 측정(`kretprobe__skb_copy_datagram_iter`) & 페이지 폴트 In-Place 집계 (`OSI_L5_SYSCALL_MEM = 6`)]**:
-    - 커널 [`net/core/datagram.c:531-537`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L531-L537)의 `skb_copy_datagram_iter()`를 확인하면, `trace_skb_copy_datagram_iovec(skb, len)`(line 534)은 **실제 유저 버퍼 복사 함수인 `__skb_datagram_iter(..., simple_copy_to_iter, ...)`(line 535)가 실행되기 직전**에 호출됩니다! 따라서 진입 시점(`tracepoint:skb:skb_copy_datagram_iovec` 또는 `kprobe__skb_copy_datagram_iter`)에는 `ctx->copy_enter_ts = now; ctx->copied_bytes += args->len;`만 기록하고, 실제 `simple_copy_to_iter()`가 실행되는 동안 발생하는 유저 버퍼 페이지 폴트는 `kprobe__handle_mm_fault`가 `ctx->page_faults++`로 In-Place 집계한 뒤, **복사가 완료된 직후인 `kretprobe__skb_copy_datagram_iter`(또는 선형 UDP SKB `copy_linear_skb`를 포괄하는 `kretprobe__tcp_recvmsg`/`kretprobe__udp_recvmsg`)에서 실제 복사 소요 시간(`duration_ns = now - ctx->copy_enter_ts`)과 `ev->ip = ((u64)ctx->page_faults << 32) | (u32)ctx->copied_bytes;`를 담아 `layer_type = LAYER_USER_ENTRY (3)`, `call_depth = OSI_L5_SYSCALL_MEM (6)` 단일 이벤트를 방출**합니다.
+    - 커널 [`net/core/datagram.c:531-537`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/core/datagram.c#L531-L537)의 `skb_copy_datagram_iter()`를 확인하면, `trace_skb_copy_datagram_iovec(skb, len)`(line 534)은 **실제 유저 버퍼 복사 함수인 `__skb_datagram_iter(..., simple_copy_to_iter, ...)`(line 535)가 실행되기 직전**에 호출됩니다! 따라서 진입 시점(`tracepoint:skb:skb_copy_datagram_iovec` 또는 `kprobe__skb_copy_datagram_iter`)에는 `ctx->copy_enter_ts = now; ctx->copied_bytes += args->len;`만 기록하고, 실제 `simple_copy_to_iter()`가 실행되는 동안 발생하는 유저 버퍼 페이지 폴트는 `kprobe__handle_mm_fault`가 `ctx->page_faults++`로 In-Place 집계한 뒤, **복사가 완료된 직후인 `kretprobe__skb_copy_datagram_iter`(또는 선형 UDP SKB `copy_linear_skb`를 포괄하는 `kretprobe__tcp_recvmsg`/`kretprobe__udp_recvmsg`)에서 실제 복사 소요 시간(`duration_ns = now - ctx->copy_enter_ts`)과 `ev->ip = ((u64)ctx->page_faults << 32) | (u32)ctx->copied_bytes;`를 담아 `layer_type = LAYER_USER_ENTRY (3)`, `call_depth = OSI_L5_SYSCALL_MEM (6)` 단일 이벤트를 방출**합니다.
 
 #### Layer 4 — `PRE-COMPUTE GATE & USER_FUNC` (`OSI_L6_PRE_COMPUTE = 8` & `OSI_L7_APP = 7`, Scheduler & User Thread)
-- **부착 커널/유저 훅**: `tracepoint:syscalls:sys_enter_futex` & `sys_exit_futex`, `tracepoint:sched:sched_process_fork` ([`sched.h:358`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L358)), `tracepoint:sched:sched_waking` ([`sched.h:170`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170)), `tracepoint:sched:sched_wakeup` ([`sched.h:178`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L178)), `tracepoint:sched:sched_switch` ([`sched.h:222`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L222)), `tracepoint:block:block_rq_insert` ([`block.h:238`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L238)), `block_rq_issue` ([`block.h:252`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L252)), `block_rq_complete` ([`block.h:167`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167)), `trace_uprobe_entry` / `trace_uprobe_return`
+- **부착 커널/유저 훅**: `tracepoint:syscalls:sys_enter_futex` & `sys_exit_futex`, `tracepoint:sched:sched_process_fork` ([`sched.h:358`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L358)), `tracepoint:sched:sched_waking` ([`sched.h:170`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L170)), `tracepoint:sched:sched_wakeup` ([`sched.h:178`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L178)), `tracepoint:sched:sched_switch` ([`sched.h:222`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/sched.h#L222)), `tracepoint:block:block_rq_insert` ([`block.h:238`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L238)), `block_rq_issue` ([`block.h:252`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L252)), `block_rq_complete` ([`block.h:167`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L167)), `trace_uprobe_entry` / `trace_uprobe_return`
 - **핵심 수행 로직**:
   - **[L6 연산장치 진입 직전 게이트 (`OSI_L6_PRE_COMPUTE = 8`)]**:
-    1. **Futex 대기/깨우기 전체 Opcode 필터링 (`vmlinux.h` CO-RE `ctx->args[1]` & BCC `args->op` 호환) & 다중 요청 안전 64-슬롯 링(`handoff_ring_t`, `HANDOFF_RING_SIZE=64`)**: `sys_enter_futex`([`futex.h:11-26`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/uapi/linux/futex.h#L11-L26))에서 `u32 cmd = (futex_op) & 0x7f;`(`#ifdef KRAY_BPF_CORE`일 때 `(u32)ctx->args[1] & 0x7f`, BCC일 때 `(u32)args->op & 0x7f`)가 대기 연산(`FUTEX_WAIT=0`, `FUTEX_WAIT_BITSET=9`, `FUTEX_LOCK_PI=6`, `FUTEX_WAIT_REQUEUE_PI=11`)일 때만 `futex_enter_ts = now`를 기록하고, 깨우기/재큐잉 연산(`FUTEX_WAKE=1`, `FUTEX_WAKE_BITSET=10`, `FUTEX_REQUEUE=3`, `FUTEX_CMP_REQUEUE=4`, `FUTEX_WAKE_OP=5`, `FUTEX_UNLOCK_PI=7`, `FUTEX_CMP_REQUEUE_PI=12`)일 때는 `pending_handoff_map[tgid]`의 현재 슬롯 `wakeup_ts = now`를 갱신합니다.
+    1. **Futex 대기/깨우기 전체 Opcode 필터링 (`vmlinux.h` CO-RE `ctx->args[1]` & BCC `args->op` 호환) & 다중 요청 안전 64-슬롯 링(`handoff_ring_t`, `HANDOFF_RING_SIZE=64`)**: `sys_enter_futex`([`futex.h:11-26`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/uapi/linux/futex.h#L11-L26))에서 `u32 cmd = (futex_op) & 0x7f;`(`#ifdef KRAY_BPF_CORE`일 때 `(u32)ctx->args[1] & 0x7f`, BCC일 때 `(u32)args->op & 0x7f`)가 대기 연산(`FUTEX_WAIT=0`, `FUTEX_WAIT_BITSET=9`, `FUTEX_LOCK_PI=6`, `FUTEX_WAIT_REQUEUE_PI=11`)일 때만 `futex_enter_ts = now`를 기록하고, 깨우기/재큐잉 연산(`FUTEX_WAKE=1`, `FUTEX_WAKE_BITSET=10`, `FUTEX_REQUEUE=3`, `FUTEX_CMP_REQUEUE=4`, `FUTEX_WAKE_OP=5`, `FUTEX_UNLOCK_PI=7`, `FUTEX_CMP_REQUEUE_PI=12`)일 때는 `pending_handoff_map[tgid]`의 현재 슬롯 `wakeup_ts = now`를 갱신합니다.
     2. **2-Tier 스레드 풀 핸드오프 (`sched_waking` + `pending_handoff_map` 64-Slot FIFO + `sched_process_fork`)**: Tier 1으로 Waker 컨텍스트가 100% 보장되는 `tracepoint:sched:sched_waking`에서 트레이스포인트 포맷 필드 **`u32 target_tid = args->pid;`** 를 읽어(읽기 전용 `zero_ctx_map[0]`으로 `active_ctx_map.update(&target_tid, zero_template)` 초기화 후) `active_ctx_map[target_tid]`로 컨텍스트를 복사하고(`parent_tid = waker_tid`, `flags |= FLAG_THREAD_HANDOFF`), `pending_handoff_map[tgid]`의 해당 `req_id` 슬롯을 `claimed = 1`로 마킹합니다(`sched_process_fork`에서는 `args->parent_pid`와 `args->child_pid` 사용). 만약 워커 스레드가 이미 `TASK_RUNNING`이어서 `sched_waking`(및 `glibc` 유저 공간 Fastpath로 인한 `FUTEX_WAKE`)이 생략된 경우, Tier 2로 워커 스레드(`tid != waker_tid`)가 `sys_exit_futex` 또는 첫 `uprobe`에 진입할 때 `pending_handoff_map[tgid]`의 `ring->slots[cur & HANDOFF_RING_MASK]`(`claimed == 0`)을 FIFO 순서로 인계받아 `claimed = 1; ring->read_idx++;` 처리 후 `parent_tid = waker_tid`, `flags |= FLAG_THREAD_HANDOFF`를 누락 없이 설정합니다.
     3. **`tracepoint:sched:sched_switch` (`args->prev_pid`, `args->next_pid`, `args->prev_state`) — 유저 함수 내부 Off-CPU Sleep 시간 보존 및 타임스탬프 즉시 리셋**:
        - `args->prev_pid == tid`로 스레드가 CPU에서 내려갈 때 `ctx->off_cpu_enter_ts = now; ctx->prev_cpu_id = bpf_get_smp_processor_id();`를 기록합니다.
@@ -4629,20 +4631,20 @@ BPF_ARRAY(drop_cnt_map, u64, 1);
        - 따라서 반드시 `u64 runq_ns = ctx->wakeup_ts ? (now - ctx->wakeup_ts) : 0;` 및 `u64 total_off_cpu_ns = ctx->off_cpu_enter_ts ? (now - ctx->off_cpu_enter_ts) : runq_ns;`를 각각 산출한 뒤, **유저 함수 진입 전(`ctx->call_depth == 0`)에는 초기 디스패치 런큐 대기 시간(`ev->duration_ns = runq_ns`)을, 유저 함수 내부 실행 중(`ctx->call_depth > 0`)에는 전체 Off-CPU 대기 시간(`ev->duration_ns = total_off_cpu_ns`)을 담아 `layer_type = LAYER_USER_ENTRY (3)`, `call_depth = OSI_L6_PRE_COMPUTE (8)` 이벤트를 방출**하고, **방출 직후 반드시 `ctx->off_cpu_enter_ts = 0; ctx->wakeup_ts = 0; ctx->futex_enter_ts = 0;`으로 리셋**하여 다음 컨텍스트 스위치로 이전 타임스탬프가 누출되지 않도록 보장합니다.
     4. **블록 스토리지 I/O 추적 (`block_rq_insert` + `block_rq_issue` `kworker` 컨텍스트 보존 → `block_rq_complete` `bstate->tid` 조회)**:
        - `block_rq_insert`는 항상 요청을 제출한 유저 스레드(`tid`) 컨텍스트에서 실행되는 반면, `block_rq_issue`는 커널 블록 레이어의 비동기 `kblockd` `kworker` 스레드에서 실행될 수 있습니다. 따라서 `block_rq_issue`에서 `inflight_bio_map.lookup(&bkey)`를 먼저 조회하여 **이미 `block_rq_insert`가 등록한 `bstate`가 존재하면 기존의 유저 스레드 `bstate->tid`와 `bstate->req_id`를 그대로 보존하고 `bstate->issue_ts = now;`만 갱신**합니다 (`block_rq_insert` 없이 `blk-mq`가 직접 호출한 경우에만 현재 `tid`로 신규 등록).
-       - 완료 훅인 `block_rq_complete`([`block.h:124-130`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L124-L130))는 Block IRQ/SoftIRQ에서 실행되므로 절대 `bpf_get_current_pid_tgid()`를 쓰지 않고 **반드시 `active_ctx_map.lookup(&bstate->tid)`로 원본 유저 스레드 컨텍스트를 조회**하며, `args->bytes` 필드가 없으므로 **`(u64)args->nr_sector * 512`**(또는 `bstate->bytes`)로 전송 바이트를 계산해 `OSI_L5_SYSCALL_MEM (6)` 이벤트를 방출합니다.
+       - 완료 훅인 `block_rq_complete`([`block.h:124-130`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/block.h#L124-L130))는 Block IRQ/SoftIRQ에서 실행되므로 절대 `bpf_get_current_pid_tgid()`를 쓰지 않고 **반드시 `active_ctx_map.lookup(&bstate->tid)`로 원본 유저 스레드 컨텍스트를 조회**하며, `args->bytes` 필드가 없으므로 **`(u64)args->nr_sector * 512`**(또는 `bstate->bytes`)로 전송 바이트를 계산해 `OSI_L5_SYSCALL_MEM (6)` 이벤트를 방출합니다.
   - **[L7 유저 함수 (`LAYER_USER_FUNC = 4`, `OSI_L7_APP = 7`) — `fn_entry_ip` 백업 & 언더플로우 가드]**:
     - `uprobe` 진입 시: `u32 depth = ctx->call_depth & (MAX_CALL_DEPTH - 1);` 슬롯에 **`ctx->fn_entry_ip[depth] = PT_REGS_IP(ctx);`**, `ctx->fn_entry_ts[depth] = now;`, `ctx->fn_off_cpu_snap[depth] = ctx->acc_off_cpu_ns;`를 저장하고 `if (ctx->call_depth < MAX_CALL_DEPTH) ctx->call_depth++;` 수행 후 `is_return = 0`, `duration_ns = ctx->fn_off_cpu_snap[depth]`를 방출합니다.
     - `uretprobe` 복귀 시: **반드시 `if (ctx->call_depth == 0) return 0;` 언더플로우 가드**를 먼저 수행한 뒤 `ctx->call_depth--; u32 depth = ctx->call_depth & (MAX_CALL_DEPTH - 1);`로 인덱싱하고, 트램펄린 주소인 `PT_REGS_IP(ctx)` 대신 <strong>저장해 둔 `ev->ip = ctx->fn_entry_ip[depth]`</strong>와 `ev->duration_ns = now - ctx->fn_entry_ts[depth]`, `ev->parent_tid = ctx->parent_tid`를 담아 `is_return = 1`을 방출합니다.
 
 #### Layer 5 — `USER_EXIT` (`OSI_L5_SYSCALL_MEM = 6` & `OSI_L4_SOCKET = 5`, User Thread 컨텍스트)
-- **부착 커널 훅**: `tracepoint:syscalls:sys_enter_write` & `sys_exit_write`, `kprobe__tcp_sendmsg` ([`tcp.c:1510`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510)) & **`kretprobe__tcp_sendmsg`** *(커널 함수이므로 유저 공간용 `uretprobe`가 아닌 `kretprobe` 사용)*
+- **부착 커널 훅**: `tracepoint:syscalls:sys_enter_write` & `sys_exit_write`, `kprobe__tcp_sendmsg` ([`tcp.c:1510`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp.c#L1510)) & **`kretprobe__tcp_sendmsg`** *(커널 함수이므로 유저 공간용 `uretprobe`가 아닌 `kretprobe` 사용)*
 - **핵심 수행 로직**:
   - `kprobe__tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)`에서 로컬 포트 **`sk->__sk_common.skc_num == target_port`** 가드로 루프백 클라이언트 송신 및 일반 파일/로그 쓰기를 배제하고, `active_ctx_map.lookup(&tid)`에서 현재 스레드의 활성 `req_id`를 조회한 뒤 `ctx->in_target_sendmsg = 1`을 마킹합니다.
   - <strong>송신 방향 Egress Key (`egress_key = { .saddr = skc_rcv_saddr(Server), .daddr = skc_daddr(Client), .sport = skc_num(ServerPort), .dport = bpf_ntohs(skc_dport)(ClientPort), .proto = IPPROTO_TCP, .family = skc_family }`)</strong>를 구성하여 `egress_flow_map[egress_key]`에 `{req_id, sendmsg_ts = now, pid, tid, pkt_len = size}`를 바인딩한 뒤 `layer_type = LAYER_USER_EXIT (5)`, `call_depth = OSI_L4_SOCKET (5)` 이벤트를 방출합니다.
   - **[Keep-Alive 좀비 `req_id` 원천 차단 및 로깅 `write()` 오삭제 방지]**: 일반 `sys_exit_write`는 표준출력/파일 로깅 시에도 수시로 호출되므로 절대 `sys_exit_write`에서 컨텍스트를 삭제하지 않습니다. 오직 `ctx->in_target_sendmsg == 1`이 마킹된 서버 소켓 송신이 끝나는 **`kretprobe__tcp_sendmsg`**(및 UDP/UNIX 대응 `kretprobe`)에서만 `active_ctx_map.delete(&tid)`를 수행하여 다음 Keep-Alive 요청으로 구버전 `req_id`가 누출되지 않도록 안전하게 정리합니다.
 
 #### Layer 6 — `EGRESS_NIC` (`OSI_L4_TCP = 4`, `OSI_L3_IP = 3` & `OSI_L2_DATALINK = 2`, SoftIRQ / Process)
-- **부착 커널 훅**: `kprobe____tcp_transmit_skb` ([`tcp_output.c:1238`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238)), `kprobe__ip_output` ([`ip_output.c:426`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426)), `tracepoint:net:net_dev_queue` ([`net.h:143`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L143)), `tracepoint:net:net_dev_xmit` ([`net.h:71`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71))
+- **부착 커널 훅**: `kprobe____tcp_transmit_skb` ([`tcp_output.c:1238`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/tcp_output.c#L1238)), `kprobe__ip_output` ([`ip_output.c:426`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/net/ipv4/ip_output.c#L426)), `tracepoint:net:net_dev_queue` ([`net.h:143`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L143)), `tracepoint:net:net_dev_xmit` ([`net.h:71`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/linux-5.14.0-687.10.1.el9_8/include/trace/events/net.h#L71))
 - **핵심 수행 로직**:
   - **L4 Egress (`kprobe____tcp_transmit_skb`) — [`sk->__sk_common` 기반 `egress_key` 생성 및 `skb_egress_map` 선행 바인딩]**: `__tcp_transmit_skb` 진입 시점에는 아직 함수 본문이 TCP/IP 헤더를 `skb`에 기록하기 전이므로, `skb` 헤더가 아닌 **`PARM1 = struct sock *sk`의 `sk->__sk_common`에서 `egress_key`를 직접 구성**하여 `egress_flow_map.lookup(&egress_key)`를 조회합니다. 조회 성공 시 `state->tcp_tx_ts = now`를 기록하고, 즉시 **`u64 skb_ptr = (u64)PT_REGS_PARM2(ctx); skb_egress_map.update(&skb_ptr, &egress_key);`** 로 `skb` 포인터를 바인딩한 뒤 `layer_type = LAYER_EGRESS_NIC (6)`, `call_depth = OSI_L4_TCP (4)` 이벤트를 방출합니다 (`tcp_transmit_skb`는 인라인이므로 반드시 `__tcp_transmit_skb` 사용).
   - **L3 Egress (`kprobe__ip_output`)**: 시그니처 `int ip_output(struct net *net, struct sock *sk, struct sk_buff *skb)`이므로 **`u64 skb_ptr = (u64)PT_REGS_PARM3(ctx);`** 로 `skb_egress_map.lookup(&skb_ptr)`(또는 `PARM2 = sk`의 4-Tuple `sport == target_port` 폴백)를 조회하여 `state->ip_out_ts = now`, `layer_type = LAYER_EGRESS_NIC (6)`, `call_depth = OSI_L3_IP (3)` 이벤트를 방출합니다.
@@ -4837,7 +4839,7 @@ SSH 원격 접속 환경을 위해 숫자키(`[1]~[7]`, `q`) 기반 대화형 �
 프롬프트의 모든 요구사항과 네트워크 계층별 진단, 휴먼/AI/MCP/REST 인터페이스가 빠짐없이 실제 코드로 동작함을 보장하기 위해, `pytest` 기반의 `test_verification_suite.py`를 통해 다음 <strong>12가지 하드 어서션(Hard Assertions)</strong>을 강제 검증합니다.
 
 - **TEST-01 — C ↔ Python 64B 이벤트 & 16B 설정 구조체 ABI 일치**: `clang++`로 실제 C `struct kray_event_t`(`64B`) 및 `struct kray_runtime_cfg_t`(`16B`)의 `sizeof`와 전 필드 `offsetof()`를 출력하는 바이너리를 컴파일·실행하여 Python `ctypes` 오프셋과 **100% 일치(`assert c_offsets == py_offsets`)** 검증.
-- **TEST-02 — eBPF C 커널 코드, Rocky 9.8 `aarch64` 레퍼런스 심볼 일치 & CO-RE 안전성**: `tracer_kernel.c` 내 ① `runtime_config_map` 기반 무재컴파일 동적 설정 로직, `#define __TARGET_ARCH_arm64` 및 [`vmlinux.h`](ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h) CO-RE 가드 존재, ② 인라인되어 존재하지 않는 `tcp_transmit_skb`나 x86 전용 `page_fault_user` 대신 실제 `/proc/kallsyms` 및 커널 소스에 존재하는 **`__tcp_transmit_skb`**, **`handle_mm_fault`**, **`skb_copy_datagram_iovec`**, **`ip_output`(`PT_REGS_PARM3=skb`)**, **`kretprobe__tcp_sendmsg`** 사용 확인, ③ XDP 훅 내 `bpf_get_current_pid_tgid()` 호출 부재 및 `data_end` 포인터 경계 검사 존재, ④ 6종 `BPF_LRU_HASH` 맵(`ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`), `BPF_PERCPU_ARRAY(zero_ctx_map)` 및 `BPF_RINGBUF_OUTPUT` 선언 무결성 검증.
+- **TEST-02 — eBPF C 커널 코드, Rocky 9.8 `aarch64` 레퍼런스 심볼 일치 & CO-RE 안전성**: `tracer_kernel.c` 내 ① `runtime_config_map` 기반 무재컴파일 동적 설정 로직, `#define __TARGET_ARCH_arm64` 및 [`vmlinux.h`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h) CO-RE 가드 존재, ② 인라인되어 존재하지 않는 `tcp_transmit_skb`나 x86 전용 `page_fault_user` 대신 실제 `/proc/kallsyms` 및 커널 소스에 존재하는 **`__tcp_transmit_skb`**, **`handle_mm_fault`**, **`skb_copy_datagram_iovec`**, **`ip_output`(`PT_REGS_PARM3=skb`)**, **`kretprobe__tcp_sendmsg`** 사용 확인, ③ XDP 훅 내 `bpf_get_current_pid_tgid()` 호출 부재 및 `data_end` 포인터 경계 검사 존재, ④ 6종 `BPF_LRU_HASH` 맵(`ingress_flow_map`, `active_ctx_map`, `pending_handoff_map`, `egress_flow_map`, `skb_egress_map`, `inflight_bio_map`), `BPF_PERCPU_ARRAY(zero_ctx_map)` 및 `BPF_RINGBUF_OUTPUT` 선언 무결성 검증.
 - **TEST-03 — 6-Layer 상관관계 & 다중 요청 격리**: 동시에 인터리빙된 다중 요청(`req_id #1`, `req_id #2`) 이벤트 스트림을 주입했을 때, 각 요청이 섞이지 않고 Layer 1 → 2 → 3 → 4 → 5 → 6 순서로 정확히 재조립되는지 검증.
 - **TEST-04 — 워커 스레드 풀 핸드오프 (`TID A -> TID B`)**: 실제 `mock_server` 실행 및 트레이싱 결과에서 I/O 스레드(`TID A`)와 워커 스레드(`TID B`) 간 `parent_tid == TID A` 계보 전파 및 Graphviz `.dot` 내 파란색 점선(`Thread Handoff`) 엣지 생성 여부 검증.
 - **TEST-05 — Stripped `.so` 오프셋 폴백 (`module+0xoffset`)**: 실제로 `strip -x` 처리된 `libcrypto_mock.so`에 대해 심볼리케이터가 크래시 없이 `libcrypto_mock.so+0x<hex_offset>` 형식의 상대 오프셋으로 정확히 변환하는지 검증.
@@ -5127,29 +5129,29 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 테스트 고도화 기법 12종과 전용 타겟 머신(`ebpf-wire-to-code-tracer-v2.0.0-rocky9.8-5.14.0-687.10.1`) 실커널 Verifier 로드를 적용하는 과정에서 정적 정규식 검사나 단순 단위 테스트로는 발견할 수 없었던 <strong>실제 커널 Verifier 거부 결함 3건 및 고부하 동시성/메모리 결함 2건(총 5건)</strong>을 포착하여 즉시 수정했습니다.
 
 ### 적발 결함 A — `publish_handoff_slot()` 인라이닝으로 인한 BPF 512B 스택 프레임 초과 (`ADV-TEST-02` & `ADV-TEST-03` 적발)
-* **발견 경위**: [`tracer_kernel.c`](../tracer_kernel.c)를 Rocky Linux 9.8 [`vmlinux.h`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h)와 함께 `clang -target aarch64-linux-gnu -O2 -Wframe-larger-than=512 -Werror=frame-larger-than=`으로 실제 크로스 컴파일하는 순간 컴파일러 에러가 발생했습니다.
+* **발견 경위**: [`tracer_kernel.c`](../progs/tracer_kernel.c)를 Rocky Linux 9.8 [`vmlinux.h`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h)와 함께 `clang -target aarch64-linux-gnu -O2 -Wframe-larger-than=512 -Werror=frame-larger-than=`으로 실제 크로스 컴파일하는 순간 컴파일러 에러가 발생했습니다.
   * `kprobe__tcp_recvmsg`: 스택 프레임 크기 **528 Bytes** (BPF 한계 512B 초과)
   * `kretprobe__tcp_recvmsg`: 스택 프레임 크기 **560 Bytes** (BPF 한계 512B 초과)
 * **근본 원인**: `struct tid_ctx_t`(>400B)는 `zero_ctx_map`으로 분리했으나, `publish_handoff_slot()` 내부에서 첫 초기화 시 `struct handoff_ring_t init_ring = {};`(**264 Bytes**)를 지역 스택 변수로 선언한 뒤 `kprobe__tcp_recvmsg` 및 `kretprobe__tcp_recvmsg`에 `__always_inline`으로 인라이닝되면서 `struct flow_key_t` 및 소켓 메타데이터 변수들과 합쳐져 512B 한계를 넘었습니다.
-* **해결 조치**: [`tracer_kernel.c`](../tracer_kernel.c)에 `BPF_PERCPU_ARRAY(zero_ring_map, struct handoff_ring_t, 1);` 읽기 전용 제로 템플릿 맵을 추가하여 스택 할당을 완전히 제거했습니다. 수정 후 모든 훅 함수의 스택 프레임이 **320 Bytes 이하**(`-Wframe-larger-than=320` 통과)로 줄어들었습니다.
+* **해결 조치**: [`tracer_kernel.c`](../progs/tracer_kernel.c)에 `BPF_PERCPU_ARRAY(zero_ring_map, struct handoff_ring_t, 1);` 읽기 전용 제로 템플릿 맵을 추가하여 스택 할당을 완전히 제거했습니다. 수정 후 모든 훅 함수의 스택 프레임이 **320 Bytes 이하**(`-Wframe-larger-than=320` 통과)로 줄어들었습니다.
 
 ### 적발 결함 B — 16-스레드 동시 REST/MCP 폭격 시 TCP SYN Backlog(`request_queue_size=5`) 포화로 인한 `Connection reset by peer` (`ADV-TEST-09` 적발)
 * **발견 경위**: `ADV-TEST-09`에서 `ThreadPoolExecutor(max_workers=16)`로 16개 스레드가 동시에 REST/MCP 서버에 요청을 쏟아부었을 때 `Errno 54: Connection reset by peer`가 발생했습니다.
 * **근본 원인**: Python 표준 라이브러리의 `ThreadingHTTPServer`(`socketserver.TCPServer`)는 기본 `request_queue_size = 5`(`listen(5)`)를 사용하여, 6개 이상의 동시 연결 시도가 한꺼번에 도달하면 커널이 SYN 큐 오버플로우로 `RST`를 반환합니다.
-* **해결 조치**: [`tracer_agent.py`](../tracer_agent.py)의 `start_background_rest_server`에서 `request_queue_size = 128` 및 `allow_reuse_address = True`를 설정한 `_HighConcurrencyHTTPServer` 서브클래스를 적용하여 16~32 스레드 동시 접속 시에도 드롭 없이 100% 처리되도록 해결했습니다.
+* **해결 조치**: [`tracer_agent.py`](../kray/cli/agent_cli.py)의 `start_background_rest_server`에서 `request_queue_size = 128` 및 `allow_reuse_address = True`를 설정한 `_HighConcurrencyHTTPServer` 서브클래스를 적용하여 16~32 스레드 동시 접속 시에도 드롭 없이 100% 처리되도록 해결했습니다.
 
 ### 적발 결함 C — 무기한 트레이스 수집 시 완료 트레이스 딕셔너리 메모리 무한 증가 (`ADV-TEST-10` 적발)
 * **발견 경위**: 수천 건의 고속 요청을 연속 주입할 때 `RequestCorrelator._completed` 딕셔너리가 상한 없이 증가할 수 있는 구조적 문제를 확인했습니다.
-* **해결 조치**: [`tracer_agent.py`](../tracer_agent.py)의 `RequestCorrelator`에 `MAX_COMPLETED_TRACES = 4096` 상한과 FIFO/LRU 자동 축출 로직, 미완료 고아 요청 정리(`4 * grace_window_ns`), 그리고 결정론적 Knuth 곱셈 해시 기반 `sampling_rate`(`0.0 ~ 1.0`) 필터를 추가했습니다.
+* **해결 조치**: [`tracer_agent.py`](../kray/cli/agent_cli.py)의 `RequestCorrelator`에 `MAX_COMPLETED_TRACES = 4096` 상한과 FIFO/LRU 자동 축출 로직, 미완료 고아 요청 정리(`4 * grace_window_ns`), 그리고 결정론적 Knuth 곱셈 해시 기반 `sampling_rate`(`0.0 ~ 1.0`) 필터를 추가했습니다.
 
 ### 적발 결함 D — CO-RE Tracepoint `typedef` 별칭 사용 시 `/sys/kernel/btf/vmlinux` BTF 재배치 실패 (`ADV-TEST-12` 실커널 `bpftool prog loadall` 적발)
 * **발견 경위**: 전용 타겟 머신(`ebpf-wire-to-code-tracer-v2.0.0-rocky9.8-5.14.0-687.10.1`)에서 `clang -target bpf`로 빌드한 오브젝트를 `sudo bpftool prog loadall`로 커널에 로드할 때 `libbpf: failed to resolve CO-RE relocation <byte_off> typedef tp_args_net_netif_receive_skb_t.skbaddr` 에러가 발생했습니다.
 * **근본 원인**: `vmlinux.h`의 `preserve_access_index`가 활성화된 상태에서 `typedef struct trace_event_raw_... tp_args_...`를 사용하면 Clang이 `typedef` 이름을 기준으로 CO-RE BTF 재배치 레코드를 생성하는데, 실제 커널의 `/sys/kernel/btf/vmlinux`에는 원본 구조체 이름(`struct trace_event_raw_net_dev_template`)만 존재하기 때문입니다.
-* **해결 조치**: [`kray_bpf_core_compat.h`](../kray_bpf_core_compat.h)에서 `typedef` 대신 `#define tp_args_... struct trace_event_raw_...` 매크로 치환을 사용하도록 수정하여 커널 BTF 타입명과 100% 일치시켰습니다.
+* **해결 조치**: [`kray_bpf_core_compat.h`](../progs/kray_bpf_core_compat.h)에서 `typedef` 대신 `#define tp_args_... struct trace_event_raw_...` 매크로 치환을 사용하도록 수정하여 커널 BTF 타입명과 100% 일치시켰습니다.
 
 ### 적발 결함 E — CO-RE(`libbpf`) 모드에서 Kprobe 다중 인자(`R2`, `R3`) 직접 참조 시 커널 Verifier `R2 !read_ok` 거부 (`ADV-TEST-12` 실커널 적발)
 * **발견 경위**: BCC는 `int kprobe__ip_rcv(struct pt_regs *ctx, struct sk_buff *skb)`의 2번째 인자를 자동으로 `PT_REGS_PARM1(ctx)`로 변환하지만, 순수 `clang -target bpf` + `libbpf` 환경에서는 커널이 `BPF_PROG_TYPE_KPROBE`에 오직 `R1 = ctx`만 전달하므로 `skb` 파라미터(`R2`)를 그대로 읽으면 Verifier가 거부합니다.
-* **해결 조치**: [`tracer_kernel.c`](../tracer_kernel.c)의 모든 Kprobe 진입부에 `#ifdef KRAY_BPF_CORE` 블록을 두어 `PT_REGS_PARM1(ctx)` ~ `PT_REGS_PARM3(ctx)`에서 인자를 명시적으로 추출하도록 수정했습니다. 수정 즉시 **42개 전체 eBPF 프로그램이 Rocky Linux 9.8 실커널 Verifier를 단 한 건의 경고/오류 없이 통과하여 `/sys/fs/bpf/`에 핀닝**되었습니다.
+* **해결 조치**: [`tracer_kernel.c`](../progs/tracer_kernel.c)의 모든 Kprobe 진입부에 `#ifdef KRAY_BPF_CORE` 블록을 두어 `PT_REGS_PARM1(ctx)` ~ `PT_REGS_PARM3(ctx)`에서 인자를 명시적으로 추출하도록 수정했습니다. 수정 즉시 **42개 전체 eBPF 프로그램이 Rocky Linux 9.8 실커널 Verifier를 단 한 건의 경고/오류 없이 통과하여 `/sys/fs/bpf/`에 핀닝**되었습니다.
 
 ---
 
@@ -5157,11 +5159,11 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [1] 커널 eBPF C 코드 유저스페이스 네이티브 에뮬레이션 하네스 (`ADV-TEST-01`)
 * **구현 파일**:
-  * [`mock_bpf_runtime.h`](../mock_bpf_runtime.h)
-  * [`kernel_sim_harness.c`](../kernel_sim_harness.c)
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_01_native_c_kernel_hook_emulation`)
+  * [`mock_bpf_runtime.h`](../tests/native/mock_bpf_runtime.h)
+  * [`kernel_sim_harness.c`](../tests/native/kernel_sim_harness.c)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_01_native_c_kernel_hook_emulation`)
 * **적용 기법**:
-  * BPF 맵(`BPF_LRU_HASH`, `BPF_ARRAY`, `BPF_PERCPU_ARRAY`, `BPF_RINGBUF_OUTPUT`)과 커널 헬퍼(`bpf_probe_read_kernel`, `bpf_ktime_get_ns`, `bpf_get_current_pid_tgid`, `bpf_get_smp_processor_id`)를 순수 C11 인메모리 런타임으로 에뮬레이션하여 [`tracer_kernel.c`](../tracer_kernel.c) 원본을 네이티브 공유 라이브러리(`libtracer_kernel_sim.dylib` / `.so`)로 직접 컴파일했습니다.
+  * BPF 맵(`BPF_LRU_HASH`, `BPF_ARRAY`, `BPF_PERCPU_ARRAY`, `BPF_RINGBUF_OUTPUT`)과 커널 헬퍼(`bpf_probe_read_kernel`, `bpf_ktime_get_ns`, `bpf_get_current_pid_tgid`, `bpf_get_smp_processor_id`)를 순수 C11 인메모리 런타임으로 에뮬레이션하여 [`tracer_kernel.c`](../progs/tracer_kernel.c) 원본을 네이티브 공유 라이브러리(`libtracer_kernel_sim.dylib` / `.so`)로 직접 컴파일했습니다.
   * Python `ctypes`를 통해 실제 C 훅 함수들을 직접 호출하고 링버퍼로 방출된 64바이트 `struct kray_event_t`를 회수하여 검증합니다.
 * **핵심 검증 항목**:
   * `xdp_ingress_filter` + `tracepoint:net:netif_receive_skb` 중복 진입 시 1개 이벤트로 정확히 중복 제거되는지 확인
@@ -5174,10 +5176,10 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [2] Rocky Linux 9.8 `vmlinux.h` 기반 CO-RE 크로스 컴파일 & ELF 섹션 검증 (`ADV-TEST-02`)
 * **구현 파일**:
-  * [`kray_bpf_core_compat.h`](../kray_bpf_core_compat.h)
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_02_rocky98_vmlinux_btf_cross_compilation`)
+  * [`kray_bpf_core_compat.h`](../progs/kray_bpf_core_compat.h)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_02_rocky98_vmlinux_btf_cross_compilation`)
 * **적용 기법**:
-  * [`references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h) (130,966라인 실제 커널 BTF 헤더)를 인클루드하여 `clang -target aarch64-linux-gnu -std=gnu11 -DKRAY_BPF_CORE -O2`로 [`tracer_kernel.c`](../tracer_kernel.c)를 실제 `aarch64` ELF 재배치 오브젝트(`tracer_kernel_rocky98.o`)로 컴파일합니다.
+  * [`references/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h`](../ref/local/rocky9.8-kernel-5.14.0-687.10.1.el9_8.0.1/btf-and-headers/vmlinux.h) (130,966라인 실제 커널 BTF 헤더)를 인클루드하여 `clang -target aarch64-linux-gnu -std=gnu11 -DKRAY_BPF_CORE -O2`로 [`tracer_kernel.c`](../progs/tracer_kernel.c)를 실제 `aarch64` ELF 재배치 오브젝트(`tracer_kernel_rocky98.o`)로 컴파일합니다.
 * **핵심 검증 항목**:
   * `struct sk_buff`, `struct sock`, `struct sock_common`, `struct unix_sock`, `struct trace_event_raw_*` 등 모든 커널 구조체 필드명과 오프셋이 Rocky 9.8 커널과 100% 일치하는지 컴파일러 수준에서 검증
   * 생성된 ELF 오브젝트를 `objdump -h`로 파싱하여 `tp/net/netif_receive_skb`, `tp/skb/kfree_skb`, `tp/sched/sched_waking`, `tp/sched/sched_switch`, `tp/block/block_rq_complete`, `.maps`, `license` 등 필수 섹션 생성 확인
@@ -5186,7 +5188,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [3] eBPF Verifier 정적 한계 감사 테스트 — 512B 스택 상한 / 루프 Unroll / Null 가드 (`ADV-TEST-03`)
 * **구현 파일**:
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_03_ebpf_verifier_stack_512b_loop_and_null_guards`)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_03_ebpf_verifier_stack_512b_loop_and_null_guards`)
 * **적용 기법**:
   * 컴파일러 플래그 `-Wframe-larger-than=320 -Werror=frame-larger-than=`을 강제 적용하여 모든 BPF 함수의 스택 사용량이 커널 한계(512B)보다 훨씬 낮은 **320B 이하**임을 보장합니다.
   * 소스 AST/패턴 분석을 통해 `struct tid_ctx_t` 및 `struct handoff_ring_t`의 스택 변수 선언이 0건임을 확인하고, 모든 `for (` 루프 직전에 `#pragma unroll`이 명시되어 있는지 전수 검사합니다.
@@ -5195,9 +5197,9 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [4] Raw 패킷 바이트 프레임 합성(VLAN / QinQ / IPv4 옵션) & 기형 패킷 퍼징 (`ADV-TEST-04`)
 * **구현 파일**:
-  * [`tracer_kernel.c`](../tracer_kernel.c) (`xdp_ingress_filter` 2단 VLAN `0x8100`/`0x88A8` 언롤 파서)
-  * [`kernel_sim_harness.c`](../kernel_sim_harness.c)
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_04_synthetic_raw_packet_vlan_ipv6_arp_and_malformed_fuzzing`)
+  * [`tracer_kernel.c`](../progs/tracer_kernel.c) (`xdp_ingress_filter` 2단 VLAN `0x8100`/`0x88A8` 언롤 파서)
+  * [`kernel_sim_harness.c`](../tests/native/kernel_sim_harness.c)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_04_synthetic_raw_packet_vlan_ipv6_arp_and_malformed_fuzzing`)
 * **적용 기법**:
   * `struct.pack`으로 실제 네트워크 와이어 바이트열을 합성하여 C `xdp_ingress_filter` 및 멀티 프로토콜 훅에 직접 주입합니다.
 * **핵심 검증 항목**:
@@ -5216,7 +5218,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [5] 상태 머신 카오스(Chaos) & 속성 기반 퍼징(Property-Based Fuzzing) (`ADV-TEST-05`)
 * **구현 파일**:
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_05_state_machine_chaos_and_property_based_fuzzing`)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_05_state_machine_chaos_and_property_based_fuzzing`)
 * **적용 기법**:
   * 고정 시드(`random.Random(20261030)`) 기반 카오스 생성기로 <strong>250개의 동시 요청(약 2,000개 이벤트)</strong>을 생성한 뒤 전체 리스트를 무작위 셔플(`rng.shuffle`)하여 멀티코어 타임스탬프 역전, 20%의 비정상 종료(`LAYER_EGRESS_NIC` 누락), `call_depth` 0~31 변동을 주입합니다.
 * **핵심 검증 항목**:
@@ -5226,8 +5228,8 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [6] 8-슬롯 스레드 핸드오프 링큐(`handoff_ring_t`) 경합 & 랩어라운드 테스트 (`ADV-TEST-06`)
 * **구현 파일**:
-  * [`kernel_sim_harness.c`](../kernel_sim_harness.c) (`sim_publish_handoff_burst`, `sim_claim_handoff_via_futex_exit`)
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_06_eight_slot_handoff_ring_contention_and_wraparound`)
+  * [`kernel_sim_harness.c`](../tests/native/kernel_sim_harness.c) (`sim_publish_handoff_burst`, `sim_claim_handoff_via_futex_exit`)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_06_eight_slot_handoff_ring_contention_and_wraparound`)
 * **적용 기법**:
   * Acceptor 스레드(`tid=7000`)가 8개씩 3배치(총 **24개 연속 요청**, 8-슬롯 링버퍼 **3회 완전 순환 래핑**)를 발행하고, 8개 워커 스레드가 `sys_exit_futex`와 `trace_uprobe_entry`를 교차 사용하여 슬롯을 가져가는 경합 상황을 C 코드로 직접 실행합니다.
 * **핵심 검증 항목**:
@@ -5238,7 +5240,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [7] ELF / DWARF / PIE ASLR & `aarch64` 64KB 페이지 오프셋 심볼리케이션 스트레스 (`ADV-TEST-07`)
 * **구현 파일**:
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_07_elf_dwarf_pie_aslr_and_aarch64_64kb_symbolication`)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_07_elf_dwarf_pie_aslr_and_aarch64_64kb_symbolication`)
 * **적용 기법**:
   * 다중 모듈(`mock_server`, `libcrypto_mock.so`, `libc.so.6`)이 포함된 `/proc/<PID>/maps` 텍스트와 `aarch64` 64KB 정렬(`p_vaddr = 0x11000`, `p_offset = 0x1000`) 조건을 주입하고, 160개의 C++ 맹글링/STL/런타임 심볼 후보군을 필터링합니다.
 * **핵심 검증 항목**:
@@ -5249,8 +5251,8 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [8] 네거티브(Negative) & 결함 주입(Fault-Injection) 경계값 테스트 (`ADV-TEST-08`)
 * **구현 파일**:
-  * [`mock_bpf_runtime.h`](../mock_bpf_runtime.h) (`g_sim_ringbuf_full`)
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_08_negative_fault_injection_and_boundary_guards`)
+  * [`mock_bpf_runtime.h`](../tests/native/mock_bpf_runtime.h) (`g_sim_ringbuf_full`)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_08_negative_fault_injection_and_boundary_guards`)
 * **핵심 검증 항목**:
   1. **링버퍼 100% 포화 결함 주입**: `sim_set_ringbuf_full(1)`을 설정해 모든 `events.ringbuf_reserve()`가 `NULL`을 반환하게 만든 뒤, 수신 이벤트가 0개(`max_event_drop_count == 0`)인 상태에서도 `drop_cnt_map[0]` 카운터(`15`)를 통해 `compute_final_drop_count`가 정확히 15개 드롭을 감지하는지 검증
   2. **트레이서 중간 부착(`Mid-execution attach`) 방어**: `uprobe` 진입 없이 `uretprobe`(`trace_uprobe_return`)만 단독 호출되었을 때 `call_depth == 0` 언더플로우 가드가 작동하여 `call_depth = 255` 오염이나 가짜 이벤트 방출을 차단하는지 검증
@@ -5261,7 +5263,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [9] 멀티스레드 동시성(Concurrency) & 핫리로드 스트레스 테스트 (`ADV-TEST-09`)
 * **구현 파일**:
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_09_multithreaded_concurrency_and_hot_reload_stress`)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_09_multithreaded_concurrency_and_hot_reload_stress`)
 * **적용 기법**:
   * `ThreadPoolExecutor(max_workers=16)`를 사용해 16개 워커 스레드가 동시에 총 **80회의 병렬 작업**(`PUT /api/v1/config` 핫리로드 20회 + `GET /api/v1/network-layers` 20회 + `POST /mcp` 도구 호출 20회 + `RequestCorrelator` 동시 적재/조회 20회)을 수행합니다.
 * **핵심 검증 항목**:
@@ -5271,7 +5273,7 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [10] 대용량 처리량(Throughput) SLA & `MAX_COMPLETED_TRACES` 메모리 상한 회귀 테스트 (`ADV-TEST-10`)
 * **구현 파일**:
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_10_high_throughput_sla_and_lru_memory_cap_regression`)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_10_high_throughput_sla_and_lru_memory_cap_regression`)
 * **적용 기법**:
   * <strong>5,000개 완결 트레이스(30,000개 이벤트)</strong>를 연속 주입하여 초당 이벤트 처리 속도와 메모리 상한을 측정합니다.
 * **핵심 검증 항목**:
@@ -5283,8 +5285,8 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [11] 시각화 산출물(Mermaid / FlameGraph / Graphviz ID / TUI) 구문 & 엣지케이스 검증 (`ADV-TEST-11`)
 * **구현 파일**:
-  * [`tracer_agent.py`](../tracer_agent.py) (`render_mermaid_sequence`, `render_flamegraph_folded`, `sanitize_graphviz_id`, `run_interactive_tui`)
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_11_visual_artifacts_mermaid_flamegraph_html_and_tui_edge_cases`)
+  * [`tracer_agent.py`](../kray/cli/agent_cli.py) (`render_mermaid_sequence`, `render_flamegraph_folded`, `sanitize_graphviz_id`, `run_interactive_tui`)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_11_visual_artifacts_mermaid_flamegraph_html_and_tui_edge_cases`)
 * **핵심 검증 항목**:
   * Mermaid `sequenceDiagram` 참여자(`NIC`, `KNET`, `GATE`, `APP`) 및 화살표 구문 유효성
   * Brendan Gregg FlameGraph Folded Stack(`frame1;frame2 count`) 포맷의 세미콜론 스택 경로 및 마이크로초 정수 카운트 유효성
@@ -5295,165 +5297,165 @@ Deliver production-ready `tracer_kernel.c`, `tracer_agent.py`, `mock_server.cpp`
 
 ### 기법 [12] 타겟 커널(`Rocky Linux 9.8 aarch64`) 레퍼런스 소스 트리 계약 & 라이브 루프백 브리지 검증 (`ADV-TEST-12`)
 * **구현 파일**:
-  * [`test_verification_suite.py`](../test_verification_suite.py) (`test_adv_12_target_kernel_live_verifier_and_loopback_readiness`)
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py) (`test_adv_12_target_kernel_live_verifier_and_loopback_readiness`)
 * **적용 기법**:
   * 로컬 Rocky Linux 9.8 커널 소스 트리(`net/ipv4/tcp.c`, `net/core/dev.c`, `net/core/datagram.c`, `include/trace/events/sched.h`, `include/trace/events/block.h`, `include/trace/events/net.h`, `include/net/dropreason-core.h`) 파일 존재 및 계약을 확인합니다.
-  * 실제 [`mock_server`](../mock_server.cpp) 프로세스를 띄우고 루프백 TCP 소켓으로 실제 HTTP 요청을 송수신한 뒤, 해당 라이브 소켓에서 획득한 실제 클라이언트 임시 포트(`sock.getsockname()[1]`), 서버 PID, 실제 요청/응답 바이트 길이를 [`tracer_kernel.c`](../tracer_kernel.c) 네이티브 C 훅 시뮬레이터와 `RequestCorrelator`에 관통시켜 End-to-End 6-레이어 추적을 검증합니다.
+  * 실제 [`mock_server`](../tests/native/mock_server.cpp) 프로세스를 띄우고 루프백 TCP 소켓으로 실제 HTTP 요청을 송수신한 뒤, 해당 라이브 소켓에서 획득한 실제 클라이언트 임시 포트(`sock.getsockname()[1]`), 서버 PID, 실제 요청/응답 바이트 길이를 [`tracer_kernel.c`](../progs/tracer_kernel.c) 네이티브 C 훅 시뮬레이터와 `RequestCorrelator`에 관통시켜 End-to-End 6-레이어 추적을 검증합니다.
 
 ---
 
 ## 3. 무문맥 적대적 반증(Zero-Context Adversarial Falsification) 10대 서브에이전트 병렬 검증 및 코드베이스 반영 기록
 
-`autonomous-tdd-target-verifier` 서브에이전트 정의를 기반으로 **10개의 독립 서브에이전트(`Agent 01` ~ `Agent 10`)** 를 동시에 구동하여 명세서([`PROMPT_SPEC.md`](../PROMPT_SPEC.md)), 커널 코드([`tracer_kernel.c`](../tracer_kernel.c), [`kray_bpf_core_compat.h`](../kray_bpf_core_compat.h), [`mock_bpf_runtime.h`](../mock_bpf_runtime.h), [`kernel_sim_harness.c`](../kernel_sim_harness.c)), 유저 엔진([`tracer_agent.py`](../tracer_agent.py)), 테스트 스위트([`test_verification_suite.py`](../test_verification_suite.py)) 및 전용 타겟 VM(`ebpf-tracer-v2.0.0`, Rocky Linux 9.8 `5.14.0-687.10.1.el9_8.0.1.aarch64`)을 적대적으로 반증(Falsification)하고, 발굴된 모든 결함을 프로젝트 목적(End-to-End Wire-to-Code X-Ray Tracer)에 맞게 반영하였습니다.
+`autonomous-tdd-target-verifier` 서브에이전트 정의를 기반으로 **10개의 독립 서브에이전트(`Agent 01` ~ `Agent 10`)** 를 동시에 구동하여 명세서(``PROMPT_SPEC.md`` ([현재 근거 허브](../references/README.md))), 커널 코드([`tracer_kernel.c`](../progs/tracer_kernel.c), [`kray_bpf_core_compat.h`](../progs/kray_bpf_core_compat.h), [`mock_bpf_runtime.h`](../tests/native/mock_bpf_runtime.h), [`kernel_sim_harness.c`](../tests/native/kernel_sim_harness.c)), 유저 엔진([`tracer_agent.py`](../kray/cli/agent_cli.py)), 테스트 스위트([`test_verification_suite.py`](../tests/test_verification_suite.py)) 및 전용 타겟 VM(`ebpf-tracer-v2.0.0`, Rocky Linux 9.8 `5.14.0-687.10.1.el9_8.0.1.aarch64`)을 적대적으로 반증(Falsification)하고, 발굴된 모든 결함을 프로젝트 목적(End-to-End Wire-to-Code X-Ray Tracer)에 맞게 반영하였습니다.
 
-### Agent 01 — L2/L3/XDP 패킷 파서, VLAN & Egress `skb_clone` 검증 ([`AGENT_01_L2_L3_XDP_PACKET_VERIFIER.md`](./subagent_verifications/AGENT_01_L2_L3_XDP_PACKET_VERIFIER.md))
+### Agent 01 — L2/L3/XDP 패킷 파서, VLAN & Egress `skb_clone` 검증 (``AGENT_01_L2_L3_XDP_PACKET_VERIFIER.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
   * 리눅스 커널 `net/ipv4/tcp_output.c:1267`의 `__tcp_transmit_skb()`는 송신 시 `oskb`를 복제(`skb = skb_clone(oskb, gfp_mask)`)하므로, `kprobe__ip_output` / `kprobe__ip6_output`에 전달되는 `skb` 포인터는 `__tcp_transmit_skb` 진입 시점의 `oskb`와 다릅니다.
   * `xdp_ingress_filter`와 `tracepoint:net:netif_receive_skb`에서 802.1Q(`0x8100`) / 802.1AD(`0x88A8`) VLAN 태그 언롤 시 내부 `vlan_id`가 이벤트 메타데이터에 보존되지 않았으며, 0바이트 `SYN`/`ACK` 제어 세그먼트가 초기 상태(`!existing`) 또는 소비 완료 후(`existing->consumed == 1`) 도착할 때 불필요한 `req_id`를 생성할 수 있었습니다.
   * `kprobe__ipv6_rcv`에서 IPv6 확장 헤더(`Hop-by-Hop=0`, `Routing=43`, `Fragment=44`, `DestOpts=60`) 언롤이 없었고, `kprobe__tcp_v6_rcv`에 루프백/Keep-Alive 폴백 상태 생성이 누락되어 있었습니다.
 * **코드베이스 반영**:
-  * [`tracer_kernel.c`](../tracer_kernel.c)의 `kprobe__ip_output` 및 `kprobe__ip6_output`에서 `PT_REGS_PARM2(ctx)`(`struct sock *sk`) 폴백으로 `ekey`를 복원한 즉시 `skb_egress_map.update(&skb_ptr, ekey)`를 호출하여 복제된 `skb`가 `net_dev_queue`와 `net_dev_xmit`까지 끊김 없이 추적되도록 수정했습니다.
-  * [`kernel_sim_harness.c`](../kernel_sim_harness.c)의 `sim_tcp_egress_pipeline`에서 실제 커널 호출 순서(`__tcp_transmit_skb(&oskb)` -> `ip_output(&cloned_skb)` -> `net_dev_queue(&cloned_skb)` -> `net_dev_xmit(&cloned_skb)`)를 그대로 재현하도록 개선했습니다.
+  * [`tracer_kernel.c`](../progs/tracer_kernel.c)의 `kprobe__ip_output` 및 `kprobe__ip6_output`에서 `PT_REGS_PARM2(ctx)`(`struct sock *sk`) 폴백으로 `ekey`를 복원한 즉시 `skb_egress_map.update(&skb_ptr, ekey)`를 호출하여 복제된 `skb`가 `net_dev_queue`와 `net_dev_xmit`까지 끊김 없이 추적되도록 수정했습니다.
+  * [`kernel_sim_harness.c`](../tests/native/kernel_sim_harness.c)의 `sim_tcp_egress_pipeline`에서 실제 커널 호출 순서(`__tcp_transmit_skb(&oskb)` -> `ip_output(&cloned_skb)` -> `net_dev_queue(&cloned_skb)` -> `net_dev_xmit(&cloned_skb)`)를 그대로 재현하도록 개선했습니다.
   * `xdp_ingress_filter` 및 `netif_receive_skb`에서 `vlan_id`를 `ev->ip`의 비트 `[31:16]`에 인코딩하고, `doff_len >= 20` 경계 검사와 0바이트 세그먼트 필터링을 추가했으며, `kprobe__ipv6_rcv` 2단계 확장 헤더 언롤 및 `kprobe__tcp_v6_rcv` 폴백 초기화를 반영했습니다.
 
-### Agent 02 — L4 소켓 큐, 블로킹 `sk_wait_data`, Dual-Stack & 다중 프로토콜 검증 ([`AGENT_02_L4_SOCKET_PROTOCOL_VERIFIER.md`](./subagent_verifications/AGENT_02_L4_SOCKET_PROTOCOL_VERIFIER.md))
+### Agent 02 — L4 소켓 큐, 블로킹 `sk_wait_data`, Dual-Stack & 다중 프로토콜 검증 (``AGENT_02_L4_SOCKET_PROTOCOL_VERIFIER.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
   * Rocky Linux 9.8 커널 `net/ipv6/tcp_ipv6.c:1356`의 `tcp_v6_syn_recv_sock()`은 순수 IPv6 연결에서도 `skc_daddr = skc_rcv_saddr = LOOPBACK4_IPV6`(`htonl(0x7f000006)` = `127.0.0.6`)를 설정하므로, 단순 `rem_ip4 == 0` 조건만 검사하면 순수 IPv6 소켓이 IPv4 `127.0.0.6`으로 오분류됩니다.
   * 블로킹 `tcp_recvmsg`(`sk_wait_data` 대기 후 복사)에서는 `kretprobe__skb_copy_datagram_iter`가 함수 종료 시점인 `kretprobe__tcp_recvmsg`보다 먼저 실행되므로, `kretprobe__skb_copy_datagram_iter` 실행 시점에 `tctx->req_id` 지연 바인딩이 필요합니다.
 * **코드베이스 반영**:
-  * [`tracer_kernel.c`](../tracer_kernel.c)의 `populate_sock_flow_key`에서 `rem_ip4 == bpf_htonl(0x7f000006)`(`LOOPBACK4_IPV6`) 및 `skc_v6_daddr`의 비-`::ffff:` 여부를 함께 검사하여 순수 IPv6 소켓과 Dual-Stack(`::ffff:`) 소켓을 모두 정확히 분류하도록 반영했습니다 (`sim_pure_ipv6_loopback4_sock_key_test` 추가).
+  * [`tracer_kernel.c`](../progs/tracer_kernel.c)의 `populate_sock_flow_key`에서 `rem_ip4 == bpf_htonl(0x7f000006)`(`LOOPBACK4_IPV6`) 및 `skc_v6_daddr`의 비-`::ffff:` 여부를 함께 검사하여 순수 IPv6 소켓과 Dual-Stack(`::ffff:`) 소켓을 모두 정확히 분류하도록 반영했습니다 (`sim_pure_ipv6_loopback4_sock_key_test` 추가).
   * `kretprobe__skb_copy_datagram_iter`에서 `tctx->req_id == 0 && tctx->active_sk_ptr != 0`일 때 `ingress_flow_map` 지연 바인딩을 선행 수행하도록 반영하고, `kprobe__udp_sendmsg`의 `egress_flow_map` 갱신 및 `kprobe__unix_stream_recvmsg`/`sendmsg`의 `active_ctx_map` 연동을 추가했습니다.
 
-### Agent 03 — L6 Pre-Compute Gate (`futex`, `sched_waking`, `sched_switch`, 8-Slot Handoff Ring, Block I/O) 검증 ([`AGENT_03_SCHED_FUTEX_HANDOFF_VERIFIER.md`](./subagent_verifications/AGENT_03_SCHED_FUTEX_HANDOFF_VERIFIER.md))
+### Agent 03 — L6 Pre-Compute Gate (`futex`, `sched_waking`, `sched_switch`, 8-Slot Handoff Ring, Block I/O) 검증 (``AGENT_03_SCHED_FUTEX_HANDOFF_VERIFIER.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
   * Rocky Linux 9.8 `vmlinux.h`에서 개별 시스템콜 트레이스포인트(`tp/syscalls/sys_enter_*`)의 컨텍스트 구조체는 `struct trace_event_raw_sys_enter`(`long id` 8B, `args[0]` 오프셋 24)가 아니라 `struct syscall_trace_enter`(`int nr` 4B, `args[0]` 오프셋 16, `args[1]` 오프셋 24)입니다.
   * `publish_handoff_slot`에서 동일 `req_id`가 `tcp_recvmsg`와 `sys_enter_futex(FUTEX_WAKE)`에서 연속 게시될 때 중복 슬롯이 생성될 수 있었고, 8개 초과 버스트 시 `read_idx` 슬라이딩 윈도우 전진이 필요했습니다.
   * `sys_exit_futex`에서 음수 반환값(`args->ret < 0`, 예: `-EAGAIN`, `-ETIMEDOUT`)일 때도 슬롯을 소비할 수 있었습니다.
 * **코드베이스 반영**:
-  * [`kray_bpf_core_compat.h`](../kray_bpf_core_compat.h)에서 `tp_args_syscalls_sys_enter_*_t`를 `struct syscall_trace_enter`로, `tp_args_syscalls_sys_exit_*_t`를 `struct syscall_trace_exit`로 매핑하고 [`tracer_kernel.c`](../tracer_kernel.c)의 `sys_enter_futex`가 `args->args[1]`을 정확히 읽도록 수정했습니다.
+  * [`kray_bpf_core_compat.h`](../progs/kray_bpf_core_compat.h)에서 `tp_args_syscalls_sys_enter_*_t`를 `struct syscall_trace_enter`로, `tp_args_syscalls_sys_exit_*_t`를 `struct syscall_trace_exit`로 매핑하고 [`tracer_kernel.c`](../progs/tracer_kernel.c)의 `sys_enter_futex`가 `args->args[1]`을 정확히 읽도록 수정했습니다.
   * `publish_handoff_slot`에 직전 미소비 슬롯 중복 갱신(In-Place Deduplication) 및 8슬롯 초과 시 `read_idx = write_idx - 7` 슬라이딩 윈도우 보호를 적용하고, `sys_exit_futex`에 `if (args->ret < 0) return 0;` 가드를 추가했습니다.
 
-### Agent 04 — L7 Uprobe/Uretprobe 콜스택 & 3-Tier ELF/DWARF/Stripped 심볼리케이터 검증 ([`AGENT_04_UPROBE_DWARF_SYMBOLICATOR_VERIFIER.md`](./subagent_verifications/AGENT_04_UPROBE_DWARF_SYMBOLICATOR_VERIFIER.md))
+### Agent 04 — L7 Uprobe/Uretprobe 콜스택 & 3-Tier ELF/DWARF/Stripped 심볼리케이터 검증 (``AGENT_04_UPROBE_DWARF_SYMBOLICATOR_VERIFIER.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
   * `trace_uprobe_entry`에서 `call_depth`가 `MAX_CALL_DEPTH (16)`에 도달한 이후 재귀 호출이 계속되면 `16 & 15 == 0` 마스킹으로 인해 루트 프레임(`fn_entry_ip[0]`, `fn_entry_ts[0]`)이 덮어써지고, `trace_uprobe_return`에서 깊이 `16`에 고정된 카운터가 조기 언더플로우되었습니다.
   * Linux ELF 공유 라이브러리(`libcrypto_mock.so`) 역어셈블 시 `verify_request_token` 내부에서 `strlen@plt`가 `verify_hmac_signature_internal`보다 먼저 호출되어 `_discover_stripped_internal_offset()`이 PLT 스텁 오프셋을 반환했습니다.
 * **코드베이스 반영**:
-  * [`tracer_kernel.c`](../tracer_kernel.c)의 `trace_uprobe_entry` / `trace_uprobe_return`에서 `raw_depth < MAX_CALL_DEPTH`일 때만 `fn_entry_ip[slot]` / `fn_entry_ts[slot]`을 기록·복원하고 `call_depth`는 최대 `255`까지 추적하도록 개선하여 깊이 16 초과 재귀 시에도 루트 프레임(Slot 0)이 100% 보존되도록 수정했습니다 (`ADV-TEST-07` 검증 추가).
-  * [`tracer_agent.py`](../tracer_agent.py)의 `_discover_stripped_internal_offset()`에서 `@plt` 및 `strlen` 호출 라인을 건너뛰어 실제 내부 정적 함수(`verify_hmac_signature_internal`)의 파일 오프셋을 정확히 탐색하도록 수정했습니다.
+  * [`tracer_kernel.c`](../progs/tracer_kernel.c)의 `trace_uprobe_entry` / `trace_uprobe_return`에서 `raw_depth < MAX_CALL_DEPTH`일 때만 `fn_entry_ip[slot]` / `fn_entry_ts[slot]`을 기록·복원하고 `call_depth`는 최대 `255`까지 추적하도록 개선하여 깊이 16 초과 재귀 시에도 루트 프레임(Slot 0)이 100% 보존되도록 수정했습니다 (`ADV-TEST-07` 검증 추가).
+  * [`tracer_agent.py`](../kray/cli/agent_cli.py)의 `_discover_stripped_internal_offset()`에서 `@plt` 및 `strlen` 호출 라인을 건너뛰어 실제 내부 정적 함수(`verify_hmac_signature_internal`)의 파일 오프셋을 정확히 탐색하도록 수정했습니다.
 
-### Agent 05 — 64B/16B 바이너리 ABI, `RequestCorrelator` 상태 머신 & 드롭/재전송 디코더 검증 ([`AGENT_05_ABI_CORRELATOR_DROP_VERIFIER.md`](./subagent_verifications/AGENT_05_ABI_CORRELATOR_DROP_VERIFIER.md))
+### Agent 05 — 64B/16B 바이너리 ABI, `RequestCorrelator` 상태 머신 & 드롭/재전송 디코더 검증 (``AGENT_05_ABI_CORRELATOR_DROP_VERIFIER.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
   * `decode_event_metadata()`에서 `OSI_L3_IP`/`OSI_L4_TCP` 이벤트를 디코딩할 때 `FLAG_SKB_DROP`(`skb_drop_reason`)과 `FLAG_TCP_RETRANSMIT`(`retransmit_count`) 플래그를 확인하지 않고 `(ttl, ihl_bytes, pkt_len)`으로만 언패킹했습니다.
   * 멀티코어 환경에서 `LAYER_EGRESS_NIC` 도착 직후 다른 코어의 지연된 이벤트가 도착할 때 `_finalize_request()`가 기존 완료 트레이스를 덮어써서 이전 홉이 유실될 수 있었습니다.
 * **코드베이스 반영**:
-  * [`tracer_agent.py`](../tracer_agent.py)에 `KRAY_EVENT_STRUCT`, `KRAY_RUNTIME_CFG_STRUCT`, `KrayRuntimeConfig` 별칭을 추가하고, `RequestCorrelator.ingest()`(및 `ingest_event()` 별칭)가 `KrayEvent`, 64B `bytes`/`bytearray`/`memoryview`, `dict`를 모두 수용하도록 확장했습니다.
+  * [`tracer_agent.py`](../kray/cli/agent_cli.py)에 `KRAY_EVENT_STRUCT`, `KRAY_RUNTIME_CFG_STRUCT`, `KrayRuntimeConfig` 별칭을 추가하고, `RequestCorrelator.ingest()`(및 `ingest_event()` 별칭)가 `KrayEvent`, 64B `bytes`/`bytearray`/`memoryview`, `dict`를 모두 수용하도록 확장했습니다.
   * `decode_event_metadata()`에서 `FLAG_SKB_DROP`(`skb_drop_reason`) 및 `FLAG_TCP_RETRANSMIT`(`retransmit_count`)을 우선 디코딩하도록 수정하고, `_finalize_request()`가 기존 `self._completed[req_id]`와 지연 도착 이벤트를 병합(Merge)하도록 개선했습니다.
 
-### Agent 06 — 타겟 머신(`ebpf-tracer-v2.0.0`) 실커널 BPF Verifier 로드 및 라이브 어태치 검증 ([`AGENT_06_LIVE_KERNEL_BPF_VERIFIER_ATTACH.md`](./subagent_verifications/AGENT_06_LIVE_KERNEL_BPF_VERIFIER_ATTACH.md))
+### Agent 06 — 타겟 머신(`ebpf-tracer-v2.0.0`) 실커널 BPF Verifier 로드 및 라이브 어태치 검증 (``AGENT_06_LIVE_KERNEL_BPF_VERIFIER_ATTACH.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
-  * [`kray_bpf_core_compat.h`](../kray_bpf_core_compat.h)에서 `trace_uprobe_entry` / `trace_uprobe_return`의 ELF 섹션이 `SEC("kprobe/...")` / `SEC("kretprobe/...")`로 선언되어 있어 `bpftool prog loadall ... autoattach` 실행 시 커널 심볼 테이블에서 유저 함수를 찾으려다 `-ENOENT`로 실패했습니다.
+  * [`kray_bpf_core_compat.h`](../progs/kray_bpf_core_compat.h)에서 `trace_uprobe_entry` / `trace_uprobe_return`의 ELF 섹션이 `SEC("kprobe/...")` / `SEC("kretprobe/...")`로 선언되어 있어 `bpftool prog loadall ... autoattach` 실행 시 커널 심볼 테이블에서 유저 함수를 찾으려다 `-ENOENT`로 실패했습니다.
   * 타겟 VM에서 `mock_server`가 `--fast-mode` 플래그로 호출될 때 알 수 없는 인자로 무시되었고, 작업 디렉토리가 다를 때 `dlopen("./libcrypto_mock.so")`가 실패할 수 있었습니다.
 * **코드베이스 반영**:
-  * [`kray_bpf_core_compat.h`](../kray_bpf_core_compat.h)에서 `trace_uprobe_entry` / `trace_uprobe_return`을 `SEC("uprobe")` / `SEC("uretprobe")`로 선언하여 40개 커널 kprobe/kretprobe/tracepoint가 라이브 커널에 100% 자동 어태치되고 XDP(`xdpgeneric`) 및 uprobe/uretprobe가 정상 부착됨을 타겟 VM에서 실증했습니다.
-  * [`mock_server.cpp`](../mock_server.cpp)에서 `--fast-storage`와 `--fast-mode`를 모두 지원하고 `argv[0]` 기준 `libcrypto_mock.so` 경로 폴백을 추가했습니다.
+  * [`kray_bpf_core_compat.h`](../progs/kray_bpf_core_compat.h)에서 `trace_uprobe_entry` / `trace_uprobe_return`을 `SEC("uprobe")` / `SEC("uretprobe")`로 선언하여 40개 커널 kprobe/kretprobe/tracepoint가 라이브 커널에 100% 자동 어태치되고 XDP(`xdpgeneric`) 및 uprobe/uretprobe가 정상 부착됨을 타겟 VM에서 실증했습니다.
+  * [`mock_server.cpp`](../tests/native/mock_server.cpp)에서 `--fast-storage`와 `--fast-mode`를 모두 지원하고 `argv[0]` 기준 `libcrypto_mock.so` 경로 폴백을 추가했습니다.
 
-### Agent 07 — C 시뮬레이션 하네스 충실도(`mock_bpf_runtime.h` & `kernel_sim_harness.c`) 검증 ([`AGENT_07_SIM_HARNESS_FIDELITY_VERIFIER.md`](./subagent_verifications/AGENT_07_SIM_HARNESS_FIDELITY_VERIFIER.md))
+### Agent 07 — C 시뮬레이션 하네스 충실도(`mock_bpf_runtime.h` & `kernel_sim_harness.c`) 검증 (``AGENT_07_SIM_HARNESS_FIDELITY_VERIFIER.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
   * `mock_bpf_runtime.h`의 `BPF_PERCPU_ARRAY`가 단일 배열로 구현되어 코어 간 격리가 되지 않았고, 해시 맵 용량이 `256`으로 하드코딩되어 있었으며, `BPF_NOEXIST`/`BPF_EXIST`/`-E2BIG` 에러 코드 및 `last_used` 기반 실제 LRU 축출이 없었습니다.
   * `tracer_agent.py`의 `run_tracer_pipeline()`이 C 시뮬레이션 하네스(`libtracer_kernel_sim`)를 직접 호출하지 않고 고정 상수를 사용했습니다.
 * **코드베이스 반영**:
-  * [`mock_bpf_runtime.h`](../mock_bpf_runtime.h)에 2차원 코어별 배열(`__sim_percpu_arr_##name[KRAY_SIM_MAX_CPUS][max_entries]`), 실제 `max_entries`(`8192`/`4096`/`1024`) 용량, `g_sim_lru_seq` 기반 진성 LRU 축출, `BPF_NOEXIST`(`-17`)/`BPF_EXIST`(`-2`)/`-E2BIG`(`-7`)/`-EINVAL`(`-22`) 플래그 검증, `ringbuf_reserve` `0xAA` 포이즈닝을 구현했습니다.
-  * [`kernel_sim_harness.c`](../kernel_sim_harness.c)에 `sim_verify_zero_templates_untouched()`, `sim_test_percpu_template_poisoning()`, `sim_test_map_capacity_and_flags()`, `sim_run_full_wire_to_code_pipeline()`을 구현하고 [`tracer_agent.py`](../tracer_agent.py)의 `run_tracer_pipeline()`과 연동했습니다.
+  * [`mock_bpf_runtime.h`](../tests/native/mock_bpf_runtime.h)에 2차원 코어별 배열(`__sim_percpu_arr_##name[KRAY_SIM_MAX_CPUS][max_entries]`), 실제 `max_entries`(`8192`/`4096`/`1024`) 용량, `g_sim_lru_seq` 기반 진성 LRU 축출, `BPF_NOEXIST`(`-17`)/`BPF_EXIST`(`-2`)/`-E2BIG`(`-7`)/`-EINVAL`(`-22`) 플래그 검증, `ringbuf_reserve` `0xAA` 포이즈닝을 구현했습니다.
+  * [`kernel_sim_harness.c`](../tests/native/kernel_sim_harness.c)에 `sim_verify_zero_templates_untouched()`, `sim_test_percpu_template_poisoning()`, `sim_test_map_capacity_and_flags()`, `sim_run_full_wire_to_code_pipeline()`을 구현하고 [`tracer_agent.py`](../kray/cli/agent_cli.py)의 `run_tracer_pipeline()`과 연동했습니다.
 
-### Agent 08 — 4-Tier Graphviz DOT/SVG, WebUI(`trace_dashboard.html`), TUI, Mermaid & FlameGraph 검증 ([`AGENT_08_VISUALIZATION_WEBUI_TUI_VERIFIER.md`](./subagent_verifications/AGENT_08_VISUALIZATION_WEBUI_TUI_VERIFIER.md))
+### Agent 08 — 4-Tier Graphviz DOT/SVG, WebUI(`trace_dashboard.html`), TUI, Mermaid & FlameGraph 검증 (``AGENT_08_VISUALIZATION_WEBUI_TUI_VERIFIER.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
   * `run_tracer_pipeline()`의 `hop_timeline`에서 `L6_PRE_COMPUTE_GATE`(`TID 10425`)가 Acceptor 스레드 함수(`TID 10420`) 앞에 배치되어 스레드 ID가 `10420 -> 10425 -> 10420 -> 10425`로 두 번 튀었습니다.
   * `render_interactive_dashboard_html()`에서 `</script>` 이스케이프가 없었고, `render_flamegraph_folded()`가 형제(Sibling) 유저 함수들을 하나의 스택에 계속 누적했습니다.
 * **코드베이스 반영**:
-  * [`tracer_agent.py`](../tracer_agent.py)에서 `L6_PRE_COMPUTE_GATE`를 Acceptor 스레드 함수(`TID 10420`)와 Worker 스레드 함수(`TID 10425`) 사이에 배치하여 실제 실행 순서와 일치시켰습니다.
+  * [`tracer_agent.py`](../kray/cli/agent_cli.py)에서 `L6_PRE_COMPUTE_GATE`를 Acceptor 스레드 함수(`TID 10420`)와 Worker 스레드 함수(`TID 10425`) 사이에 배치하여 실제 실행 순서와 일치시켰습니다.
   * Graphviz DOT 라벨 따옴표 이스케이프, HTML `<script>` 내 `<\/` 이스케이프, Mermaid 특수문자 정규화, FlameGraph 스레드별 독립 스택 생성을 반영했습니다.
 
-### Agent 09 — MCP JSON-RPC 2.0 서버(6대 도구), REST API & 멀티스레드 동시성 검증 ([`AGENT_09_MCP_REST_CONCURRENCY_VERIFIER.md`](./subagent_verifications/AGENT_09_MCP_REST_CONCURRENCY_VERIFIER.md))
+### Agent 09 — MCP JSON-RPC 2.0 서버(6대 도구), REST API & 멀티스레드 동시성 검증 (``AGENT_09_MCP_REST_CONCURRENCY_VERIFIER.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
   * 멀티스레드 동시 수집/조회 시 `get_completed_traces()`가 진행 중인 버퍼를 조기 플러시한 뒤 후속 이벤트가 기존 완료 트레이스를 덮어쓰는 Trace Tearing이 발생할 수 있었습니다.
   * MCP `tools/list`에 `inputSchema`가 없었고, `notifications/initialized` 및 `ping` 메서드와 JSON-RPC 에러 코드(`-32700`, `-32600`, `-32602`), 알 수 없는 `/api/v1/*` GET 경로의 `404` 응답이 누락되어 있었습니다.
 * **코드베이스 반영**:
-  * [`tracer_agent.py`](../tracer_agent.py)의 `RequestCorrelator._finalize_request()` 병합 로직으로 멀티스레드 동시 수집/조회 시에도 이벤트 유실이 전혀 발생하지 않도록 보장했습니다.
+  * [`tracer_agent.py`](../kray/cli/agent_cli.py)의 `RequestCorrelator._finalize_request()` 병합 로직으로 멀티스레드 동시 수집/조회 시에도 이벤트 유실이 전혀 발생하지 않도록 보장했습니다.
   * `MCPGatewayServer.handle_jsonrpc()`에 `inputSchema`, `notifications/initialized`, `ping`, 표준 JSON-RPC 에러 코드(`-32700`, `-32600`, `-32602`), 동적 타겟 함수 소스 추출(`?target=handle_client`), 미정의 `/api/*` 경로 `404` 응답을 반영했습니다.
 
-### Agent 10 — End-to-End 목적 부합성 및 뮤테이션 테스팅(Mutation Score 100%) 검증 ([`AGENT_10_E2E_PURPOSE_MUTATION_VERIFIER.md`](./subagent_verifications/AGENT_10_E2E_PURPOSE_MUTATION_VERIFIER.md))
+### Agent 10 — End-to-End 목적 부합성 및 뮤테이션 테스팅(Mutation Score 100%) 검증 (``AGENT_10_E2E_PURPOSE_MUTATION_VERIFIER.md`` ([현재 근거 허브](../references/README.md)))
 * **발굴된 반증 사항**:
   * `ADV-TEST-12`에서 `mock_server` 기동 직후 고정 `time.sleep(0.25)`만 수행하여 CPU 부하 시 소켓 연결 레이스가 발생할 수 있었습니다.
   * 10종의 적대적 코드 변이(Mutant M01~M10)를 주입한 결과, 심층 재귀(>16) 루트 프레임 보존 변이를 추가로 잡아야 뮤테이션 스코어 100%에 도달함을 확인했습니다.
 * **코드베이스 반영**:
-  * [`test_verification_suite.py`](../test_verification_suite.py)의 `ADV-TEST-12`에 최대 30회 재시도 소켓 연결 루프를 적용하고, `ADV-TEST-04` 및 `ADV-TEST-07`에 VLAN ID 보존, 순수 IPv6 `LOOPBACK4_IPV6` 소켓 키 분류, 재전송/드롭 사유 디코딩, 20단계 심층 재귀 루트 프레임 보존 어설션을 추가하여 **10대 뮤턴트 전수 사살(Mutation Score 100%, 10/10 Killed)** 을 달성했습니다.
+  * [`test_verification_suite.py`](../tests/test_verification_suite.py)의 `ADV-TEST-12`에 최대 30회 재시도 소켓 연결 루프를 적용하고, `ADV-TEST-04` 및 `ADV-TEST-07`에 VLAN ID 보존, 순수 IPv6 `LOOPBACK4_IPV6` 소켓 키 분류, 재전송/드롭 사유 디코딩, 20단계 심층 재귀 루트 프레임 보존 어설션을 추가하여 **10대 뮤턴트 전수 사살(Mutation Score 100%, 10/10 Killed)** 을 달성했습니다.
 
 ---
 
 ## 4. 20대 전 계층 적대적 반증 검증 및 20대 보고서 아카이브 내역 (`Domain 01` ~ `Domain 20`)
 
-사용자의 "20가지로 늘려. 에이전트 수를 다시반복하고 어느 분야를 팔건지도 보여줘" 및 "이 프롬프트나 검증방식이 틀렸다는걸 가정하고 테스트하라"는 적대적 반증 명령에 따라, Wire-to-Code 7대 전 계층을 20개 전문 도메인으로 세분화하고 전체 반증 검증을 수행했습니다. 모든 검증 보고서는 [`archive/subagent_verifications_20/`](./subagent_verifications_20/)에 영구 보존되었습니다.
+사용자의 "20가지로 늘려. 에이전트 수를 다시반복하고 어느 분야를 팔건지도 보여줘" 및 "이 프롬프트나 검증방식이 틀렸다는걸 가정하고 테스트하라"는 적대적 반증 명령에 따라, Wire-to-Code 7대 전 계층을 20개 전문 도메인으로 세분화하고 전체 반증 검증을 수행했습니다. 모든 검증 보고서는 ``archive/subagent_verifications_20/`` ([현재 근거 허브](../references/README.md))에 영구 보존되었습니다.
 
 ### 4.1 20대 검증 도메인 및 아카이브 파일 매핑
 * **Domain 01: L2 Ingress XDP & 802.1Q/802.1AD VLAN Parsing**
-  * 보고서: [`AGENT_01_L2_XDP_VLAN_VERIFIER.md`](./subagent_verifications_20/AGENT_01_L2_XDP_VLAN_VERIFIER.md)
+  * 보고서: ``AGENT_01_L2_XDP_VLAN_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: QinQ `0x9100` 지원, VLAN 언롤 후 비IP(ARP/MPLS) 패킷 차단, 하드웨어 VLAN RX 오프로드(`skb->vlan_tci`) 대응.
 * **Domain 02: L2/L3 Ingress SKB & IPv4 Options / IPv6 Extension Header Chains**
-  * 보고서: [`AGENT_02_L3_IPV4_IPV6_UNROLL_VERIFIER.md`](./subagent_verifications_20/AGENT_02_L3_IPV4_IPV6_UNROLL_VERIFIER.md)
+  * 보고서: ``AGENT_02_L3_IPV4_IPV6_UNROLL_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: `kprobe__ip_rcv` 내 `ihl < 5` bounds 검사, 비-첫번째 IPv4 단편(`frag_off & 0x1FFF != 0`) L4 오파싱 방지, IPv6 Extension Header 4개 체인 및 Fragment Header/AH Header 오프셋 보정.
 * **Domain 03: L2/L3 Egress Pipeline & skb_clone 인과성**
-  * 보고서: [`AGENT_03_EGRESS_SKB_CLONE_VERIFIER.md`](./subagent_verifications_20/AGENT_03_EGRESS_SKB_CLONE_VERIFIER.md)
+  * 보고서: ``AGENT_03_EGRESS_SKB_CLONE_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: `__tcp_transmit_skb`의 `clone_it` 분기 추적, `net_dev_xmit` 완료 시 `skb_egress_map` 안전 정리, 비클론 oskb 누수 방지.
 * **Domain 04: L3/L4 드롭 & TCP 재전송 포렌식**
-  * 보고서: [`AGENT_04_DROP_RETRANSMIT_VERIFIER.md`](./subagent_verifications_20/AGENT_04_DROP_RETRANSMIT_VERIFIER.md)
+  * 보고서: ``AGENT_04_DROP_RETRANSMIT_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: Rocky Linux 9.8 `dropreason-core.h` 실커널 enum 매핑(4:SOCKET_CLOSE, 5:SOCKET_FILTER, 6:SOCKET_RCVBUFF, 8:PKT_TOO_SMALL, 9:TCP_CSUM, 11:NETFILTER_DROP), `tcp_retransmit_skb` 서버 소켓 튜플 양방향 언리버스 매핑.
 * **Domain 05: L4 TCP 상태 머신 & 0-Byte 페이로드 필터링**
-  * 보고서: [`AGENT_05_L4_TCP_STATE_0BYTE_VERIFIER.md`](./subagent_verifications_20/AGENT_05_L4_TCP_STATE_0BYTE_VERIFIER.md)
+  * 보고서: ``AGENT_05_L4_TCP_STATE_0BYTE_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: `doff_len >= 20` bounds 검사, SYN/FIN/RST 플래그 없는 순수 0-Byte ACK의 가짜 `req_id` 발급 방지.
 * **Domain 06: L4 Dual-Stack 정규화 & IPv6 소켓**
-  * 보고서: [`AGENT_06_DUAL_STACK_IPV6_SOCKET_VERIFIER.md`](./subagent_verifications_20/AGENT_06_DUAL_STACK_IPV6_SOCKET_VERIFIER.md)
+  * 보고서: ``AGENT_06_DUAL_STACK_IPV6_SOCKET_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: `::ffff:x.x.x.x` IPv4-mapped IPv6 소켓의 `AF_INET` 정규화, Rocky 9.8 루프백 가속 상수 `0x7f000006`(`LOOPBACK4_IPV6`)의 IPv6 키 보존.
 * **Domain 07: L4 블로킹 소켓 & Keep-Alive 지연 바인딩**
-  * 보고서: [`AGENT_07_BLOCKING_SOCKET_KEEPALIVE_VERIFIER.md`](./subagent_verifications_20/AGENT_07_BLOCKING_SOCKET_KEEPALIVE_VERIFIER.md)
+  * 보고서: ``AGENT_07_BLOCKING_SOCKET_KEEPALIVE_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: 패킷 도착 전 `tcp_recvmsg` 슬립(`sk_wait_data`) 시 `kretprobe__tcp_recvmsg`에서의 `req_id` 지연 바인딩, Keep-alive idle 대기 시간의 RTT 왜곡 격리.
 * **Domain 08: L4 UDP/UDS 다중 프로토콜 & 미연결 와일드카드 포트 디스커버리**
-  * 보고서: [`AGENT_08_UDP_UDS_PORT_DISCOVERY_VERIFIER.md`](./subagent_verifications_20/AGENT_08_UDP_UDS_PORT_DISCOVERY_VERIFIER.md)
+  * 보고서: ``AGENT_08_UDP_UDS_PORT_DISCOVERY_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: 미연결 UDP `0.0.0.0:9090` 와일드카드 키(`daddr = 0`) 격리, 블로킹 UDS `unix_stream_recvmsg` 수신자 선슬립 지연 해석, `kretprobe__inet_csk_accept` 포트 디스커버리.
 * **Domain 09: L5 Epoll 다중화 & aarch64 시스템콜 ABI**
-  * 보고서: [`AGENT_09_L5_EPOLL_SYSCALL_ABI_VERIFIER.md`](./subagent_verifications_20/AGENT_09_L5_EPOLL_SYSCALL_ABI_VERIFIER.md)
+  * 보고서: ``AGENT_09_L5_EPOLL_SYSCALL_ABI_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: `aarch64` 커널 ABI에서 `__NR_epoll_wait` 미존재 확인 및 `sys_enter_epoll_pwait`/`sys_exit_epoll_pwait` 트레이스포인트 적용, `ret <= 0`(타임아웃/에러) 스퓨리어스 이벤트 차단, `kprobe__tcp_recvmsg`의 컨텍스트 제로화 시 `epoll_wait_ns` 보존.
 * **Domain 10: L5/L6 Futex 8-슬롯 핸드오프 링버퍼**
-  * 보고서: [`AGENT_10_FUTEX_8SLOT_HANDOFF_VERIFIER.md`](./subagent_verifications_20/AGENT_10_FUTEX_8SLOT_HANDOFF_VERIFIER.md)
+  * 보고서: ``AGENT_10_FUTEX_8SLOT_HANDOFF_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: 프로듀서-컨슈머 레이스 시 `sys_exit_futex`의 `-EAGAIN`(`-11`) 반환 핸드오프 수락, `FUTEX_LOCK_PI2`(`13`) 지원, 모듈러 윈도우 중복 발급 방지.
 * **Domain 11: L5/L6 스케줄러 & CPU 마이그레이션 레이턴시**
-  * 보고서: [`AGENT_11_SCHEDULER_MIGRATION_VERIFIER.md`](./subagent_verifications_20/AGENT_11_SCHEDULER_MIGRATION_VERIFIER.md)
+  * 보고서: ``AGENT_11_SCHEDULER_MIGRATION_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: 비자발적 선점 시 `wakeup_ts == 0` 상태의 런큐 대기시간 계산(`now - off_cpu_enter_ts`), 코어 마이그레이션(`prev_cpu != target_cpu`) 정확 추적.
 * **Domain 12: L6 Pre-Compute 게이트 & 워커 스레드풀 인과성**
-  * 보고서: [`AGENT_12_PRECOMPUTE_GATE_VERIFIER.md`](./subagent_verifications_20/AGENT_12_PRECOMPUTE_GATE_VERIFIER.md)
+  * 보고서: ``AGENT_12_PRECOMPUTE_GATE_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: 단일 스레드(Acceptor == Worker) 실행 시 `L6_PRE_COMPUTE_GATE` 합성, 다중 워커 풀 인과성 역전 방지, `pre_compute_latency_ns` 정확 계측.
 * **Domain 13: L7 Uprobe 섀도우 스택 & 심층 재귀(Depth >= 16)**
-  * 보고서: [`AGENT_13_UPROBE_SHADOW_STACK_VERIFIER.md`](./subagent_verifications_20/AGENT_13_UPROBE_SHADOW_STACK_VERIFIER.md)
+  * 보고서: ``AGENT_13_UPROBE_SHADOW_STACK_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: `trace_uprobe_return`에서 `(raw_depth < 16)` 검사로 슬롯 래핑 IP 오염 방지(`orig_ip = 0`), 유저스페이스 `RequestCorrelator` LIFO 섀도우 콜 스택을 통한 깊이 16~255 프레임 IP 및 함수 수행시간 복원.
 * **Domain 14: L7 ELF/DWARF 심볼릭화, PIE/ASLR & aarch64 64KB 정렬**
-  * 보고서: [`AGENT_14_ELF_DWARF_ASLR_VERIFIER.md`](./subagent_verifications_20/AGENT_14_ELF_DWARF_ASLR_VERIFIER.md)
+  * 보고서: ``AGENT_14_ELF_DWARF_ASLR_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: `ProcessMemoryMap`을 통한 `ET_EXEC`(베이스 `0x400000`), `ET_DYN`, `aarch64` 64KB 정렬 세그먼트(`p_vaddr - p_offset`) 런타임 IP 변환, C++ 이타늄 ABI 네임 데맹글링(`demangle_cpp_symbol`).
 * **Domain 15: 64B ABI 및 링버퍼 오버플로우 스트레스**
-  * 보고서: [`AGENT_15_ABI_CORRELATOR_STATE_VERIFIER.md`](./subagent_verifications_20/AGENT_15_ABI_CORRELATOR_STATE_VERIFIER.md)
+  * 보고서: ``AGENT_15_ABI_CORRELATOR_STATE_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: 64바이트 고정 ABI 패킹 정합성, 링버퍼 드롭 카운터 배너 감지, `MAX_COMPLETED_TRACES = 4096` LRU 메모리 바운드.
 * **Domain 16: C 시뮬레이터 충실도 & 마스킹 제거**
-  * 보고서: [`AGENT_16_C_SIMULATOR_FIDELITY_VERIFIER.md`](./subagent_verifications_20/AGENT_16_C_SIMULATOR_FIDELITY_VERIFIER.md)
+  * 보고서: ``AGENT_16_C_SIMULATOR_FIDELITY_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: `kernel_sim_harness.c`의 테스트 마스킹 클램프(`if (ihl_words < 5) ihl_words = 5;`) 제거, 미연결 UDP 및 epoll pwait 시뮬레이션 인터페이스 연동.
 * **Domain 17: Rocky Linux 9.8 실커널 BPF Verifier & BTF CO-RE**
-  * 보고서: [`AGENT_17_LIVE_KERNEL_BPF_VERIFIER.md`](./subagent_verifications_20/AGENT_17_LIVE_KERNEL_BPF_VERIFIER.md)
+  * 보고서: ``AGENT_17_LIVE_KERNEL_BPF_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: `5.14.0-687.10.1.el9_8.0.1.aarch64` 실커널 대상 Clang BPF 백엔드 컴파일, BPF 스택 < 320B 준수, `asm volatile("" : "+r"(slot));` 베리파이어 최적화 방지 배리어, `bpftool prog loadall` 46개 전체 eBPF 프로그램 100% 로드 통과.
 * **Domain 18: AI 병목 진단(Self-Time vs Inclusive-Time)**
-  * 보고서: [`AGENT_18_AI_DIAGNOSIS_DIFF_VERIFIER.md`](./subagent_verifications_20/AGENT_18_AI_DIAGNOSIS_DIFF_VERIFIER.md)
+  * 보고서: ``AGENT_18_AI_DIAGNOSIS_DIFF_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: 중첩 콜스택의 독점 수행시간(Self-Time)과 포괄 수행시간(Inclusive-Time) 수학적 분리, 래퍼 함수가 아닌 실제 리프 연산 병목(`execute_storage_query`) 정확 타겟팅.
 * **Domain 19: 시각화 UI/TUI & FlameGraph 중복 집계 제거**
-  * 보고서: [`AGENT_19_VISUALS_UI_TUI_VERIFIER.md`](./subagent_verifications_20/AGENT_19_VISUALS_UI_TUI_VERIFIER.md)
+  * 보고서: ``AGENT_19_VISUALS_UI_TUI_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: FlameGraph(Folded stack) 독점 시간 기반 렌더링으로 부모-자식 프레임 중복 시간 계산 제거, Chrome Trace 마이크로초 단위 인터벌 내보내기, TUI 메뉴 복원력.
 * **Domain 20: MCP JSON-RPC 2.0 & REST API 보안 / 뮤테이션 킬레이트**
-  * 보고서: [`AGENT_20_MCP_REST_MUTATION_VERIFIER.md`](./subagent_verifications_20/AGENT_20_MCP_REST_MUTATION_VERIFIER.md)
+  * 보고서: ``AGENT_20_MCP_REST_MUTATION_VERIFIER.md`` ([현재 근거 허브](../references/README.md))
   * 핵심 검증: MCP JSON-RPC 2.0 배치 요청 및 알림 객체(`id` 없음) 처리, REST API 경로 순회(`../`) 차단 및 10MB 페이로드 제한, 10대 적대적 뮤턴트 전수 사살(Mutation Kill Rate 100%).
 
 

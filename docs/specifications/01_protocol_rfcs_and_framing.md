@@ -50,7 +50,7 @@ IANA 포트·프로토콜 번호는 정적 상수 식별자(예: TCP 포트 `80`
 ```
 
 - **불변식**: `SYN`, `ESTABLISHED`, `FIN_WAIT`, `TIME_WAIT` 같은 TCP 상태 전이는 **연결 생명주기**에 속하며, 응용 요청 건수나 L7 처리 시간으로 오인하지 않습니다.
-- 정상 TCP 연결 종료 시 커널이 수신 큐 잔여 패킷을 비우며 호출하는 `SKB_DROP_REASON_QUEUE_PURGE`는 [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c#L641-L664)에서 CO-RE enum 조회로 제외하여 정상 종료가 패킷 드롭으로 오집계되지 않게 합니다.
+- 정상 TCP 연결 종료 시 커널이 수신 큐 잔여 패킷을 비우며 호출하는 `SKB_DROP_REASON_QUEUE_PURGE`는 [`progs/tracer_l4_tcp.bpf.c`](../../progs/tracer_l4_tcp.bpf.c#L265-L281)에서 CO-RE enum 조회로 제외하여 정상 종료가 패킷 드롭으로 오집계되지 않게 합니다.
 
 ### 3.2 HTTP/1.1 Keep-Alive 분할 쓰기(Split-Write) 처리 (RFC 9112)
 - 단일 TCP 4-튜플 연결에서 여러 순차 HTTP 요청이 재사용되며, 서버(Node.js·Nginx 등)는 응답 헤더와 본문을 `tcp_sendmsg` 2회 이상으로 나누어 보냅니다.

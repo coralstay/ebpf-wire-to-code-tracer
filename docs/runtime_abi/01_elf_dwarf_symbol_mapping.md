@@ -22,3 +22,26 @@
 | **x86_64 System V** | `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` | `rax` | **완전 지원** (커널 `uprobe` + `uretprobe`) |
 | **ARM64 (AArch64)** | `x0`~`x5` | `x0` | **완전 지원** (`uprobe` + `.eh_frame` 기반 언와인드 안전 `trace_uprobe_ret_insn`) |
 | **Go ABIInternal** | `rax`, `rbx`, `rcx`, `rdi`, `rsi`, `r8` | `rax`, `rbx` | **이론 참고 전용** (Go `runtime.g` 코루틴 추적은 `ADR-01`·`ADR-02` 범위 밖) |
+
+---
+
+## 3. ELF · DWARF · 메모리 맵 직접 확인 명령어
+
+> 참고: `objdump`와 `nm`은 로컬 macOS에서도 실행 가능하며, `readelf` · `llvm-dwarfdump` · `/proc/<pid>/maps`는 **Linux 타깃(`Rocky Linux 9.8`)** 기준 명령어입니다.
+
+```bash
+# 1. 정적(.symtab)·동적(.dynsym) 심볼 테이블과 함수 크기(st_size) 확인 (Linux 타깃)
+readelf -sW <binary_or_so>
+
+# 2. 스트립된 바이너리에서 .eh_frame / .eh_frame_hdr 섹션 잔존 확인 (Linux 타깃)
+readelf -SW <binary_or_so> | grep -E "eh_frame|symtab|dynsym|debug_line"
+
+# 3. C/C++ 디맹글링 심볼 조회 (로컬 macOS · Linux 공통)
+nm -C <binary_or_so> | head -n 40
+
+# 4. DWARF .debug_line 가상 주소 <-> 소스 파일·줄 번호 매핑 확인 (Linux 타깃)
+llvm-dwarfdump --debug-line <binary_or_so> | head -n 50
+
+# 5. PIE/ASLR 실행 프로세스의 가상 주소(vma_start) <-> 파일 오프셋(file_off) 확인 (Linux 타깃)
+cat /proc/<PID>/maps
+```

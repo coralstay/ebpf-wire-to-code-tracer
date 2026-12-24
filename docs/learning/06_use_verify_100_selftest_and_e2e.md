@@ -1,82 +1,60 @@
-# [사용하기 06] 100대 검증 랩 전수 실행, 6단계 비모의 종단 간 (End-to-End) 게이트, 7계층 셀프테스트 및 서비스 수준 협약 벤치마크
+# [사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부
 
-> **학습 단계**: **Stage 2 · 사용하기 (3/3장 · 사용 완결 · 전체 6/9장)** — 100대 검증 랩(`kray verify all-100 --live`)의 **실제 실행 계층 분류와 전수 검증 방법**, 모의 서버 없는 6단계 실제 런타임 종단 간 (End-to-End) 게이트(`scripts/verify_real_usage_e2e.py`), 네이티브 C 7계층 BPF 검증기 셀프테스트(`test_progs`), 커널 서비스 수준 협약 (Service Level Agreement, SLA) 벤치마크(`kray bench --remote`)를 정직하게 구분해 실행합니다.
->
-> **이전 장**: [[사용하기 05] 4대 비모의 (Non-Mock) 실제 런타임 추적 실습 (Node.js · 자바 가상 머신 · 네이티브 C · Python)](05_use_live_runtimes_node_jvm_py_c.md) · **다음 장**: [[제작하기 07] 커널 Extended Berkeley Packet Filter (eBPF) 프로브와 맵 직접 설계·빌드하기](07_build_kernel_bpf_probe_and_maps.md)
+> 학습 단계: Stage 2 · 사용하기 (3/3장 · 사용 완결 · 전체 6/9장) — 저장소에 포함된 5대 자동 검증 체계(네이티브 BPF 셀프테스트, 실커널 9종 입출력 패킷 검증, 비모의 6단계 종단 간 게이트, 100개 시나리오, 로컬 실패 조건과 SLA 벤치마크)의 실제 실행 대상과 경계를 투명하게 분해합니다.
+
+**이전 장**: [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](05_use_live_runtimes_node_jvm_py_c.md) · **다음 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 28개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)
 
 ---
 
-## 1. 두 가지 검증 스위트의 정직한 구분 (모의 100랩 vs 비모의 6게이트)
+## 1. 5대 검증 체계의 실제 실행 대상과 정직한 범위 구분
 
-문서와 실동작의 괴리를 없애기 위해 `kray`의 두 가지 자동 검증 스위트가 **무엇을 실제로 테스트하는지** 정확히 분리해 둡니다.
+테스트 통과 숫자만 보고 범위를 과대 해석하지 않으려면 저장소의 5대 검증 체계가 각각 실커널을 타는지, 사용자 공간 시뮬레이터를 타는지 먼저 분리해야 합니다. 실제 리눅스 커널 검증기와 훅을 검증하는 축은 네이티브 `test_progs`(`7/7`), 실커널 입출력 패킷 검증(`9/9`), 비모의 6단계 종단 간 게이트(`6/6`)이며, 릴리스 게이트(`kernel-live 5/5`)가 권한·시그널·커널 누수 `0건`을 확인합니다. 반면 `verify all-100`은 모의 서버 실커널 `59`건과 오프라인 파서·셀프테스트·호스트·에이전트 `41`건의 혼합이며, `FAIL-01~08`은 macOS와 리눅스에서 빠르게 돌리는 로컬 단위·C 시뮬레이터 검사입니다.
 
-| 검증 스위트 | 실행 명령 | 대상 트래픽·런타임 | 실제 검증 내용 |
+| 검증 체계 | 실행 명령 | 실제 실행 대상 | 정직한 범위와 경계 |
 | :--- | :--- | :--- | :--- |
-| **비모의(Non-Mock) 6단계 실사용 종단 간 (E2E) 게이트** | `python3 scripts/verify_real_usage_e2e.py --host ebpf-wire-to-code-tracer` | **모의 서버 `0`개** — 실제 Node.js `v24` · 자바 가상 머신 `OpenJDK 25.0.5 LTS` · Python 3 · 즉석 `gcc` 컴파일 C *(1:1 OS 스레드·순차 HTTP/1.1 기준)* | 실서비스 Always-On 히스토그램, `SKB Drops: 0`, `L7 App Gap`, 네이티브 Uprobe `On-CPU`/`Off-CPU`, `kray agent --mode live`, 명령줄 `EX_USAGE(64)` 계약, 종료 후 커널 누수 `0`건 |
-| **100대 단일 가상 머신 검증 랩** | `kray --host ebpf-wire-to-code-tracer verify all-100 --live` | 결정론적 C++ `mock_server` + `libcrypto_mock.so` + 네이티브 `test_progs` + 오프라인 `kray proto` | **100/100 전수 통과**: 실커널 eBPF 추적 `59`건(`trace` `58` + `proto_trace` `1`, Always-On `#59` 포함) + 실커널 BPF 검증기 셀프테스트 `7`건 + 실커널 `kray agent --mode live` `5`건 + 실커널 호스트·실증 점검 `6`건(`claims`/`ELF`/훅 격리/이벤트 상한 `-c`/포트/상태) + 오프라인 와이어 프로토콜 해부 `23`건 |
+| **1. 네이티브 BPF 셀프테스트 (`7/7`)** | `sudo ./test_progs all` | 6개 `.bpf.o` + 합본을 실커널 검증기에 적재 | 실제 커널 검증기·맵 공유 검증 (`l7_uprobe`는 `/proc/self/exe` 오프셋 0 시험) |
+| **2. 실커널 9종 패킷 검증 (`9/9`)** | `sudo python3 scripts/verify_live_kernel_packets.py` | 실제 루프백·`veth`·`tc netem` 커널 트래픽 | IPv4/IPv6 TCP·UDP, `AF_UNIX`, `ICMPv4/v6`, `VLAN/ARP`, 손실 재전송 실측 |
+| **3. 비모의 6단계 E2E (`6/6`)** | `python3 -B scripts/verify_real_usage_e2e.py --host <vm>` | Node.js · OpenJDK · Python · 즉석 C 서버 | 실제 런타임 프로세스 실커널 추적 + 누수 `0건` (루프백 미니 서버 기준) |
+| **4. 100개 시나리오 (`all-100`)** | `kray --host <vm> verify all-100 --live` | [`kray/catalog_100.py`](../../kray/catalog_100.py) + `mock_server` | 모의서버 실커널 `59`건(실제 분기 10종) + 오프라인 파서 `23` + `test_progs` `7` + 호스트 `6` + 에이전트 `5` |
+| **5. 로컬 실패 조건 (`FAIL-01~08`)** | `python3 -B tests/test_failure_conditions.py` | [`tests/test_failure_conditions.py`](../../tests/test_failure_conditions.py) + 시뮬레이터 | 실커널 장애 주입 아님. 오프라인 단위·사용자 공간 C 시뮬레이터 8종 결정론 검증 |
 
 ---
 
-## 2. 6단계 비모의(Non-Mock) 실사용 종단 간 게이트 한 번에 실행하기
+## 2. 실커널 9종 입출력 패킷 검증과 프로토콜별 확인 항목
 
-> **전제 조건**: 이 절의 `scripts/verify_real_usage_e2e.py`는 저장소 체크아웃 루트(`git clone ... && cd ebpf-wire-to-code-tracer`)에서 실행하며, 원격 가상 머신 `ebpf-wire-to-code-tracer`에 `kray-daemon`과 4대 런타임(Node.js · OpenJDK 25 · Python 3 · `gcc`)이 설치되어 있어야 합니다.
-
-```bash
-python3 scripts/verify_real_usage_e2e.py --host ebpf-wire-to-code-tracer
-```
-- **검증되는 6개 게이트 (전원 `passed: true`, 종료 코드 `0`)**:
-  1. `Gate 1/6`: `kray doctor --host ebpf-wire-to-code-tracer --json` (`ready: true`, BTF · JIT · `kray-daemon`)
-  2. `Gate 2/6`: **Node.js `v24`** 순차 HTTP/1.1 Keep-Alive 분할 쓰기 Always-On (`SKB Drops: 0`, `L7 App Processing Gap`, 인그레스 4-튜플 정방향)
-  3. `Gate 3/6`: **자바 가상 머신 (`OpenJDK 25.0.5 LTS`)** 1:1 `HttpServer` 스레드 풀 Always-On (`SKB Drops: 0`, `L7 App Processing Gap`, 7계층 히스토그램)
-  4. `Gate 4/6`: **Python 3 `http.server`** + `kray agent --mode live` (`agent_live_ai.json` `total_rtt_ms > 0` · 비어 있지 않은 `hop_timeline` + 계층 필터 HTML 대시보드 `<svg` · `filterLayer(` · `KRAY_API_TOKEN` 생성 확인; 런타임 `bottleneck_summary`에 `L7_APP_PROCESSING_GAP` 출력)
-  5. `Gate 5/6`: **즉석 컴파일 네이티브 C** L7 Uprobe (`real_app_compute` 동일 `req_id` `On-CPU` vs `Off-CPU` 분리)
-  6. `Gate 6/6`: 프로덕션 명령줄 실패 닫힘(`EX_USAGE 64`) 및 종료 후 잔류 데몬(`kray-daemon`/`tracer_daemon`), 핀 고정 `/sys/fs/bpf/kray_runtime_config_map`, tracefs `kprobe_events`/`uprobe_events` 누수 `0`건
-
----
-
-## 3. 100대 단일 가상 머신 검증 랩 (`kray verify all-100 --live`) 실행하기
-
-> **전제 조건**: 100대 랩의 `--live` 실행은 소스 저장소 체크아웃 및 원격 가상 머신 `ebpf-wire-to-code-tracer`에 `tracer_daemon` · `test_progs` · `mock_server` · `libcrypto_mock.so` 빌드가 완료된 환경에서 동작합니다(`kray sync && kray build`).
+[`scripts/verify_live_kernel_packets.py`](../../scripts/verify_live_kernel_packets.py)는 패킷이 커널 입구(`IN`)에서 들어와 응답 출구(`OUT`)로 빠져나갈 때 모든 프로토콜과 캡슐화가 실제 바이트 수준에서 상관되는지 `9`개 시나리오로 실측합니다. 루프백 구간에서는 `IPv4 TCP HTTP`(민감 헤더 마스킹 검증 포함), `IPv6 TCP HTTP`(128비트 주소 복원), `IPv4/IPv6 UDP 에코`, `AF_UNIX` 로컬 소켓, `ICMPv4/v6` 에코 요청·응답을 확인합니다. 격리된 `veth` 가상 네트워크 네임스페이스에서는 실제 IEEE 802.1Q `VLAN 100` 태그와 `ARP` 프레임을 주입하고, `tc netem` 패킷 손실 주입 하에서 TCP 재전송 이벤트 포착까지 검증합니다.
 
 ```bash
-# 1) 오프라인 카탈로그·개별 브리핑 조회 (macOS/Linux 즉시 실행)
-kray verify list
-kray verify incidents
-kray verify 1                  # 랩 #1 (sk_rcvbuf 체류) 브리핑
-kray verify 59                 # 랩 #59 (Always-On 7계층 log2 히스토그램) 브리핑
-
-# 2) 개별 랩 실커널 단건 검증 (배치와 동일한 엄격 단언 실행)
-kray --host ebpf-wire-to-code-tracer verify 59 --live
-kray --host ebpf-wire-to-code-tracer verify 92 --live
-
-# 3) 1번~100번 전체 100개 시나리오 실커널 전수 검증 (~10분 소요)
-kray --host ebpf-wire-to-code-tracer verify all-100 --live
+# Rocky Linux 9.8 가상 머신에서 9종 실커널 입출력 패킷 검증 실행
+sudo python3 scripts/verify_live_kernel_packets.py
 ```
 
-- **정상 기대 출력 마지막 2줄**:
-  ```text
-  [+] TARGET VM LIVE VERIFICATION COMPLETE: 100/100 SCENARIOS PASSED (breakdown: live_ebpf_trace=59, live_bpf_selftest=7, live_agent=5, live_host_checks=6, offline_proto=23).
-  [+] VERIFIED ALL 100/100 REAL-WORLD SINGLE-VM PRODUCTION LAB SCENARIOS (1..100) PASSED.
-  ```
-- 전수 검증의 기계 판독 가능한 실제 실행 증빙 파일은 [`docs/assets/verify_100_live_report.json`](../assets/verify_100_live_report.json)에 저장되어 GitHub Pages 100대 랩 탐색기에 그대로 표시됩니다.
+---
+
+## 3. `mock_server.cpp`의 실제 10종 커널 워크로드 분기와 100시나리오 구성
+
+`kray/catalog_100.py`에는 100개의 시나리오가 등록되어 있지만, 그중 실커널 추적 `59`건이 호출하는 [`tests/native/mock_server.cpp`](../../tests/native/mock_server.cpp)가 URL 쿼리 문자열에 따라 실제 커널 시스템 콜과 동작 경로를 바꾸는 분기는 10종입니다. 구체적으로 `rcvbuf_stall`(`read` 전 `20 ms` 수면), `page_fault`(미할당 `mmap` 읽기), `fsync`(`O_DIRECT|O_SYNC` 쓰기), `mid_fn_preempt`(함수 중 `12 ms` 수면·양보), `core_migrat`(코어 친화도 이동), `cork`(`TCP_CORK` `12 ms`), `slow_consumer`(`SO_SNDBUF=4096` 역압), `futex`(`pthread_mutex` `8 ms` 경합), `large_mtu`(`32 KB` 복사), `normal/pure_alu`(결정론적 연산 루프)이며, 나머지 쿼리 이름은 기본 연산 경로로 실행됩니다.
 
 ---
 
-## 4. 네이티브 C 7계층 BPF 셀프테스트 · 커널 직접 검사 · 서비스 수준 협약 벤치마크
+## 4. 커널 서비스 수준 협약(`SLA`) 벤치마크 실행과 `p99.9` 부작용 해석
 
-*(소스 저장소 체크아웃 + `kray sync && kray build` 완료 환경 전용)*
+`kray bench --remote`로 실행하는 벤치마크([`docs/audit_and_verification/bpf_sla_benchmark_report.json`](../../docs/audit_and_verification/bpf_sla_benchmark_report.json))는 커널 프로브 CPU·메모리, `kretprobe` `nmissed == 0`, 개방 루프 `ABABAB` 교차 지연을 함께 계측합니다. 이 리포트를 읽을 때는 4가지 사실을 반드시 함께 확인해야 합니다. `total_bpf_memlock_mib = 21.21 MiB`는 상시 관측 맵 6개 추가 전 `18`개 맵 기준선 실측치이며, `1,000` 초당 요청 수에서 커널 CPU는 `2.209%`였지만 `54`개 전 훅을 켠 서비스 지연 `p99.9`는 `+104.78%`(`2.442 -> 5.000 ms`) 증가했습니다. 또한 `N=3 vs 3` 교차 라운드는 통계적 유의수준(`alpha=0.05`)에 미달하며 지터 지표의 표준 근거는 `IETF RFC 3393`과 `RFC 5481`입니다.
 
 ```bash
-# 1) 7계층 네이티브 C BPF 검증기·맵 공유 셀프테스트 (7/7 PASSED)
-ssh ebpf-wire-to-code-tracer 'cd ~/ebpf-wire-to-code-tracer && sudo ./test_progs all'
-
-# 2) 커널에 실제 적재된 BPF 프로그램·맵 직접 관찰 (eBPF 심화 학습용)
-ssh ebpf-wire-to-code-tracer 'sudo bpftool prog show | head -n 20'
-ssh ebpf-wire-to-code-tracer 'sudo bpftool map show | head -n 20'
-
-# 3) 실커널 표준 BPF CPU% · 잠금 메모리 · kretprobe nmissed · Open-Loop Zero-Drop 서비스 수준 협약 벤치마크
-#    (참고: 18맵 기준선 21.21 MiB 및 54훅 ABABAB 마이크로벤치마크 p99.9 +104.78% 주의 포함 — docs/audit_and_verification/03 참조)
 kray bench --remote
 ```
 
-이제 `kray`의 이론(Stage 1)과 실전 사용·전수 검증(Stage 2)을 모두 마쳤습니다. 다음 **Stage 3 · 제작하기**([[제작하기 07] 커널 Extended Berkeley Packet Filter (eBPF) 프로브와 맵 직접 설계·빌드하기](07_build_kernel_bpf_probe_and_maps.md))에서는 이 도구의 커널 `.bpf.c` 모듈, 정적 C 데몬, 무의존 Python 제어 평면과 검증 게이트를 직접 밑바닥부터 설계하고 빌드하는 방법을 다룹니다.
+---
+
+## 5. 로컬 실패 조건(`FAIL-01~08`)과 `tests/native/` 5개 하네스의 역할과 작성 시점
+
+커널 훅을 수정할 때마다 리눅스 가상 머신에 올리기 전에 로컬에서 즉시 회귀를 잡으려면 `tests/native/`의 5개 C/C++ 하네스와 오프라인 스위트(`make test-offline`)를 활용합니다. [`mock_bpf_runtime.h`](../../tests/native/mock_bpf_runtime.h)와 [`kernel_sim_harness.c`](../../tests/native/kernel_sim_harness.c)는 커널 코드를 사용자 공간 공유 라이브러리(`libtracer_kernel_sim`)로 감싸 `FAIL-01~08`과 패킷 시뮬레이션 불변식을 빠르게 점검하고, [`libcrypto_mock.cpp`](../../tests/native/libcrypto_mock.cpp)·[`mock_server.cpp`](../../tests/native/mock_server.cpp)·[`test_progs.c`](../../tests/native/test_progs.c)는 스트립 심볼·워커 핸드오프·커널 검증기 시험을 맡습니다. 단 이 5개 파일은 `progs/`와 `daemon/` 헤더를 포함하므로 백지에서 따라칠 때는 반드시 7~8장 완료 직후에 작성해야 합니다.
+
+```bash
+make clean && make sim-lib mock-binaries
+make test-offline
+make test-standalone
+```
+
+다음 [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 28개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)부터는 패킷이 커널에 들어오는 순서와 의존성 위상 순서에 맞춰 저장소의 모든 소스 코드를 직접 작성합니다.

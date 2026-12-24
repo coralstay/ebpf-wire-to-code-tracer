@@ -140,7 +140,7 @@ def _detect_strong_binary_magic(data: bytes) -> str | None:
         return "postgres"
     if _is_mqtt_magic(data):
         return "mqtt"
-    return "websocket" if _is_websocket_frame_header(data) else None
+    return None
 
 
 def _is_iscsi_bhs_payload(data: bytes) -> bool:
@@ -230,19 +230,35 @@ def _detect_weak_link_or_wireless(data: bytes, port_hint: int) -> str | None:
     return "wifi" if _is_plausible_wifi_80211(data) else None
 
 
+_WEBSOCKET_UPGRADE_PROTOCOLS = frozenset({"http1", "http2", "tls", "websocket"})
+
+
+def _is_websocket_port_upgrade(data: bytes, port_hint: int) -> bool:
+    if port_hint <= 0:
+        return False
+    port_default_protocol = PORT_DEFAULT_PROTOCOL.get(port_hint)
+    if port_default_protocol is not None and port_default_protocol not in _WEBSOCKET_UPGRADE_PROTOCOLS:
+        return False
+    return _is_websocket_frame_header(data)
+
+
 def detect_protocol(data: bytes, port_hint: int = 0) -> str:
-    """Detect protocol ID: strong magic -> REGISTRY port hint -> structured binary -> L2 heuristics."""
+    """Detect protocol ID: strong magic -> WS upgrade -> REGISTRY port hint -> structured binary -> L2 heuristics."""
     if not data:
         return PORT_DEFAULT_PROTOCOL.get(port_hint, "http1")
     for detector in (_detect_strong_ascii_magic, _detect_strong_binary_magic):
         matched = detector(data)
         if matched is not None:
             return matched
+    if _is_websocket_port_upgrade(data, port_hint):
+        return "websocket"
     if port_hint > 0 and port_hint in PORT_DEFAULT_PROTOCOL:
         return PORT_DEFAULT_PROTOCOL[port_hint]
     structured = _detect_portless_structured_binary(data)
     if structured is not None:
         return structured
+    if port_hint == 0 and _is_websocket_frame_header(data):
+        return "websocket"
     weak_l2 = _detect_weak_link_or_wireless(data, port_hint)
     if weak_l2 is not None:
         return weak_l2

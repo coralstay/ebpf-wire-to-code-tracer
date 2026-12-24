@@ -13,7 +13,7 @@
 #   참고: RFC 9110 §5.1, POSIX signal-safety, 리팩터링 2판(Extract Module).
 # [동작] 입력: 없음(템플릿 상수 모듈) → 처리: poll() 기반 시그널 안전 서버와 NULL/스레드/
 #   드랍 카운터 검증 부하생성기 C 소스 제공 → 출력: FAST_HTTP_SERVER_C, OPENLOOP_GEN_C.
-# [확인] test_advanced_quality.py(DF-01 C 컴파일 차분 테스트 및 EC-26 정적/동적 검증) 통과.
+# [확인] test_round5_security_regressions.py, test_advanced_quality.py 및 실제 C 컴파일/정화기 검증 통과.
 # [한계] 실제 소켓 루프백 실행은 Linux/로컬 루프백 허용 환경에서 gcc/clang으로 컴파일해 수행한다.
 
 """Hardened C source templates for the Open-Loop HTTP/1.1 SLA server and load generator."""
@@ -29,15 +29,20 @@ FAST_HTTP_SERVER_C = r"""
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
+#define KRAY_MAX_BENCH_WORKERS 512
+
 static volatile sig_atomic_t g_stop = 0;
+static atomic_int g_active_workers = 0;
 
 static void on_sig(int sig) {
     (void)sig;
@@ -48,9 +53,15 @@ static int has_ci_header_token(const char *start, const char *end, const char *n
     size_t nlen = strlen(needle);
     if (nlen == 0 || end <= start || (size_t)(end - start) < nlen)
         return 0;
-    for (const char *p = start; p + nlen <= end; p++) {
-        if (strncasecmp(p, needle, nlen) == 0)
+    const char *line = start;
+    while (line < end) {
+        const char *eol = memchr(line, '\n', (size_t)(end - line));
+        const char *line_end = eol ? eol : end;
+        if ((size_t)(line_end - line) >= nlen && strncasecmp(line, needle, nlen) == 0)
             return 1;
+        if (!eol)
+            break;
+        line = eol + 1;
     }
     return 0;
 }
@@ -83,12 +94,22 @@ static void *conn_worker(void *arg) {
     int fd = (int)(intptr_t)arg;
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     char buf[4096];
     size_t buffered = 0;
     while (!g_stop) {
         ssize_t n = read(fd, buf + buffered, sizeof(buf) - 1 - buffered);
-        if (n <= 0)
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            break;
+        }
+        if (n == 0)
             break;
         buffered += (size_t)n;
         buf[buffered] = '\0';
@@ -107,14 +128,23 @@ static void *conn_worker(void *arg) {
             size_t sent = 0;
             while (sent < rlen) {
                 ssize_t w = write(fd, resp + sent, rlen - sent);
-                if (w <= 0) {
+                if (w < 0) {
+                    if (errno == EINTR)
+                        continue;
                     close(fd);
+                    atomic_fetch_sub(&g_active_workers, 1);
+                    return NULL;
+                }
+                if (w == 0) {
+                    close(fd);
+                    atomic_fetch_sub(&g_active_workers, 1);
                     return NULL;
                 }
                 sent += (size_t)w;
             }
             if (want_close) {
                 close(fd);
+                atomic_fetch_sub(&g_active_workers, 1);
                 return NULL;
             }
             pos += req_len;
@@ -130,13 +160,22 @@ static void *conn_worker(void *arg) {
             break;
     }
     close(fd);
+    atomic_fetch_sub(&g_active_workers, 1);
     return NULL;
 }
 
 int main(int argc, char **argv) {
     int port = 18089;
-    if (argc >= 2)
-        port = atoi(argv[1]);
+    if (argc >= 2) {
+        char *ep = NULL;
+        errno = 0;
+        long parsed = strtol(argv[1], &ep, 10);
+        if (errno != 0 || ep == argv[1] || *ep != '\0' || parsed < 1 || parsed > 65535) {
+            fprintf(stderr, "invalid port: %s\n", argv[1]);
+            return 2;
+        }
+        port = (int)parsed;
+    }
 
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
@@ -182,12 +221,19 @@ int main(int argc, char **argv) {
         }
         int cfd = accept(srv, NULL, NULL);
         if (cfd < 0) {
-            if (errno == EINTR)
+            if (errno == EINTR || errno == ECONNABORTED || errno == EAGAIN ||
+                errno == EWOULDBLOCK || errno == EMFILE || errno == ENFILE)
                 continue;
             break;
         }
+        if (atomic_fetch_add(&g_active_workers, 1) >= KRAY_MAX_BENCH_WORKERS) {
+            atomic_fetch_sub(&g_active_workers, 1);
+            close(cfd);
+            continue;
+        }
         pthread_t th;
         if (pthread_create(&th, &attr, conn_worker, (void *)(intptr_t)cfd) != 0) {
+            atomic_fetch_sub(&g_active_workers, 1);
             close(cfd);
         }
     }
@@ -248,22 +294,66 @@ static void sleep_until_ns(uint64_t target_ns) {
     uint64_t now = mono_ns();
     if (now >= target_ns)
         return;
+#ifdef __linux__
     struct timespec ts;
     ts.tv_sec = (time_t)(target_ns / 1000000000ULL);
     ts.tv_nsec = (long)(target_ns % 1000000000ULL);
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
     }
+#else
+    uint64_t delta = target_ns - now;
+    struct timespec req;
+    req.tv_sec = (time_t)(delta / 1000000000ULL);
+    req.tv_nsec = (long)(delta % 1000000000ULL);
+    struct timespec rem;
+    while (nanosleep(&req, &rem) == -1 && errno == EINTR) {
+        req = rem;
+    }
+#endif
 }
 
 static const char *find_ci_header(const char *start, const char *end, const char *needle) {
     size_t nlen = strlen(needle);
     if (nlen == 0 || end <= start || (size_t)(end - start) < nlen)
         return NULL;
-    for (const char *p = start; p + nlen <= end; p++) {
-        if (strncasecmp(p, needle, nlen) == 0)
-            return p;
+    const char *line = start;
+    while (line < end) {
+        const char *eol = memchr(line, '\n', (size_t)(end - line));
+        const char *line_end = eol ? eol : end;
+        if ((size_t)(line_end - line) >= nlen && strncasecmp(line, needle, nlen) == 0)
+            return line;
+        if (!eol)
+            break;
+        line = eol + 1;
     }
     return NULL;
+}
+
+static int is_http_200_status_line(const char *buf, const char *hdr_end) {
+    const char *eol = memchr(buf, '\n', (size_t)(hdr_end - buf));
+    size_t slen = eol ? (size_t)(eol - buf) : (size_t)(hdr_end - buf);
+    if (slen < 12 || strncmp(buf, "HTTP/1.", 7) != 0)
+        return 0;
+    const char *sp = memchr(buf, ' ', slen);
+    if (!sp || (size_t)(sp - buf) + 4 > slen)
+        return 0;
+    return (strncmp(sp + 1, "200", 3) == 0);
+}
+
+static int write_all_fd(int fd, const char *data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t w = write(fd, data + sent, len - sent);
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (w == 0)
+            return -1;
+        sent += (size_t)w;
+    }
+    return 0;
 }
 
 static int connect_loopback(int port) {
@@ -296,8 +386,13 @@ static int read_http_response(int fd, int close_per_req) {
 
     while (total < sizeof(buf) - 1) {
         ssize_t n = read(fd, buf + total, sizeof(buf) - 1 - total);
-        if (n <= 0) {
-            if (close_per_req && total > 0 && strstr(buf, "200 OK") != NULL)
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (n == 0) {
+            if (close_per_req && hdr_len > 0 && is_http_200_status_line(buf, buf + hdr_len))
                 return 0;
             return -1;
         }
@@ -308,11 +403,19 @@ static int read_http_response(int fd, int close_per_req) {
             char *end = strstr(buf, "\r\n\r\n");
             if (end) {
                 hdr_len = (size_t)(end - buf) + 4;
-                if (strstr(buf, "200 OK") == NULL)
+                if (!is_http_200_status_line(buf, end))
                     return -1;
                 const char *cl = find_ci_header(buf, end, "content-length:");
                 if (cl != NULL) {
-                    content_len = strtol(cl + 15, NULL, 10);
+                    const char *val = cl + 15;
+                    while (*val == ' ' || *val == '\t')
+                        val++;
+                    char *ep = NULL;
+                    errno = 0;
+                    long parsed_cl = strtol(val, &ep, 10);
+                    if (errno != 0 || ep == val || parsed_cl < 0 || parsed_cl > (long)(sizeof(buf) - hdr_len))
+                        return -1;
+                    content_len = parsed_cl;
                 }
             }
         }
@@ -332,6 +435,7 @@ static void *worker_main(void *arg) {
         w->path,
         w->close_per_req ? "close" : "keep-alive");
     if (req_len < 0 || (size_t)req_len >= sizeof(req)) {
+        w->errors++;
         return NULL;
     }
 
@@ -341,10 +445,17 @@ static void *worker_main(void *arg) {
     }
 
     double step_ns = (1e9 * (double)w->num_workers) / w->target_rps;
+    if (!isfinite(step_ns) || step_ns < 1.0)
+        step_ns = 1.0;
     double base_off_ns = ((double)w->worker_id * 1e9) / w->target_rps;
+    if (!isfinite(base_off_ns) || base_off_ns < 0.0)
+        base_off_ns = 0.0;
 
-    for (size_t k = 0; ; k++) {
-        uint64_t sched_ns = w->t0_ns + (uint64_t)(base_off_ns + (double)k * step_ns);
+    for (size_t k = 0; k < w->cap + 1000000ULL; k++) {
+        double off_d = base_off_ns + (double)k * step_ns;
+        if (!isfinite(off_d) || off_d < 0.0 || off_d >= 1e18)
+            break;
+        uint64_t sched_ns = w->t0_ns + (uint64_t)off_d;
         if (sched_ns >= w->end_ns)
             break;
 
@@ -359,8 +470,9 @@ static void *worker_main(void *arg) {
             continue;
         }
 
-        ssize_t written = write(fd, req, (size_t)req_len);
-        int ok = (written == req_len) ? (read_http_response(fd, w->close_per_req) == 0) : 0;
+        int ok = (write_all_fd(fd, req, (size_t)req_len) == 0)
+                     ? (read_http_response(fd, w->close_per_req) == 0)
+                     : 0;
 
         if (w->close_per_req || !ok) {
             close(fd);
@@ -414,6 +526,20 @@ static double pct_ms(const uint64_t *sorted_ns, size_t n, double p) {
     return ns / 1e6;
 }
 
+static int is_valid_http_path(const char *p) {
+    if (!p || p[0] != '/' || strlen(p) > 256)
+        return 0;
+    for (const unsigned char *s = (const unsigned char *)p; *s != '\0'; s++) {
+        if (*s <= 0x20 || *s >= 0x7f)
+            return 0;
+    }
+    return 1;
+}
+
+static double safe_json_double(double v) {
+    return isfinite(v) ? v : 0.0;
+}
+
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     int port = 18089;
@@ -425,19 +551,37 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) port = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--rps") == 0 && i + 1 < argc) target_rps = atof(argv[++i]);
-        else if (strcmp(argv[i], "--duration") == 0 && i + 1 < argc) duration_sec = atof(argv[++i]);
+        else if (strcmp(argv[i], "--rps") == 0 && i + 1 < argc) target_rps = strtod(argv[++i], NULL);
+        else if (strcmp(argv[i], "--duration") == 0 && i + 1 < argc) duration_sec = strtod(argv[++i], NULL);
         else if (strcmp(argv[i], "--conns") == 0 && i + 1 < argc) conns = atoi(argv[++i]);
         else if (strcmp(argv[i], "--path") == 0 && i + 1 < argc) path = argv[++i];
         else if (strcmp(argv[i], "--close") == 0) close_per_req = 1;
     }
 
+    if (port < 1 || port > 65535 || !is_valid_http_path(path)) {
+        fprintf(stderr, "invalid port or path argument\n");
+        return 2;
+    }
+    if (!isfinite(target_rps) || target_rps <= 0.0 || target_rps > 1000000.0) {
+        fprintf(stderr, "invalid target_rps (must be finite in (0, 1e6])\n");
+        return 2;
+    }
+    if (!isfinite(duration_sec) || duration_sec <= 0.0 || duration_sec > 3600.0) {
+        fprintf(stderr, "invalid duration_sec (must be finite in (0, 3600])\n");
+        return 2;
+    }
     if (conns < 1) conns = 1;
     if (conns > 256) conns = 256;
-    if (target_rps <= 0.0) target_rps = 1.0;
-    if (duration_sec <= 0.0) duration_sec = 0.1;
 
-    size_t est_per_worker = (size_t)((target_rps * duration_sec) / (double)conns) + 1024;
+    double est_d = (target_rps * duration_sec) / (double)conns;
+    const size_t max_samples_per_worker = 5000000ULL;
+    size_t est_per_worker = (est_d >= (double)max_samples_per_worker)
+                                ? max_samples_per_worker
+                                : ((size_t)est_d + 1024ULL);
+    if (est_per_worker > SIZE_MAX / sizeof(struct sample_t)) {
+        fprintf(stderr, "sample allocation overflow\n");
+        return 2;
+    }
     struct worker_cfg_t *cfgs = calloc((size_t)conns, sizeof(*cfgs));
     pthread_t *threads = calloc((size_t)conns, sizeof(*threads));
     int *started = calloc((size_t)conns, sizeof(*started));
@@ -462,12 +606,14 @@ int main(int argc, char **argv) {
         cfgs[i].end_ns = end_ns;
         cfgs[i].target_rps = target_rps;
         cfgs[i].cap = est_per_worker;
-        cfgs[i].samples = malloc(est_per_worker * sizeof(struct sample_t));
+        cfgs[i].samples = calloc(est_per_worker, sizeof(struct sample_t));
         if (!cfgs[i].samples)
             break;
         if (pthread_create(&threads[i], NULL, worker_main, &cfgs[i]) == 0) {
             started[i] = 1;
             created_count++;
+        } else {
+            break;
         }
     }
 
@@ -482,11 +628,12 @@ int main(int argc, char **argv) {
             total_dropped_samples += cfgs[i].dropped_samples;
         }
     }
-    if (created_count == 0) {
+    if (created_count != conns) {
         for (int i = 0; i < conns; i++) free(cfgs[i].samples);
         free(cfgs);
         free(threads);
         free(started);
+        fprintf(stderr, "worker creation incomplete (%d/%d)\n", created_count, conns);
         return 2;
     }
 
@@ -580,10 +727,10 @@ int main(int argc, char **argv) {
         "\"rfc8239_ipdv_mean_ms\":%.4f,"
         "\"rfc8239_ipdv_p99_ms\":%.4f"
         "}\n",
-        target_rps,
-        duration_sec,
-        wall_sec,
-        wall_sec > 0.0 ? ((double)total_ok / wall_sec) : 0.0,
+        safe_json_double(target_rps),
+        safe_json_double(duration_sec),
+        safe_json_double(wall_sec),
+        safe_json_double(wall_sec > 0.0 ? ((double)total_ok / wall_sec) : 0.0),
         total_ok,
         total_err,
         total_dropped_samples,
@@ -629,4 +776,4 @@ int main(int argc, char **argv) {
 # 2 Open-Loop Coordinated Omission 보정 C 부하생성기 템플릿
 #   설명: malloc NULL 검사, pthread_create 실패 스레드 join 차단, 샘플 버퍼 초과 시 total_dropped_samples JSON 카운터 방출(EC-26)을 보장한다.
 #   관련: kray/sla/harness_runner.py, kray/sla/openloop_stats.py, backlog/drafts/draft-2, test_advanced_quality.py
-#   개념: RFC 5481 PDV, RFC 8239 IPDV, Coordinated Omission, EC-26
+#   개념: RFC 5481 PDV, RFC 3393 IPDV, Coordinated Omission, EC-26

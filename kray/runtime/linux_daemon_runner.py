@@ -43,7 +43,7 @@ from kray.runtime.bpf_map_ops import (
 )
 from kray.runtime.capture_parser import parse_live_jsonl_events
 from kray.symbolicator.symbolicator import BinarySymbolicator
-from kray.transport.process_runner import sudo_prefix
+from kray.transport.process_runner import stop_process_safely, sudo_prefix
 from kray.transport.safe_regex import compile_safe_symbol_regex, safe_regex_search
 
 __all__ = [
@@ -218,6 +218,27 @@ def _drive_live_probes(
     return live_maps_text
 
 
+def _binary_has_bpf_file_caps(binary: Path) -> bool:
+    getcap_bin = next(
+        (candidate for candidate in ("/usr/sbin/getcap", "/sbin/getcap", "/usr/bin/getcap") if Path(candidate).exists()),
+        "",
+    )
+    if not getcap_bin:
+        return False
+    try:
+        res = subprocess.run(
+            [getcap_bin, str(binary)],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        out = res.stdout.lower()
+        return ("cap_bpf" in out) or ("cap_sys_admin" in out)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _build_local_daemon_argv(
     config: Any,
     daemon_bin: Path,
@@ -226,10 +247,11 @@ def _build_local_daemon_argv(
 ) -> list[str]:
     duration_sec = "3" if has_listener else "2"
     safe_iface = validate_iface(str(config.iface))
-    prefix = sudo_prefix()
+    resolved_bin = daemon_bin.resolve()
+    prefix = [] if _binary_has_bpf_file_caps(resolved_bin) else sudo_prefix()
     daemon_argv = [
         *([*prefix, "--"] if prefix else []),
-        str(daemon_bin.resolve()),
+        str(resolved_bin),
         "-p",
         str(int(config.port)),
         "-i",
@@ -244,13 +266,9 @@ def _build_local_daemon_argv(
     return daemon_argv
 
 
-def _terminate_daemon_quietly(daemon_process: subprocess.Popen[str]) -> None:
+def _terminate_daemon_quietly(daemon_process: subprocess.Popen[str], *, use_sudo: bool = False) -> None:
     if daemon_process.poll() is None:
-        try:
-            daemon_process.terminate()
-            daemon_process.wait(timeout=1.0)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        stop_process_safely(daemon_process, use_sudo=use_sudo, timeout_sec=2.0)
 
 
 def run_local_linux_daemon(
@@ -265,6 +283,7 @@ def run_local_linux_daemon(
     tcp_open, _, udp_open, _ = probe_state
     live_maps_text = _snapshot_live_maps(server_bin, int(config.pid))
     daemon_argv = _build_local_daemon_argv(config, daemon_bin, uprobe_args, tcp_open or udp_open)
+    uses_sudo = bool(daemon_argv and daemon_argv[0] == "sudo")
 
     clear_pinned_runtime_config_map()
     daemon_process = subprocess.Popen(
@@ -285,7 +304,7 @@ def run_local_linux_daemon(
             live_maps_text = _snapshot_live_maps(server_bin, int(config.pid), first_pid)
         return raw_records, events, live_maps_text
     finally:
-        _terminate_daemon_quietly(daemon_process)
+        _terminate_daemon_quietly(daemon_process, use_sudo=uses_sudo)
 
 
 def run_local_linux_capture(

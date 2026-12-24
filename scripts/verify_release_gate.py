@@ -9,14 +9,14 @@
 # updated_date: '2026-12-13'
 # ---
 # [왜] 기존 release.yml은 Ubuntu amd64에서 --version과 readelf -d만 확인하고 즉시 공개 릴리스를
-#   발행해, amd64 실커널 BPF Verifier 결함, Alpine busybox/Debian dash/Rocky Python 3.9 설치 호환성,
-#   Uprobe·SIGINT 정리·권한 오류(EX_NOPERM)·바이너리 하드닝(NX/strip) 검증 공백이 존재했다.
+#   발행해, amd64 실커널 BPF Verifier 결함, Rocky/Debian/Ubuntu glibc 설치 호환성,
+#   Uprobe·SIGINT 정리·권한 오류(EX_NOPERM)·바이너리 하드닝(NX/RELRO/strip) 검증 공백이 존재했다.
 #   CI와 로컬/타겟 VM에서 동일 로직을 재사용하는 Python 3.9+ 표준 라이브러리 검증 게이트를 구축한다
 #   (dev-toolchain decision-26, POSIX.1-2024, ELF64/System V ABI, BSD <sysexits.h>, SLSA).
 # [동작] 입력: 서브커맨드(elf | install-e2e | kernel-live | macos-remote-ssh)와 아티팩트/설치 경로 →
-#   처리: ELF 정적·NX·strip 검사, 로컬 HTTP 서버 기반 설치·재설치·변조 차단·제거 E2E,
-#   실커널 Always-On·표준 RingBuf·L7 Uprobe·SIGINT 누수 0건·비권한 EX_NOPERM 검증 →
-#   출력: 단계별 검증 로그 및 종료 코드(0=전량 통과, 비0=게이트 차단).
+#   처리: GNU C Library (glibc) ELF 동적 링크·musl 차단·GLIBC 버전 상한·NX/RELRO·strip 검사,
+#   로컬 HTTP 서버 기반 설치·재설치·변조 차단·제거 E2E, 실커널 Always-On·표준 RingBuf·L7 Uprobe·
+#   SIGINT 누수 0건·비권한 EX_NOPERM 검증 → 출력: 단계별 검증 로그 및 종료 코드(0=전량 통과, 비0=차단).
 # [확인] test_cli_installable.py 단위 테스트, GitHub Actions 드라이런(amd64/arm64 + 3종 배포판 + macOS),
 #   Rocky Linux 9.8 실커널 및 macOS 원격 SSH 실전 실행으로 검증.
 # [한계] kernel-live 서브커맨드는 Linux 커널과 passwordless sudo(또는 root)·BTF(/sys/kernel/btf/vmlinux)를
@@ -33,6 +33,8 @@ import http.server
 import json
 import os
 import platform
+import re
+import shlex
 import shutil
 import socketserver
 import subprocess
@@ -145,33 +147,123 @@ def _run(
     return proc
 
 
-def _check_elf_binary(
-    daemon_path: Path,
-    expected_version: str | None,
-    expected_arch: str | None,
-    require_stripped: bool,
-) -> dict[str, Any]:
-    """Verify static ELF linkage (0 shared libs), NX GNU_STACK, debug stripping, and --version."""  # ---- 1
+_ALLOWED_GLIBC_RUNTIME_LIBS = frozenset(
+    {
+        "libc.so.6",
+        "ld-linux-x86-64.so.2",
+        "ld-linux-aarch64.so.1",
+        "libpthread.so.0",
+        "libdl.so.2",
+        "libm.so.6",
+        "librt.so.1",
+        "libgcc_s.so.1",
+    }
+)
+_OPTIONAL_SYSTEM_LIB_PREFIXES = ("libbpf.so.", "libelf.so.", "libz.so.", "libzstd.so.")
+_DT_NEEDED_RE = re.compile(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]|NEEDED\s+(\S+)")
+_GLIBC_VER_RE = re.compile(r"GLIBC_(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def _parse_version_tuple(version_text: str) -> tuple[int, ...]:
+    parts = [int(chunk) for chunk in version_text.strip().split(".") if chunk.isdigit()]
+    if not parts:
+        raise ValueError(f"Invalid glibc version specification: {version_text!r}")
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def _extract_needed_libraries(readelf_dynamic_output: str) -> list[str]:
+    needed: list[str] = []
+    for line in readelf_dynamic_output.splitlines():
+        match = _DT_NEEDED_RE.search(line)
+        if not match:
+            continue
+        lib_name = (match.group(1) or match.group(2) or "").strip()
+        if lib_name:
+            needed.append(lib_name)
+    return needed
+
+
+def _extract_max_glibc_version(readelf_version_output: str) -> tuple[tuple[int, int, int] | None, str | None]:
+    best_tuple: tuple[int, int, int] | None = None
+    best_label: str | None = None
+    for match in _GLIBC_VER_RE.finditer(readelf_version_output):
+        major = int(match.group(1))
+        minor = int(match.group(2))
+        patch = int(match.group(3) or 0)
+        candidate = (major, minor, patch)
+        if best_tuple is None or candidate > best_tuple:
+            best_tuple = candidate
+            best_label = f"{major}.{minor}" if patch == 0 else f"{major}.{minor}.{patch}"
+    return best_tuple, best_label
+
+
+def _verify_elf_header_and_arch(
+    daemon_path: Path, readelf_env: dict[str, str], expected_arch: str | None, require_pie: bool
+) -> bool:
     if not daemon_path.is_file() or not os.access(str(daemon_path), os.X_OK):
         raise RuntimeError(f"Daemon binary missing or non-executable: {daemon_path}")
-
     magic = daemon_path.read_bytes()[:4]
     if magic != b"\x7fELF":
         raise RuntimeError(f"Not an ELF binary: {daemon_path} (magic={magic!r})")
-
-    hdr_out = _run(["readelf", "-h", str(daemon_path)]).stdout
+    hdr_out = _run(["readelf", "-h", str(daemon_path)], env=readelf_env).stdout
     if "ELF64" not in hdr_out:
         raise RuntimeError(f"Expected ELF64 header:\n{hdr_out}")
     if expected_arch == "amd64" and "X86-64" not in hdr_out.upper():
         raise RuntimeError(f"Expected x86-64 ELF machine for amd64:\n{hdr_out}")
     if expected_arch == "arm64" and "AARCH64" not in hdr_out.upper():
         raise RuntimeError(f"Expected AArch64 ELF machine for arm64:\n{hdr_out}")
+    is_pie = bool(re.search(r"Type:\s+DYN\b", hdr_out))
+    if require_pie and not is_pie:
+        raise RuntimeError(f"Expected PIE (ET_DYN) ELF header when --require-pie is set:\n{hdr_out}")
+    return is_pie
 
-    dyn_out = _run(["readelf", "-d", str(daemon_path)]).stdout
-    if "no dynamic section" not in dyn_out.lower():
-        raise RuntimeError(f"Expected fully static binary with no dynamic section:\n{dyn_out}")
 
-    phdr_out = _run(["readelf", "-lW", str(daemon_path)]).stdout
+def _verify_elf_needed_libraries(dyn_out: str, allow_system_libs: bool) -> list[str]:
+    if "no dynamic section" in dyn_out.lower():
+        raise RuntimeError(f"Expected glibc dynamically linked ELF binary (found static/no dynamic section):\n{dyn_out}")
+    if "musl" in dyn_out.lower():
+        raise RuntimeError(f"Disallowed musl dependency detected in ELF dynamic section:\n{dyn_out}")
+    needed_libraries = _extract_needed_libraries(dyn_out)
+    if "libc.so.6" not in needed_libraries:
+        raise RuntimeError(f"Expected glibc runtime 'libc.so.6' in DT_NEEDED, found: {needed_libraries}")
+    for lib_name in needed_libraries:
+        if "musl" in lib_name.lower():
+            raise RuntimeError(f"Disallowed musl shared library in DT_NEEDED: {lib_name}")
+        is_core_glibc = lib_name in _ALLOWED_GLIBC_RUNTIME_LIBS
+        is_allowed_system = allow_system_libs and lib_name.startswith(_OPTIONAL_SYSTEM_LIB_PREFIXES)
+        if not (is_core_glibc or is_allowed_system):
+            raise RuntimeError(
+                f"Unexpected DT_NEEDED shared library '{lib_name}' (allowed core glibc: "
+                f"{sorted(_ALLOWED_GLIBC_RUNTIME_LIBS)}, allow_system_libs={allow_system_libs})"
+            )
+    return needed_libraries
+
+
+def _verify_elf_glibc_ceiling(
+    daemon_path: Path, readelf_env: dict[str, str], max_glibc: str | None
+) -> str | None:
+    ver_info_out = _run(["readelf", "-V", str(daemon_path)], env=readelf_env).stdout
+    max_glibc_tuple, max_glibc_label = _extract_max_glibc_version(ver_info_out)
+    if max_glibc is None:
+        return max_glibc_label
+    cleaned_max_glibc = max_glibc.strip()
+    if not cleaned_max_glibc:
+        raise RuntimeError("Empty --max-glibc ceiling is disallowed (fail-closed)")
+    if max_glibc_tuple is None:
+        raise RuntimeError(
+            f"Missing GLIBC_* symbol version entries in readelf -V (fail-closed ceiling GLIBC_{cleaned_max_glibc})"
+        )
+    ceiling_tuple = _parse_version_tuple(cleaned_max_glibc)
+    if max_glibc_tuple > ceiling_tuple:
+        raise RuntimeError(
+            f"ELF requires GLIBC_{max_glibc_label}, exceeding allowed ceiling GLIBC_{cleaned_max_glibc}"
+        )
+    return max_glibc_label
+
+
+def _verify_gnu_stack_nx(phdr_out: str) -> str:
     stack_lines = [line.strip() for line in phdr_out.splitlines() if "GNU_STACK" in line]
     if not stack_lines:
         raise RuntimeError(f"Missing GNU_STACK program header (cannot prove NX):\n{phdr_out}")
@@ -180,12 +272,33 @@ def _check_elf_binary(
             raise RuntimeError(f"Executable stack detected (NX violation): {line}")
         if "RW" not in line:
             raise RuntimeError(f"Unexpected GNU_STACK flags (expected RW): {line}")
+    return stack_lines[0]
 
-    sec_out = _run(["readelf", "-SW", str(daemon_path)]).stdout
+
+def _verify_elf_relro_nx_and_strip(
+    daemon_path: Path, readelf_env: dict[str, str], dyn_out: str, require_stripped: bool
+) -> tuple[str, bool]:
+    has_bind_now = ("BIND_NOW" in dyn_out) or any(
+        "FLAGS_1" in line and "NOW" in line for line in dyn_out.splitlines()
+    )
+    if not has_bind_now:
+        raise RuntimeError(f"Missing BIND_NOW / FLAGS_1 NOW (Full RELRO required):\n{dyn_out}")
+    phdr_out = _run(["readelf", "-lW", str(daemon_path)], env=readelf_env).stdout
+    if "musl" in phdr_out.lower():
+        raise RuntimeError(f"Disallowed musl ELF interpreter detected in program headers:\n{phdr_out}")
+    if "GNU_RELRO" not in phdr_out:
+        raise RuntimeError(f"Missing GNU_RELRO program header (Full RELRO required):\n{phdr_out}")
+    nx_stack_line = _verify_gnu_stack_nx(phdr_out)
+    sec_out = _run(["readelf", "-SW", str(daemon_path)], env=readelf_env).stdout
     has_debug_info = ".debug_info" in sec_out
     if require_stripped and has_debug_info:
         raise RuntimeError("Found .debug_info section despite --require-stripped")
+    return nx_stack_line, has_debug_info
 
+
+def _verify_elf_version_banner(
+    daemon_path: Path, expected_version: str | None, expected_arch: str | None
+) -> str:
     ver_out = _run([str(daemon_path), "--version"]).stdout.strip()
     if expected_version:
         clean_ver = expected_version.lstrip("v")
@@ -193,17 +306,43 @@ def _check_elf_binary(
             raise RuntimeError(f"Expected 'tracer_daemon v{clean_ver}' in --version, got: {ver_out!r}")
     if expected_arch and f"({expected_arch})" not in ver_out and f" {expected_arch})" not in ver_out:
         raise RuntimeError(f"Expected arch '{expected_arch}' in --version, got: {ver_out!r}")
+    return ver_out
 
-    size_bytes = daemon_path.stat().st_size
+
+def _check_elf_binary(
+    daemon_path: Path,
+    expected_version: str | None,
+    expected_arch: str | None,
+    require_stripped: bool,
+    max_glibc: str | None = "2.34",
+    allow_system_libs: bool = False,
+    require_pie: bool = False,
+) -> dict[str, Any]:
+    """Verify GNU C Library (glibc) ELF linkage, zero musl refs, PIE/NX/RELRO, strip, and --version."""  # ---- 1
+    readelf_env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
+    is_pie = _verify_elf_header_and_arch(daemon_path, readelf_env, expected_arch, require_pie)
+    dyn_out = _run(["readelf", "-d", str(daemon_path)], env=readelf_env).stdout
+    needed_libraries = _verify_elf_needed_libraries(dyn_out, allow_system_libs)
+    max_glibc_label = _verify_elf_glibc_ceiling(daemon_path, readelf_env, max_glibc)
+    nx_gnu_stack, has_debug_info = _verify_elf_relro_nx_and_strip(
+        daemon_path, readelf_env, dyn_out, require_stripped
+    )
+    ver_out = _verify_elf_version_banner(daemon_path, expected_version, expected_arch)
+
     report = {
         "daemon": str(daemon_path),
-        "size_bytes": size_bytes,
-        "static_no_dynamic_section": True,
-        "nx_gnu_stack": stack_lines[0],
+        "size_bytes": daemon_path.stat().st_size,
+        "glibc_linked": True,
+        "musl_detected": False,
+        "needed_libraries": needed_libraries,
+        "max_glibc_version": max_glibc_label,
+        "pie_et_dyn": is_pie,
+        "full_relro": True,
+        "nx_gnu_stack": nx_gnu_stack,
         "has_debug_info": has_debug_info,
         "version_output": ver_out,
     }
-    print(f"[PASS] ELF hardening gate: {json.dumps(report, ensure_ascii=False)}")
+    print(f"[PASS] ELF hardening gate (glibc): {json.dumps(report, ensure_ascii=False)}")
     return report
 
 
@@ -214,6 +353,35 @@ def _start_static_http_server(directory: Path) -> tuple[_ReusableThreadingHTTPSe
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, port
+
+
+def _verify_installed_completions_and_doctor(
+    kray_bin: Path,
+    daemon_bin: Path,
+    clean_ver: str,
+    with_daemon: bool,
+    no_path_env: dict[str, str],
+) -> None:
+    for shell, needle in (
+        ("zsh", "#compdef kray"),
+        ("bash", "_kray_completions"),
+        ("fish", "complete -c kray"),
+    ):
+        comp_out = _run([str(kray_bin), "completion", shell], cwd="/tmp", env=no_path_env).stdout
+        if needle not in comp_out:
+            raise RuntimeError(f"Completion check failed for {shell}")
+
+    doc_proc = _run([str(kray_bin), "doctor", "--json"], cwd="/tmp", env=no_path_env, check=False)
+    doc = json.loads(doc_proc.stdout)
+    if doc.get("repo_checkout") is not False:
+        raise RuntimeError(f"Expected repo_checkout=False, got: {doc}")
+    if doc.get("kray_version") != clean_ver:
+        raise RuntimeError(f"Expected doctor kray_version={clean_ver}, got: {doc.get('kray_version')}")
+    if with_daemon:
+        checks = {item["name"]: item for item in doc.get("checks", [])}
+        d_chk = checks.get("kray_daemon", {})
+        if not d_chk.get("ok") or d_chk.get("detail") != str(daemon_bin):
+            raise RuntimeError(f"Sibling kray-daemon not resolved without PATH: {d_chk}")
 
 
 def _verify_installed_cli(prefix: Path, version: str, with_daemon: bool) -> None:
@@ -245,26 +413,7 @@ def _verify_installed_cli(prefix: Path, version: str, with_daemon: bool) -> None
     if "22 Communication Protocols" not in list_out:
         raise RuntimeError(f"kray proto list check failed:\n{list_out}")
 
-    for shell, needle in (
-        ("zsh", "#compdef kray"),
-        ("bash", "_kray_completions"),
-        ("fish", "complete -c kray"),
-    ):
-        comp_out = _run([str(kray_bin), "completion", shell], cwd="/tmp", env=no_path_env).stdout
-        if needle not in comp_out:
-            raise RuntimeError(f"Completion check failed for {shell}")
-
-    doc_proc = _run([str(kray_bin), "doctor", "--json"], cwd="/tmp", env=no_path_env, check=False)
-    doc = json.loads(doc_proc.stdout)
-    if doc.get("repo_checkout") is not False:
-        raise RuntimeError(f"Expected repo_checkout=False, got: {doc}")
-    if doc.get("kray_version") != clean_ver:
-        raise RuntimeError(f"Expected doctor kray_version={clean_ver}, got: {doc.get('kray_version')}")
-    if with_daemon:
-        checks = {item["name"]: item for item in doc.get("checks", [])}
-        d_chk = checks.get("kray_daemon", {})
-        if not d_chk.get("ok") or d_chk.get("detail") != str(daemon_bin):
-            raise RuntimeError(f"Sibling kray-daemon not resolved without PATH: {d_chk}")
+    _verify_installed_completions_and_doctor(kray_bin, daemon_bin, clean_ver, with_daemon, no_path_env)
 
 
 @contextlib.contextmanager
@@ -319,13 +468,18 @@ def _verify_fresh_and_upgrade_install(
     _verify_installed_cli(prefix, version, args.with_daemon)
     print("[PASS] 2/5 Idempotent in-place upgrade / reinstall")
 
-    if args.with_daemon and shutil.which("readelf"):
-        _check_elf_binary(
-            prefix / "bin" / "kray-daemon",
-            expected_version=version,
-            expected_arch=args.expected_arch,
-            require_stripped=args.require_stripped,
-        )
+    if args.with_daemon:
+        if shutil.which("readelf"):
+            _check_elf_binary(
+                prefix / "bin" / "kray-daemon",
+                expected_version=version,
+                expected_arch=args.expected_arch,
+                require_stripped=args.require_stripped,
+            )
+        elif sys.platform.startswith("linux"):
+            raise RuntimeError(
+                "Missing 'readelf' on Linux with --with-daemon (fail-closed: install binutils to verify glibc ELF gate)"
+            )
 
 
 def _verify_missing_version_rejected(
@@ -402,6 +556,8 @@ def _cmd_install_e2e(args: argparse.Namespace) -> int:
             raise RuntimeError("--expect-downloader wget requested, but curl is installed in PATH")
         if not shutil.which("wget"):
             raise RuntimeError("--expect-downloader wget requested, but wget is missing")
+    elif args.expect_downloader == "curl" and not shutil.which("curl"):
+        raise RuntimeError("--expect-downloader curl requested, but curl is missing from PATH")
 
     with tempfile.TemporaryDirectory(prefix="kray_gate_inst_") as td:
         td_path = Path(td)
@@ -489,7 +645,7 @@ def _test_unprivileged_noperm(daemon_path: Path, port: int) -> None:
     if os.geteuid() == 0:
         if shutil.which("su"):
             res = _run(
-                ["su", "-s", "/bin/sh", "nobody", "-c", f"'{daemon_path}' -p {port} -d 1"],
+                ["su", "-s", "/bin/sh", "nobody", "-c", f"{shlex.quote(str(daemon_path))} -p {int(port)} -d 1"],
                 check=False,
                 timeout=15.0,
             )
@@ -599,23 +755,31 @@ def _compile_and_start_uprobe_target(
 
 def _assert_uprobe_l7_events(stdout: str, stderr: str, attach_sec: float) -> None:
     events = _parse_json_lines(stdout)
-    l7_entries = [
-        ev for ev in events
+    entry_by_req = {
+        str(ev["req_id"]): ev
+        for ev in events
         if ev.get("osi") == 7 and ev.get("is_ret") == 0 and ev.get("req_id") not in (None, "", "0x0")
-    ]
-    l7_exits = [
-        ev for ev in events
-        if ev.get("osi") == 7 and ev.get("is_ret") == 1 and int(ev.get("duration_ns", 0)) >= 1_000_000
-    ]
-    matched_req_ids = {str(ev["req_id"]) for ev in l7_entries} & {str(ev["req_id"]) for ev in l7_exits}
+    }
+    matched_req_ids: set[str] = set()
+    for ev in events:
+        if ev.get("osi") != 7 or ev.get("is_ret") != 1:
+            continue
+        rid = str(ev.get("req_id", ""))
+        entry_ev = entry_by_req.get(rid)
+        if entry_ev is None:
+            continue
+        wall_ns = int(ev.get("ts", 0)) - int(entry_ev.get("ts", 0))
+        on_cpu_ns = int(ev.get("duration_ns", 0))
+        if wall_ns >= 1_000_000 and 0 < on_cpu_ns < wall_ns:
+            matched_req_ids.add(rid)
     if not matched_req_ids:
         raise RuntimeError(
-            f"Expected correlated L7 Uprobe entry+exit (osi=7, duration>=1ms), "
-            f"got entries={len(l7_entries)} exits={len(l7_exits)}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+            f"Expected correlated L7 Uprobe entry+exit with wall>=1ms and On-CPU/Off-CPU separation, "
+            f"got entries={len(entry_by_req)} matched={len(matched_req_ids)}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
         )
     print(
         f"[PASS] 4/5 Real Wire-to-Code L7 Uprobe capture "
-        f"(attach={attach_sec:.2f}s, entries={len(l7_entries)}, exits={len(l7_exits)}, correlated_reqs={len(matched_req_ids)})"
+        f"(attach={attach_sec:.2f}s, entries={len(entry_by_req)}, correlated_reqs={len(matched_req_ids)}, off_cpu_separated=true)"
     )
 
 
@@ -724,8 +888,10 @@ def _cmd_macos_remote_ssh(args: argparse.Namespace) -> int:
 
     with tempfile.TemporaryDirectory(prefix="kray_macos_ssh_gate_") as td:
         prefix = Path(td) / "prefix"
+        dl = _run(["curl", "--proto", "=https", "--tlsv1.2", "-fsSL", "--", install_url], cwd="/tmp", timeout=45.0)
         inst = _run(
-            ["sh", "-c", f"curl -fsSL '{install_url}' | sh -s -- --version '{version}' --prefix '{prefix}'"],
+            ["/bin/sh", "-s", "--", "--version", version, "--prefix", str(prefix)],
+            input_text=dl.stdout,
             cwd="/tmp",
             timeout=90.0,
         )
@@ -759,7 +925,8 @@ def _cmd_macos_remote_ssh(args: argparse.Namespace) -> int:
             raise RuntimeError(f"Remote SSH always-on trace missing histogram:\n{trace_res.stdout}\n{trace_res.stderr}")
 
         _run(
-            ["sh", "-c", f"curl -fsSL '{install_url}' | sh -s -- --uninstall --prefix '{prefix}'"],
+            ["/bin/sh", "-s", "--", "--uninstall", "--prefix", str(prefix)],
+            input_text=dl.stdout,
             cwd="/tmp",
             timeout=60.0,
         )
@@ -777,11 +944,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Pre-publish release verification gates for kray.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_elf = sub.add_parser("elf", help="Verify static ELF linkage, NX stack, debug strip, and --version.")
+    p_elf = sub.add_parser("elf", help="Verify glibc ELF linkage, zero musl refs, NX stack, debug strip, and --version.")
     p_elf.add_argument("daemon_path", help="Path to kray-daemon or tracer_daemon binary")
     p_elf.add_argument("--expected-version", default=None)
     p_elf.add_argument("--expected-arch", choices=("amd64", "arm64"), default=None)
+    p_elf.add_argument("--max-glibc", default="2.34")
+    p_elf.add_argument("--allow-system-libs", action="store_true")
     p_elf.add_argument("--require-stripped", action="store_true")
+    p_elf.add_argument("--require-pie", action="store_true")
 
     p_inst = sub.add_parser("install-e2e", help="Verify piped install.sh E2E over local HTTP server.")
     p_inst.add_argument("--dist-dir", required=True)
@@ -812,6 +982,9 @@ def main(argv: list[str] | None = None) -> int:
             expected_version=args.expected_version,
             expected_arch=args.expected_arch,
             require_stripped=args.require_stripped,
+            max_glibc=args.max_glibc,
+            allow_system_libs=args.allow_system_libs,
+            require_pie=args.require_pie,
         )
         return EX_OK
     if args.cmd == "install-e2e":
@@ -832,8 +1005,8 @@ if __name__ == "__main__":
 
 
 # ======== 노트 ========
-# 1 ELF 하드닝 및 정적 링크 검증 기준
-#   설명: 공유 라이브러리 0개(no dynamic section), 비실행 스택(GNU_STACK RW, RWE 금지), --strip-debug 적용 시
-#   .debug_info 부재, 그리고 아키텍처·버전 출력 일치를 단일 게이트로 강제한다.
-#   관련: .github/workflows/release.yml, daemon/daemon_types.h, tracer_daemon.c
-#   개념: ELF64/System V ABI, Non-Executable Stack(NX), musl 정적 링크
+# 1 ELF 하드닝 및 GNU C Library (glibc) 링크 검증 기준
+#   설명: glibc 런타임(libc.so.6) 동적 링크, musl 의존성 0건, 허용 DT_NEEDED 및 GLIBC 심볼 버전 상한,
+#   비실행 스택(GNU_STACK RW, RWE 금지), --strip-debug 적용 시 .debug_info 부재, 아키텍처·버전 일치를 강제한다.
+#   관련: .github/workflows/release.yml, daemon/daemon_types.h, daemon/tracer_daemon.c
+#   개념: ELF64/System V ABI, Non-Executable Stack(NX), GNU C Library (glibc) 호환성 게이트

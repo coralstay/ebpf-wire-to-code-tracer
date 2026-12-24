@@ -30,6 +30,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -1066,8 +1067,7 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         self.assertNotIn("Cache Key", self._fmap(l7_storage.dissect_memcached(mc_resp)))
         self.assertEqual(self._fmap(l7_storage.dissect_memcached(struct.pack("!BBHBBHIIQ", 0x99, 0xFE, 0, 0, 0, 0, 0, 0, 0)))["Magic Byte"], "0x99")
 
-    def test_dissectors_l7_web_models_and_formatter_golden(self) -> None:
-        """Cover HTTP/1.1, HTTP/2+gRPC+Protobuf, TLS, WebSocket, models.py, and formatter.py."""
+    def _assert_http1_and_security_cases(self) -> None:
         # HTTP/1.1 request (0/1/2/3-part), response (0/1/2/3-part), LF-only, exact 120B vs 121B body truncation
         f_empty_req = proto_models.DissectedFrame("http1", "HTTP/1.1", "L7", "")
         l7_web._dissect_http1_request_line(f_empty_req, "", [])
@@ -1134,7 +1134,6 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         f_cr = l7_web.dissect_http1(b"GET / HTTP/1.1\r\nHost: bare\rcr\r\n\r\nBody")
         self.assertEqual(self._fmap(f_cr)["Line-Ending Discrepancy"], "BARE_LF_OR_CR_DETECTED")
         self.assertIn("\\r", self._fmap(f_cr)["Header [Host]"])
-        # Bare LF/CR ONLY in body must NOT flag header discrepancy; leading LF + tail CR must flag it
         f_clean_body_lf = l7_web.dissect_http1(b"GET / HTTP/1.1\r\nHost: ok\r\n\r\nBody\nLine2\rTail")
         self.assertNotIn("Line-Ending Discrepancy", self._fmap(f_clean_body_lf))
         f_lead_lf_tail_cr = l7_web.dissect_http1(b"\nHost: a\r")
@@ -1145,6 +1144,7 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         self.assertTrue(disc_tailcr)
         self.assertEqual(lines_tailcr, ["GET / HTTP/1.1\rHost: x"])
 
+    def _assert_http2_grpc_and_protobuf_cases(self) -> None:
         # LEB128 varint (multi-byte, non-zero offset, exact 10B max vs 11B overflow, truncated, empty)
         self.assertEqual(l7_web._decode_leb128_varint(b"\xac\x02", 0), (300, 2))
         self.assertEqual(l7_web._decode_leb128_varint(b"\xff\xac\x02", 1), (300, 3))
@@ -1158,7 +1158,7 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         self.assertEqual(len(l7_web.dissect_http2(preface + b"\x00" * 8).fields), 1)
         h2_hdr = bytes([0, 0, 4, 1, 0x25]) + struct.pack("!I", 0x80000003) + b"\x82\x86\x84\x41"
         pb_str = b"\x0a\x02hi"
-        grpc_body = b"\x00" + struct.pack("!I", len(pb_str)) + pb_str + b"\xff"  # trailing extra byte tests message_length slice
+        grpc_body = b"\x00" + struct.pack("!I", len(pb_str)) + pb_str + b"\xff"
         padded_payload = bytes([2]) + grpc_body + b"\x00\x00"
         d_hdr = bytes([0, 0, len(padded_payload), 0, 0x09]) + struct.pack("!I", 0x80000003) + padded_payload
         f_h2 = l7_web.dissect_http2(preface + h2_hdr + d_hdr)
@@ -1175,19 +1175,16 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         self.assertEqual(m_h2["DATA Pad Length"], "2 bytes")
         self.assertIn("field #1 (wire_type=2 LEN): 'hi'", m_h2["Protobuf Wire Field"])
         self.assertEqual(h_h2["Protobuf Wire Field"], pb_str.hex())
-        # Payload > 48B truncation & 3-byte length (0x010102 = 65794B)
         f_h2_big = l7_web.dissect_http2(bytes([1, 1, 2, 4, 0]) + struct.pack("!I", 7) + (b"\xab" * 50))
         self.assertEqual(self._fmap(f_h2_big)["Payload Length"], "65794")
         self.assertEqual(len(self._fmap(f_h2_big)["Frame Payload"]), 96)
         self.assertEqual(f_h2_big.summary, "HTTP/2 Frame: SETTINGS (Stream: 7, Len: 65794)")
-        # gRPC DATA with non-zero byte[0] & byte[1] in 24-bit payload length (0x010102 = 65794B)
         h2_grpc_big = l7_web.dissect_http2(h2_hdr + bytes([1, 1, 2, 0, 1]) + struct.pack("!I", 9) + b"\x00\x00\x00\x00\x00")
         self.assertEqual(self._fmap(h2_grpc_big)["gRPC DATA Frame"], "Stream=9, Len=65794B")
         for ftype, flbl in ((0, "DATA"), (1, "HEADERS"), (2, "PRIORITY"), (3, "RST_STREAM"), (4, "SETTINGS"), (5, "PUSH_PROMISE"), (6, "PING"), (7, "GOAWAY"), (8, "WINDOW_UPDATE"), (9, "CONTINUATION")):
             self.assertIn(flbl, self._fmap(l7_web.dissect_http2(bytes([0, 0, 0, ftype, 0]) + struct.pack("!I", 1)))["Frame Type"])
         self.assertEqual(l7_web._decode_http2_flags(4, 1), "ACK")
         self.assertEqual(l7_web._decode_http2_flags(1, 32), "PRIORITY")
-        # gRPC DATA boundaries: 4B too short, exact 5B compressed=1, non-DATA trailing frame skipped, PADDED empty/exact
         h2_4b = l7_web.dissect_http2(h2_hdr + bytes([0, 0, 4, 0, 1]) + struct.pack("!I", 1) + b"\x00\x00\x00\x00")
         self.assertNotIn("gRPC Compressed-Flag", self._fmap(h2_4b))
         h2_5b = l7_web.dissect_http2(h2_hdr + bytes([0, 0, 5, 0, 1]) + struct.pack("!I", 1) + b"\x01\x00\x00\x00\x00")
@@ -1196,11 +1193,9 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         h2_non_data = l7_web.dissect_http2(h2_hdr + bytes([0, 0, 5, 4, 0]) + struct.pack("!I", 0) + b"\x00" * 5)
         self.assertNotIn("gRPC DATA Frame", self._fmap(h2_non_data))
 
-        # PADDED_ERROR when empty or pad_len >= payload_len
         for bad_pad_body in (b"", b"\x02\x00", b"\x03ab"):
             bad_pad = bytes([0, 0, len(bad_pad_body), 0, 0x08]) + struct.pack("!I", 5) + bad_pad_body
             self.assertIn("PADDED_ERROR", self._fmap(l7_web.dissect_http2(h2_hdr + bad_pad))["gRPC DATA Frame"])
-        # Direct Protobuf wire types 0 (VARINT), 1 (I64), 2 (LEN), 5 (I32) with trailing extra byte + truncated negative cases
         for pb_bytes, expected_sub, exp_hex in (
             (b"\x08\xac\x02\xaa", "field #1 (wire_type=0 VARINT): 300", b"\x08\xac\x02".hex()),
             (b"\x11" + struct.pack("<Q", 0x1122334455667788) + b"\xaa", "field #2 (wire_type=1 I64): 0x1122334455667788", (b"\x11" + struct.pack("<Q", 0x1122334455667788)).hex()),
@@ -1216,7 +1211,7 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
             l7_web._decode_protobuf_field(f_pb_bad, pb_bad)
             self.assertEqual(f_pb_bad.fields, [], pb_bad)
 
-        # TLS: all content types/versions/handshakes/ciphers, 16384B vs 16385B, ClientHello boundaries & extensions
+    def _assert_tls_and_websocket_cases(self) -> None:
         self.assertEqual(l7_web.dissect_tls(b"\x16\x03\x03\x00").fields, [])
         for ct, ct_lbl in ((20, "ChangeCipherSpec"), (21, "Alert"), (22, "Handshake"), (23, "ApplicationData")):
             self.assertIn(ct_lbl, self._fmap(l7_web.dissect_tls(struct.pack("!BHH", ct, 0x0303, 1)))["Content Type"])
@@ -1240,7 +1235,6 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         self.assertEqual(h_sh["Length"], "0032")
         self.assertEqual(m_sh["Handshake Length"], f"{0x010102} bytes")
         self.assertEqual(h_sh["Handshake Length"], "010102")
-        # ClientHello exact minimum length boundary (47B vs 48B)
         ch_47 = struct.pack("!BHHB", 22, 0x0303, 42, 1) + b"\x00\x00\x26" + struct.pack("!H", 0x0303) + (b"\x11" * 32) + b"\x00\x00\x02\x13"
         self.assertEqual(len(ch_47), 47)
         self.assertNotIn("Client Version", self._fmap(l7_web.dissect_tls(ch_47)))
@@ -1248,13 +1242,11 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         self.assertEqual((m_sh["Handshake Length"], self._hmap(f_sh)["Handshake Length"]), ("65794 bytes", "010102"))
         self.assertNotIn("Cipher Suites", m_sh)
 
-        # ClientHello with odd cipher_suites_len (3) -> INVALID_ODD_LENGTH; TLS 1.1 legacy version + hex_repr
         ch_odd = struct.pack("!BHHB", 22, 0x0301, 52, 1) + b"\x00\x00\x30" + struct.pack("!H", 0x0302) + (b"\x00" * 32) + b"\x00" + struct.pack("!H", 3) + b"\x13\x01\xff"
         f_ch_odd = l7_web.dissect_tls(ch_odd)
         self.assertIn("INVALID_ODD_LENGTH", self._fmap(f_ch_odd)["Cipher Suites"])
         self.assertIn("TLS 1.1", self._fmap(f_ch_odd)["Client Version"])
         self.assertEqual(self._hmap(f_ch_odd)["Client Version"], "0302")
-        # ClientHello with valid cipher + SNI (exact sni_len slice) + bad SNI name_type + supported_versions
         sni_host = b"api.kray.dev"
         ext_sni = struct.pack("!HHHBH", 0x0000, len(sni_host) + 7, len(sni_host) + 5, 0, len(sni_host)) + sni_host + b"XX"
         ext_sni_bad = struct.pack("!HHHBH", 0x0000, 6, 4, 1, 1) + b"z"
@@ -1269,7 +1261,6 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         self.assertEqual(len(self._hmap(f_ch)["Extension [server_name SNI]"]), (len(sni_host) + 7) * 2)
         self.assertIn("TLS 1.3", m_ch["Extension [supported_versions]"])
 
-        # WebSocket: <2B, all opcodes (0,1,2,8,9,10), RSV bits, len<126 masked, len==126, len==127, missing mask key
         self.assertEqual(l7_web.dissect_websocket(b"\x81").fields, [])
         for ws_op, ws_lbl in ((0, "Continuation"), (1, "Text"), (2, "Binary"), (8, "Close"), (9, "Ping"), (10, "Pong")):
             self.assertIn(ws_lbl, self._fmap(l7_web.dissect_websocket(bytes([0x80 | ws_op, 0])))["Opcode"])
@@ -1295,7 +1286,7 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         self.assertEqual(self._fmap(l7_web.dissect_websocket(b"\x82\x7f" + struct.pack("!Q", 1 << 63)))["Frame Status"], "MALFORMED_LENGTH")
         self.assertEqual(self._fmap(l7_web.dissect_websocket(b"\x82\x7f" + struct.pack("!Q", 3) + b"xyz"))["Payload"], "xyz")
 
-        # models.py: DissectedField, DissectedFrame, ProtocolSpec defaults, format_hexdump exact layout & 256B BVA
+    def _assert_proto_models_and_formatter_golden(self) -> None:
         spec_def = proto_models.ProtocolSpec("p", "P", "L7", (), "TCP", "d", lambda _b: df_m, lambda: b"")
         self.assertEqual(spec_def.port_default_priority, 10)
         self.assertEqual(proto_models.format_hexdump(b""), "    <empty data frame>")
@@ -1321,7 +1312,6 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         d_out = df_m.to_dict()
         self.assertEqual((d_out["protocol_id"], d_out["byte_count"], d_out["fields"][0]["value"]), ("t", 2, "123"))
 
-        # formatter.py: format_frame_tree, print_ports_registry, print_ieee_standards, run_all_protocols_test, run_cli
         tree_txt = proto_fmt.format_frame_tree(df_m)
         self.assertIn("(0x7b)", tree_txt)
         self.assertIn("— desc", tree_txt)
@@ -1357,6 +1347,13 @@ class TestProtoL2L4StorageWebModelsFormatter(unittest.TestCase):
         self.assertIn("22/22 PASSED (100% VERIFIED)", test_out)
         first_meta = next(iter(proto_catalog.PROTOCOLS_CATALOG.values()))
         self.assertIn(f" #01/22 {first_meta['name'].ljust(38)} : ", test_out)
+
+    def test_dissectors_l7_web_models_and_formatter_golden(self) -> None:
+        """Cover HTTP/1.1, HTTP/2+gRPC+Protobuf, TLS, WebSocket, models.py, and formatter.py."""
+        self._assert_http1_and_security_cases()
+        self._assert_http2_grpc_and_protobuf_cases()
+        self._assert_tls_and_websocket_cases()
+        self._assert_proto_models_and_formatter_golden()
 
         # Fail paths for run_all_protocols_test: detect mismatch, len(fields)==1, empty raw_data
         buf_fail = io.StringIO()
@@ -1465,25 +1462,31 @@ class TestSymbolicatorAndElfParser(unittest.TestCase):
         self.assertEqual(t_direct[("m", 0x1100)], "handle_req")
         self.assertNotIn(("m", 0x401350), t_direct)
 
-        # _compute_file_offset_from_nm_line (sec_base>0, non-PIE >=0x400000, PIE <0x400000, non-hex, mismatch)
+        # _compute_file_offset_from_nm_line (sec_base>0 non-PIE, sec_base==0 confirmed PIE, sec_base=None fallback)
         self.assertIsNone(ep._compute_file_offset_from_nm_line("00001000 T other", "target", 0))
         self.assertIsNone(ep._compute_file_offset_from_nm_line("U target", "target", 0))
+        self.assertIsNone(ep._compute_file_offset_from_nm_line("00401234 D target", "target", 0))
         self.assertEqual(ep._compute_file_offset_from_nm_line("00401234 T target", "target", 0x400000), "0x1234")
-        self.assertEqual(ep._compute_file_offset_from_nm_line("00401234 T target", "target", 0), "0x1234")
+        self.assertEqual(ep._compute_file_offset_from_nm_line("00401234 T target", "target", 0), "0x401234")
+        self.assertEqual(ep._compute_file_offset_from_nm_line("00401234 T target", "target", None), "0x1234")
         self.assertEqual(ep._compute_file_offset_from_nm_line("00001234 T target", "target", 0), "0x1234")
 
         # Exact boundaries in _record_symbol_offsets, _is_in_text_section, and nm fallback
         t_bva: dict[tuple[str, int], str] = {}
-        ep._record_symbol_offsets(t_bva, "m", 0x400000, 0, "at_400000")
-        self.assertEqual(t_bva[("m", 0)], "at_400000")
-        ep._record_symbol_offsets(t_bva, "m", 0x3FFFFF, 0, "below_400000")
+        ep._record_symbol_offsets(t_bva, "m", 0x400000, 0, "pie_at_400000")
+        self.assertEqual(t_bva[("m", 0x400000)], "pie_at_400000")
+        self.assertNotIn(("m", 0), t_bva)
+        ep._record_symbol_offsets(t_bva, "m", 0x400000, None, "fallback_at_400000")
+        self.assertEqual(t_bva[("m", 0)], "fallback_at_400000")
+        ep._record_symbol_offsets(t_bva, "m", 0x3FFFFF, None, "below_400000")
         self.assertNotIn(("m", -1), t_bva)
         ep._record_symbol_offsets(t_bva, "m", 1, 1, "at_sec1")
         self.assertEqual(t_bva[("m", 0)], "at_sec1")
         self.assertTrue(ep._is_in_text_section("14", 0x401000, ("14", 0x401000, 0x100, 0x400000)))
         self.assertFalse(ep._is_in_text_section("14", 0x401100, ("14", 0x401000, 0x100, 0x400000)))
         self.assertTrue(ep._is_in_text_section("14", 0x999999, ("14", 0x401000, 0, 0x400000)))
-        self.assertEqual(ep._compute_file_offset_from_nm_line("00400000 T exact_400k", "exact_400k", 0), "0x0")
+        self.assertEqual(ep._compute_file_offset_from_nm_line("00400000 T exact_400k", "exact_400k", 0), "0x400000")
+        self.assertEqual(ep._compute_file_offset_from_nm_line("00400000 T exact_400k", "exact_400k", None), "0x0")
         self.assertEqual(ep._compute_file_offset_from_nm_line("003fffff T below_400k", "below_400k", 0), "0x3fffff")
         self.assertEqual(ep._compute_file_offset_from_nm_line("00000001 T exact_1", "exact_1", 1), "0x0")
 
@@ -1529,18 +1532,23 @@ class TestSymbolicatorAndElfParser(unittest.TestCase):
         self.assertEqual(ep._split_remote_sections("SEC===NM_SPLIT===NM"), ("SEC", "", "NM"))
         self.assertEqual(ep._split_remote_sections("ONLY_NM"), ("", "", "ONLY_NM"))
 
-        batch_stdout = (
-            "===KRAY_MOD_BEGIN:0===\n===KRAY_EXISTS:1===\n"
-            + self._SAMPLE_SECTIONS_NONPIE
-            + "\n===SYMS_SPLIT===\n"
-            + self._SAMPLE_READELF_SYMS
-            + "\n===NM_SPLIT===\n"
-            + self._SAMPLE_NM_OUT
-            + "\n===KRAY_MOD_END:0===\n"
-            "===KRAY_MOD_BEGIN:1===\n===KRAY_EXISTS:0===\n===KRAY_MOD_END:1===\n"
-        )
+        def _mock_remote_batch(argv: list[str], **_kwargs: object) -> str:
+            remote_cmd = argv[-1]
+            nonce_match = re.search(r"===KRAY_MOD_BEGIN_([0-9a-f]+):0===", remote_cmd)
+            sfx = f"_{nonce_match.group(1)}" if nonce_match else ""
+            return (
+                f"===KRAY_MOD_BEGIN{sfx}:0===\n===KRAY_EXISTS{sfx}:1===\n"
+                + self._SAMPLE_SECTIONS_NONPIE
+                + f"\n===SYMS_SPLIT{sfx}===\n"
+                + self._SAMPLE_READELF_SYMS
+                + f"\n===NM_SPLIT{sfx}===\n"
+                + self._SAMPLE_NM_OUT
+                + f"\n===KRAY_MOD_END{sfx}:0===\n"
+                f"===KRAY_MOD_BEGIN{sfx}:1===\n===KRAY_EXISTS{sfx}:0===\n===KRAY_MOD_END{sfx}:1===\n"
+            )
+
         remote_cache: dict[str, tc.RemoteElfInfo] = {}
-        with mock.patch.object(ep.subprocess, "check_output", return_value=batch_stdout) as mock_co:
+        with mock.patch.object(ep.subprocess, "check_output", side_effect=_mock_remote_batch) as mock_co:
             ep.fetch_remote_elf_batch(["./app", "./missing", "./unmarked"], remote_cache)
             # Second call with cached entries makes 0 SSH calls
             ep.fetch_remote_elf_batch(["./app", "./missing"], remote_cache)

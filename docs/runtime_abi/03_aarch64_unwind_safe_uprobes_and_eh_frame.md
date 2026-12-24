@@ -80,5 +80,23 @@ When `collect_elf_func_ret_offsets(path, func_file_off, ...)` fails to find `sym
      - If a new function entry observes deferred post-send teardown (`tctx->req_id != 0 && tctx->in_target_sendmsg == 2 && tctx->fn_sp[0] != 0 && PT_REGS_SP(ctx) >= tctx->fn_sp[0]`, stack pointer has unwound at or above the previous root frame), reset `req_id`, `call_depth`, `in_target_sendmsg`, `handoff_state`, and `deferred_uprobe_mask` to `0` before pushing the new frame.
    - And in `kretprobe__tcp_sendmsg`: do **not** rely solely on `call_depth == 0` forever—pair `sock_req_map` with socket close (`inet_sock_set_state` -> `TCP_CLOSE`) or next ingress `tcp_recvmsg` so an unwound root frame never permanently leaks `active_ctx_map[tid]`.
 3. **Deep Recursion (`call_depth >= MAX_CALL_DEPTH`)**:
-   - When `raw_depth >= MAX_CALL_DEPTH (16)`, increment `tctx->call_depth` (`u8` in [`progs/kray_abi.h`](../../progs/kray_abi.h#L266), saturating at `255` in [`progs/tracer_l7_uprobe.bpf.c`](../../progs/tracer_l7_uprobe.bpf.c#L134)) without overwriting `fn_entry_ip[0..15]`. (Widening to `u16` up to `65535` is only needed if traced recursion depth exceeds `255`.)
+   - When `raw_depth >= MAX_CALL_DEPTH (16)`, increment `tctx->call_depth` (`u8` in [`progs/kray_abi.h`](../../progs/kray_abi.h#L266), saturating at `255` in [`progs/tracer_l7_uprobe.bpf.c`](../../progs/tracer_l7_uprobe.bpf.c#L55)) without overwriting `fn_entry_ip[0..15]`. (Widening to `u16` up to `65535` is only needed if traced recursion depth exceeds `255`.)
    - On exit while `tctx->call_depth > MAX_CALL_DEPTH`: compare `PT_REGS_SP(ctx)` against `fn_sp[MAX_CALL_DEPTH - 1]`. If `cur_sp < fn_sp[15]`, it is an unrecorded deep recursive frame returning—decrement `call_depth` and **suppress emitting a bogus `ip = 0x0, duration_ns = 0` event**.
+
+---
+
+## 5. Direct Inspection Commands (`.eh_frame` FDE & AArch64 Exit Instructions)
+
+> Note: `objdump -d` runs on both macOS and Linux; `readelf` and `--show-raw-insn` target **Rocky Linux 9.8 (`aarch64`)**.
+
+```bash
+# 1. Inspect AArch64 raw 32-bit instruction encodings (RET 0xd65f03c0, RETAA, B tail-calls)
+objdump -d --show-raw-insn <aarch64_binary> | grep -E "\b(ret|retaa|retab|b|b\.[a-z]+|cbz|cbnz|tbz|tbnz|br)\b" | head -n 40
+
+# 2. Dump .eh_frame CIE/FDE ranges (pc_begin..pc_range) and unwind CFI rules (Linux target)
+readelf --debug-dump=frames-interp <aarch64_binary> | head -n 60
+
+# 3. Verify PT_GNU_EH_FRAME program header and .gcc_except_table presence (Linux target)
+readelf -lW <aarch64_binary> | grep -E "LOAD|GNU_EH_FRAME"
+readelf -SW <aarch64_binary> | grep -E "eh_frame|gcc_except_table"
+```
