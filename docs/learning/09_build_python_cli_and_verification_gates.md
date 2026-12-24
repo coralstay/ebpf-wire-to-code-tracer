@@ -1,14 +1,14 @@
 # [제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기
 
-> 학습 단계: Stage 3 · 제작하기 (3/3장 · 전체 9/9장 · 2관문 제어 평면·검증 -> 3관문 확장·웹·배포) — 데몬 출력을 해석·표시·진단·검증하는 무의존 Python 3.9+ 제어 평면(kray/ 96 + bin/kray = 97파일 · 27,323줄), 스크립트(11개), 플레이그라운드(5개), 테스트 스위트(16개)를 순환 임포트 0건 순서와 단계별 즉시 테스트 매핑으로 따라칩니다.
+> 학습 단계: Stage 3 · 제작하기 (3/3장 · 전체 9/9장 · 2차 목표 제어 평면·검증 -> 3차 목표 확장·웹·배포) — 데몬 출력을 해석·표시·진단·검증하는 무의존 Python 3.9+ 제어 평면(kray/ 96 + bin/kray = 97파일 · 27,323줄), 스크립트(11개), 플레이그라운드(5개), 테스트 스위트(16개)를 순환 임포트 0건 순서와 단계별 즉시 테스트 매핑으로 따라칩니다.
 
 **이전 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md) · **전체 청사진**: [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)
 
 ---
 
-## 1. 순환 임포트 0건의 9단계 위상 순서와 관문별 즉시 테스트 전략
+## 1. 순환 임포트 0건의 9단계 위상 순서와 목표별 즉시 테스트 전략
 
-`kray/` 아래 96개 `.py` 모듈과 `bin/kray`를 추상 구문 트리(`AST`)로 검증하면 전방·순환 임포트는 `0`건입니다. 다만 `kray/cli/` 안에 리프 헬퍼와 최상위 진입점이 섞여 있으므로 아래 9단계 위상 순서와 패키지 말미 `__init__.py` 규칙을 지켜야 매 파일 직후 `python3 -B -W error -c "import <모듈>"`이 통과합니다. 특히 테스트를 맨 끝까지 미루지 말고 `Stage 0~3C -> abi/proto/perf_map 단위 테스트`, `Stage 4~7 -> runtime/gateway/sla 단위 테스트`, `Stage 8 -> CLI 테스트`로 묶어 `2관문 제어 평면·검증`을 먼저 닫은 뒤 `3관문 확장·웹·배포`로 확장합니다.
+`kray/` 아래 96개 `.py` 모듈과 `bin/kray`를 추상 구문 트리(`AST`)로 검증하면 전방·순환 임포트는 `0`건입니다. 다만 `kray/cli/` 안에 리프 헬퍼와 최상위 진입점이 섞여 있으므로 아래 9단계 위상 순서와 패키지 말미 `__init__.py` 규칙을 지켜야 매 파일 직후 `python3 -B -W error -c "import <모듈>"`이 통과합니다. 특히 테스트를 맨 끝까지 미루지 말고 `Stage 0~3C -> abi/proto/perf_map 단위 테스트`, `Stage 4~7 -> runtime/gateway/sla 단위 테스트`, `Stage 8 -> CLI 테스트`로 묶어 `2차 목표 제어 평면·검증`을 먼저 마친 뒤 `3차 목표 확장·웹·배포`로 확장합니다.
 
 ---
 
@@ -78,4 +78,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/build_site.py --check --strict --js
 
 - **9장 자가 점검 질문**: (1) `kray/runtime/diagnostics_timeline.py`를 `diagnostics_hops.py`보다 먼저 작성해야 하는 이유는 무엇인가? (2) 왜 `kray/cli/` 모듈들을 한 번에 작성하지 않고 `Stage 2`, `Stage 6`, `Stage 8`로 나누어 배치했는가? (3) `FF-10` 적합도 게이트가 강제하는 C 파일 줄 수와 언어별 순환 복잡도 상한은 얼마인가?
 
-> 참고: 전체 `219`개 파일의 1:1 체크리스트와 `1관문`·`2관문`·`3관문` 판정 기준은 [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)에서, 40회 무맥락·무캐시 감사 이력은 [`references/audit_rounds/40_rounds_audit_log.md`](../../references/audit_rounds/40_rounds_audit_log.md)에서 확인할 수 있습니다.
+> 참고: 전체 `219`개 파일의 1:1 체크리스트와 `1차`·`2차`·`3차 목표` 판정 기준은 [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)에서, 40회 무맥락·무캐시 감사 이력은 [`references/audit_rounds/40_rounds_audit_log.md`](../../references/audit_rounds/40_rounds_audit_log.md)에서 확인할 수 있습니다.

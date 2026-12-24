@@ -16,19 +16,19 @@ updated_date: '2026-12-24'
 - **명시적 제외 범위 (비실행 문서·생성 산출물·보관 아카이브)**: 산문 문서(`README.md`, `LICENSE`, `docs/*.md`, `docs/learning/`, `docs/specifications/` 등), 자동 생성·증거 데이터 산출물(`docs/data.json`, `docs/data.js`, `docs/samples/`, `docs/assets/`, `docs/audit_and_verification/*.json`, `docs/docsync/*.json`, `docs/experiment_archives/prompts/sessions.tsv`), 근거 허브(`references/`), 외부 원전 스냅샷·매니페스트(`ref/` 중 `ref/sync_ref.py` 제외 전부), 백로그(`backlog/`), 배지(`badges/`), 메타 설정(`.gitignore`, `.docsync.json`).
 - **학습서 연계**: 이론(`docs/learning/01~03`) -> 실습(`04~06`) -> 제작(`07`: Phase 1, `08`: Phase 2~3, `09`: Phase 4~7).
 - **무캐시 확인 원칙**: 모든 Python 확인 명령은 `PYTHONDONTWRITEBYTECODE=1 python3 -B`로 실행해 바이트코드 캐시 오염을 차단합니다.
-## 학습 완주를 위한 3관문 (`1관문 -> 2관문 -> 3관문`)
+## 학습 완주를 위한 3개 목표 (`1차 목표 -> 2차 목표 -> 3차 목표`)
 
-전체 `219`개 파일(`76,930`줄)을 한 번에 평면 진행하기보다 아래 3개 관문으로 끊어 검증하면 핵심 커널·데몬 계측 원리를 먼저 완주할 수 있습니다.
+전체 `219`개 파일(`76,930`줄)을 한 번에 평면 진행하기보다 아래 3개 목표로 끊어 검증하면 핵심 커널·데몬 계측 원리를 먼저 완주할 수 있습니다.
 
-| 관문 | 대상 범위 | 파일 / 줄 수 | 통과 판정 기준 |
+| 목표 | 대상 범위 | 파일 / 줄 수 | 통과 판정 기준 |
 | :---: | :--- | :---: | :--- |
-| **1관문 · 핵심 뼈대** | Phase 1(`progs/` 29 + `progs/Makefile` + `Makefile`) + Phase 2(`daemon/` 30) + Phase 3(`tests/native/` 5) | `66`파일 · `15,896`줄 (`20.7%`) | `make all` · `verify_release_gate.py elf` · `sudo ./test_progs all`(`7/7`, `28`맵) · `tracer_daemon` 단독 실커널 추적 |
-| **2관문 · 제어 평면·검증** | Phase 3 패키징 3 + Phase 4(`kray/` + `bin/kray` 97) + Phase 5 실커널 검증기(`verify_*.py` 4) + Phase 7(`tests/*.py` 16) | `120`파일 · `49,440`줄 (`64.3%`) | `make test-offline`(`210/210`) · `test_live_packets`(`23/23`) · `test_verification_suite`(`24/24`) · `verify_phase1_live_e2e`(`8/8`) · `verify_live_kernel_packets`(`9/9`) |
-| **3관문 · 확장·웹·배포** | Phase 5 잔여(웹 자산·VHS 테이프·릴리스/CI·`install.sh` 28) + Phase 6(`playground/` 5) | `33`파일 · `11,594`줄 (`15.1%`) | `build_site.py --check --strict --json` (`PASS`) · `test_scen_105` · `playground` 실행 · `sh -n install.sh` |
+| **1차 목표 · 핵심 뼈대** | Phase 1(`progs/` 29 + `progs/Makefile` + `Makefile`) + Phase 2(`daemon/` 30) + Phase 3(`tests/native/` 5) | `66`파일 · `15,896`줄 (`20.7%`) | `make all` · `verify_release_gate.py elf` · `sudo ./test_progs all`(`7/7`, `28`맵) · `tracer_daemon` 단독 실커널 추적 |
+| **2차 목표 · 제어 평면·검증** | Phase 3 패키징 3 + Phase 4(`kray/` + `bin/kray` 97) + Phase 5 실커널 검증기(`verify_*.py` 4) + Phase 7(`tests/*.py` 16) | `120`파일 · `49,440`줄 (`64.3%`) | `make test-offline`(`210/210`) · `test_live_packets`(`23/23`) · `test_verification_suite`(`24/24`) · `verify_phase1_live_e2e`(`8/8`) · `verify_live_kernel_packets`(`9/9`) |
+| **3차 목표 · 확장·웹·배포** | Phase 5 잔여(웹 자산·VHS 테이프·릴리스/CI·`install.sh` 28) + Phase 6(`playground/` 5) | `33`파일 · `11,594`줄 (`15.1%`) | `build_site.py --check --strict --json` (`PASS`) · `test_scen_105` · `playground` 실행 · `sh -n install.sh` |
 
 ## Phase 1 · 커널 확장 버클리 패킷 필터 Modern C17 모듈 및 빌드 규칙 (`progs/` 29 C·헤더 + `progs/Makefile` + 루트 `Makefile`) (31파일 · 6,773줄)
 
-학습서 7장 대응 (**1관문 · 핵심 뼈대**). [`progs/Makefile`](../progs/Makefile)을 `#1`에 먼저 배치해 `L2`~`L7` 모듈을 하나 완성할 때마다 `make -C progs <모듈>.bpf.o`로 즉시 컴파일 피드백을 받도록 정렬했습니다. 모든 C·헤더 파일을 `<= 380`줄(`FF-10 <= 400`줄), Modern C17(`-std=gnu17`), 전방 선언 기반 탑다운 순서로 분해했으며, 이중 링버퍼(`events` 4MiB + `pkt_events` 1MiB) 포함 `28`개 맵과 꼬리 포함 헤더 의존성을 준수합니다.
+학습서 7장 대응 (**1차 목표 · 핵심 뼈대**). [`progs/Makefile`](../progs/Makefile)을 `#1`에 먼저 배치해 `L2`~`L7` 모듈을 하나 완성할 때마다 `make -C progs <모듈>.bpf.o`로 즉시 컴파일 피드백을 받도록 정렬했습니다. 모든 C·헤더 파일을 `<= 380`줄(`FF-10 <= 400`줄), Modern C17(`-std=gnu17`), 전방 선언 기반 탑다운 순서로 분해했으며, 이중 링버퍼(`events` 4MiB + `pkt_events` 1MiB) 포함 `28`개 맵과 꼬리 포함 헤더 의존성을 준수합니다.
 
 | # | 파일 | 줄 수 | 역할 | 주요 선행 의존 | 확인 명령 |
 | :-: | :--- | :-: | :--- | :--- | :--- |
@@ -66,7 +66,7 @@ updated_date: '2026-12-24'
 
 ## Phase 2 · 사용자 공간 GNU C Library 데몬 Modern C17 멀티 번역 단위 (`daemon/` 11 헤더 + 19 `.c` = 30파일) (30파일 · 5,649줄)
 
-학습서 8장 대응 (**1관문 · 핵심 뼈대**). 가변 정적 전역 변수를 제거(`g_kray_exiting` 1개만 유지)하고 명시적 `struct kray_daemon_ctx *`, 16슬롯 멀티 PID LRU perf-map 캐시, `ring_buffer__new` + `ring_buffer__add` 이중 링버퍼 소비를 30개 Modern C17 파일(`11` 공개 헤더 + `19` `.c` 번역 단위, 최대 `386`줄)로 분해했습니다. 각 `.c` 파일 직후 `make daemon/<이름>.o`로 즉시 컴파일을 확인합니다.
+학습서 8장 대응 (**1차 목표 · 핵심 뼈대**). 가변 정적 전역 변수를 제거(`g_kray_exiting` 1개만 유지)하고 명시적 `struct kray_daemon_ctx *`, 16슬롯 멀티 PID LRU perf-map 캐시, `ring_buffer__new` + `ring_buffer__add` 이중 링버퍼 소비를 30개 Modern C17 파일(`11` 공개 헤더 + `19` `.c` 번역 단위, 최대 `386`줄)로 분해했습니다. 각 `.c` 파일 직후 `make daemon/<이름>.o`로 즉시 컴파일을 확인합니다.
 
 | # | 파일 | 줄 수 | 역할 | 주요 선행 의존 | 확인 명령 |
 | :-: | :--- | :-: | :--- | :--- | :--- |
@@ -103,7 +103,7 @@ updated_date: '2026-12-24'
 
 ## Phase 3 · 네이티브 C 하네스·목업 및 컨테이너·패키징 설정 (`tests/native/` 5파일 · `Dockerfile` · `.dockerignore` · `pyproject.toml`) (8파일 · 3,579줄)
 
-학습서 8장 말미 대응 (**1관문 · 핵심 뼈대 완결**). `#1`~`#66` 완료 시 `make sim-lib mock-binaries test_progs && sudo ./test_progs all`(`7/7`) 및 실커널 `tracer_daemon` 단독 추적이 동작하는 `1관문`에 도달합니다.
+학습서 8장 말미 대응 (**1차 목표 · 핵심 뼈대 완료**). `#1`~`#66` 완료 시 `make sim-lib mock-binaries test_progs && sudo ./test_progs all`(`7/7`) 및 실커널 `tracer_daemon` 단독 추적이 동작하는 `1차 목표`에 도달합니다.
 
 | # | 파일 | 줄 수 | 역할 | 주요 선행 의존 | 확인 명령 |
 | :-: | :--- | :-: | :--- | :--- | :--- |
@@ -118,7 +118,7 @@ updated_date: '2026-12-24'
 
 ## Phase 4 · 무의존 Python 제어 평면 (`kray/` 96 `.py` + `bin/kray` = 97파일) (97파일 · 27,323줄)
 
-학습서 9장 Stage 0~8 대응 (**2관문 · 제어 평면·검증**). 모든 하위 패키지의 `__init__.py`를 해당 패키지 말미에 배치해 전방·순환 임포트 `0`건(AST 증명 완료)을 보장하며, 모든 함수가 `ruff C901 <= 10`, 확장 순환 복잡도 `<= 12`, 모듈 임포트 팬아웃 `<= 15`를 충족합니다.
+학습서 9장 Stage 0~8 대응 (**2차 목표 · 제어 평면·검증**). 모든 하위 패키지의 `__init__.py`를 해당 패키지 말미에 배치해 전방·순환 임포트 `0`건(AST 증명 완료)을 보장하며, 모든 함수가 `ruff C901 <= 10`, 확장 순환 복잡도 `<= 12`, 모듈 임포트 팬아웃 `<= 15`를 충족합니다.
 
 | # | 파일 | 줄 수 | 역할 | 주요 선행 의존 | 확인 명령 |
 | :-: | :--- | :-: | :--- | :--- | :--- |
@@ -273,7 +273,7 @@ updated_date: '2026-12-24'
 
 ## Phase 7 · 단위·보안·감사·통합·적합도 테스트 스위트 (`tests/*.py` 16파일) (16파일 · 19,843줄)
 
-학습서 9장 Stage 9B 대응 (**2관문 핵심 검증 + 3관문 전체 게이트**). 각 기능 단계를 마칠 때마다 해당 단위 테스트를 연계 실행할 수 있으며, `test_live_packets.py` -> `test_verification_suite.py` -> `test_audit_remediations.py` -> `test_failure_conditions.py` -> `test_advanced_quality.py`(`FF-01..10`) 순서로 전방 임포트 `0`건을 유지합니다.
+학습서 9장 Stage 9B 대응 (**2차 목표 핵심 검증 + 3차 목표 전체 게이트**). 각 기능 단계를 마칠 때마다 해당 단위 테스트를 연계 실행할 수 있으며, `test_live_packets.py` -> `test_verification_suite.py` -> `test_audit_remediations.py` -> `test_failure_conditions.py` -> `test_advanced_quality.py`(`FF-01..10`) 순서로 전방 임포트 `0`건을 유지합니다.
 
 | # | 파일 | 줄 수 | 역할 | 주요 선행 의존 | 확인 명령 |
 | :-: | :--- | :-: | :--- | :--- | :--- |
