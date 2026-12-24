@@ -94,7 +94,7 @@ updated_date: '2026-12-24'
 | 55 | [`.dockerignore`](../.dockerignore) | 25 | Docker 빌드 컨텍스트에서 캐시·생성 산출물·보존 아카이브를 제외하는 규칙 | 없음 (리프) | `test -s .dockerignore` |
 | 56 | [`pyproject.toml`](../pyproject.toml) | 37 | 외부 의존성 0개 PEP 517 패키징 및 Ruff/Pytest 정적 검사 설정 | 없음 (리프) | `test -s pyproject.toml` |
 
-## Phase 4 · 무의존 Python 제어 평면 (`kray/` 93 `.py` + `bin/kray` = 94파일) (94파일 · 26,333줄)
+## Phase 4 · 무의존 Python 제어 평면 (`kray/` 93 `.py` + `bin/kray` = 94파일) (94파일 · 26,335줄)
 
 학습서 9장 Stage 0~8 대응. 대용량 로직 모듈을 역할별 하위 모듈로 추가 분리해 추상 구문 트리(AST) 의존성 위상 정렬 순서대로 작성하면 순환 임포트 0건으로 매 파일 직후 임포트가 통과하며, 모든 함수가 `ruff C901 <= 10`, 확장 순환 복잡도 `<= 12`, 모듈 임포트 팬아웃 `<= 15`를 충족합니다.
 
@@ -135,7 +135,7 @@ updated_date: '2026-12-24'
 | 89 | [`kray/proto/detector.py`](../kray/proto/detector.py) | 345 | 위치 결합도 제거·SSOT 포트/강한 매직 우선 프로토콜 감지기 및 정규 ID 마스터 디섹터(EC-02) | `catalog.py`, `models.py` | `python3 -B -W error -c 'import kray.proto.detector'` |
 | 90 | [`kray/proto/packet_display.py`](../kray/proto/packet_display.py) | 289 | 라이브 200B 커널 패킷 샘플(kray_pkt_sample_t) 16진수·ASCII·계층 해부 및 자격 증명 마스킹 디스플레이(compact/detail/hex/json) | `models.py`, `dissectors_l2_l4.py`, `detector.py` | `python3 -B -W error -c 'import kray.proto.packet_display'` |
 | 91 | [`kray/proto/sample_builder.py`](../kray/proto/sample_builder.py) | 28 | ProtocolRegistry 단일 진실 원천에 위임하는 30종 프로토콜 샘플 와이어 프레임 생성 파사드 | `catalog.py` | `python3 -B -W error -c 'import kray.proto.sample_builder'` |
-| 92 | [`kray/proto/formatter.py`](../kray/proto/formatter.py) | 485 | REGISTRY 파생 포트 분류·프로토콜 트리 포매터·IEEE 802 안내·22종 자동감지+디섹트 자가검증 CLI | `constants.py`, `catalog.py`, `detector.py`, `models.py`, 외 2개 | `python3 -B -W error -c 'import kray.proto.formatter'` |
+| 92 | [`kray/proto/formatter.py`](../kray/proto/formatter.py) | 487 | REGISTRY 파생 포트 분류·프로토콜 트리 포매터·IEEE 802 안내·22종 자동감지+디섹트 자가검증 CLI | `constants.py`, `catalog.py`, `detector.py`, `models.py`, 외 2개 | `python3 -B -W error -c 'import kray.proto.formatter'` |
 | 93 | [`kray/sla/__init__.py`](../kray/sla/__init__.py) | 129 | SLA 벤치마크 순수 통계·C 템플릿·커널 어댑터·필러·렌더러 PEP 562 지연 파사드 | 없음 (리프) | `python3 -B -W error -c 'import kray.sla'` |
 | 94 | [`kray/sla/c_templates.py`](../kray/sla/c_templates.py) | 779 | Open-Loop 벤치마크용 임베디드 C 서버(FAST_HTTP_SERVER_C) 및 부하생성기(OPENLOOP_GEN_C) 소스 템플릿 | 없음 (리프) | `python3 -B -W error -c 'import kray.sla.c_templates'` |
 | 95 | [`kray/sla/kernel_introspect.py`](../kray/sla/kernel_introspect.py) | 441 | Linux sysctl·bpftool·tracefs·/proc 조회 및 워커 스레드 안전 SysctlGuard 어댑터 | `constants.py`, `process_runner.py` | `python3 -B -W error -c 'import kray.sla.kernel_introspect'` |
@@ -244,7 +244,7 @@ updated_date: '2026-12-24'
 | 184 | [`playground/play.py`](../playground/play.py) | 210 | 1,000시나리오 eBPF 장난감놀이 통합 진입점 CLI (ui / list / show / run / search / stats / verify-all) | `catalog_1000.py`, `runner.py`, `web_ui.py` | `python3 -B -W error -c 'import playground.play'` |
 | 185 | [`playground/__init__.py`](../playground/__init__.py) | 22 | eBPF Wire-to-Code 1,000시나리오 인터랙티브 장난감놀이 패키지 초기화 | `catalog_1000.py` | `python3 -B -W error -c 'import playground'` |
 
-## Phase 7 · 단위·보안·감사·통합·적합도 테스트 스위트 (`tests/*.py` 15파일) (15파일 · 19,128줄)
+## Phase 7 · 단위·보안·감사·통합·적합도 테스트 스위트 (`tests/*.py` 15파일) (15파일 · 19,174줄)
 
 학습서 9장 Stage 9 테스트 순서. `test_audit_remediations.py`와 `FF-10` 교차 언어 복잡도·C 파일 크기(`<= 400`줄) 게이트(`test_advanced_quality.py`)를 포함하며 `test_live_packets.py` -> `test_verification_suite.py` -> `test_failure_conditions.py` 위상 순서를 유지합니다.
 
@@ -253,8 +253,8 @@ updated_date: '2026-12-24'
 | 186 | [`tests/_agent_compat.py`](../tests/_agent_compat.py) | 79 | 테스트 전용 kray 에이전트·ABI·런타임 심볼 집계 헬퍼(루트 파사드 제거 후 테스트 간결성 유지) | `abi/__init__.py`, `agent_cli.py`, `correlator/__init__.py`, `gateway/__init__.py`, 외 4개 | `python3 -B -c 'import tests._agent_compat'` |
 | 187 | [`tests/test_unit_abi_proto_symbolicator.py`](../tests/test_unit_abi_proto_symbolicator.py) | 2095 | ABI 이벤트·L7 데이터 디섹터·프로토콜 감지기·ELF 파서·심볼리케이터 변이 적정성(>=85%) 단위 테스트 | `abi/__init__.py`, `constants.py`, `events.py`, `metadata_decoder.py`, 외 16개 | `python3 -B -m unittest tests/test_unit_abi_proto_symbolicator.py` |
 | 188 | [`tests/test_unit_runtime_gateway_correlator.py`](../tests/test_unit_runtime_gateway_correlator.py) | 1905 | 렌더러·비교기·게이트웨이·상관기·CLI 파서·런타임 파서 10개 모듈의 변이 적정성(>=85%) 단위 테스트 | `abi/__init__.py`, `constants.py`, `events.py`, `metadata_decoder.py`, 외 24개 | `python3 -B -m unittest tests/test_unit_runtime_gateway_correlator.py` |
-| 189 | [`tests/test_unit_transport_and_sla.py`](../tests/test_unit_transport_and_sla.py) | 2165 | transport 5개 모듈 및 SLA 4개 모듈의 변이 테스트 적정성(>=85%) 보강 단위 테스트 | `sla/__init__.py`, `harness_runner.py`, `kernel_introspect.py`, `openloop_stats.py`, 외 9개 | `python3 -B -m unittest tests/test_unit_transport_and_sla.py` |
-| 190 | [`tests/test_round5_security_regressions.py`](../tests/test_round5_security_regressions.py) | 1037 | Round 5 보안·신뢰성 감사 및 후속 결함 20건(F01~F20)에 대한 결정론적·격리 회귀 테스트 스위트 | `kray/__init__.py`, `host_ops.py`, `cli/__init__.py`, `agent_cli.py`, 외 41개 | `python3 -B -m unittest tests/test_round5_security_regressions.py` |
+| 189 | [`tests/test_unit_transport_and_sla.py`](../tests/test_unit_transport_and_sla.py) | 2205 | transport 5개 모듈 및 SLA 4개 모듈의 변이 테스트 적정성(>=85%) 보강 단위 테스트 | `sla/__init__.py`, `harness_runner.py`, `kernel_introspect.py`, `openloop_stats.py`, 외 9개 | `python3 -B -m unittest tests/test_unit_transport_and_sla.py` |
+| 190 | [`tests/test_round5_security_regressions.py`](../tests/test_round5_security_regressions.py) | 1041 | Round 5 보안·신뢰성 감사 및 후속 결함 20건(F01~F20)에 대한 결정론적·격리 회귀 테스트 스위트 | `kray/__init__.py`, `host_ops.py`, `cli/__init__.py`, `agent_cli.py`, 외 41개 | `python3 -B -m unittest tests/test_round5_security_regressions.py` |
 | 191 | [`tests/test_audit_remediations.py`](../tests/test_audit_remediations.py) | 661 | P0~P3 보안·정확성 감사 보완, 라이브 200B 패킷 캡처·디스플레이 마스킹·C 시뮬레이터 회귀 테스트 | `packet_display.py`, `capture_parser.py`, `rest_server.py`, 외 다수 | `python3 -B -m unittest tests/test_audit_remediations.py` |
 | 192 | [`tests/test_cli_installable.py`](../tests/test_cli_installable.py) | 1539 | 독립 설치형 kray CLI·PEP 517 오프라인 휠 설치·install.sh PREFIX 설치 및 저장소 외부 실행 검증 | `kray/__init__.py`, `cli/__init__.py`, `agent_cli.py`, `daemon_locator.py`, 외 17개 | `python3 -B -m unittest tests/test_cli_installable.py` |
 | 193 | [`tests/test_showcase_site.py`](../tests/test_showcase_site.py) | 125 | 정적 쇼케이스(docs/ · build_site.py · site_data.py) 보안·무결성·정본 동기화 단위 테스트 | `build_site.py`, `site_data.py` | `python3 -B -m unittest tests/test_showcase_site.py` |
@@ -262,10 +262,10 @@ updated_date: '2026-12-24'
 | 195 | [`tests/test_verification_suite.py`](../tests/test_verification_suite.py) | 2609 | 24-스위트 마스터 통합·아키텍처 검증 및 C 시뮬레이션 하네스 45개 불변식 테스트 | `_agent_compat.py`, `proto/__init__.py`, `test_live_packets.py` | `python3 -B tests/test_verification_suite.py` |
 | 196 | [`tests/test_failure_conditions.py`](../tests/test_failure_conditions.py) | 603 | 로컬 단위·사용자 공간 C 시뮬레이터 8종 실패 조건(FAIL-01~08) 및 반복 결정론 검증 | `abi/__init__.py`, `correlator/__init__.py`, `proto/__init__.py`, `text_exporters.py`, 외 4개 | `python3 -B tests/test_failure_conditions.py` |
 | 197 | [`tests/test_property_and_regression.py`](../tests/test_property_and_regression.py) | 1420 | 프로토콜 디섹터·SLA 벤치마크·CLI 제어평면·C 시뮬레이터의 프로퍼티 기반 및 회귀·멱등성 테스트 | `proto/__init__.py`, `sla/__init__.py`, `kray/__init__.py`, `host_ops.py`, 외 3개 | `python3 -B -m unittest tests/test_property_and_regression.py` |
-| 198 | [`tests/test_advanced_quality.py`](../tests/test_advanced_quality.py) | 2919 | 고급 품질 검증 7종(AST 변이·Stateful·Metamorphic·Differential·Pairwise·Fault·Concurrency) 및 `FF-01..10`(CC + C 파일 길이 `<= 400`줄 게이트) | `proto/__init__.py`, `abi/__init__.py`, `trace_args.py`, `correlator/__init__.py`, 외 39개 | `python3 -B -m unittest tests/test_advanced_quality.py` |
+| 198 | [`tests/test_advanced_quality.py`](../tests/test_advanced_quality.py) | 2921 | 고급 품질 검증 7종(AST 변이·Stateful·Metamorphic·Differential·Pairwise·Fault·Concurrency) 및 `FF-01..10`(CC + C 파일 길이 `<= 400`줄 게이트) | `proto/__init__.py`, `abi/__init__.py`, `trace_args.py`, `correlator/__init__.py`, 외 39개 | `python3 -B -m unittest tests/test_advanced_quality.py` |
 | 199 | [`tests/test_cli_standards.py`](../tests/test_cli_standards.py) | 194 | Michael Kerrisk TLPI·POSIX CLI 규약 및 tracer_daemon 종료 코드(EX_OK/EX_USAGE/EX_NOPERM) 검증 | `ssh_transport.py` | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('tests/test_cli_standards.py').read_text(encoding='utf-8'))"` (원격 VM 시 unittest) |
 | 200 | [`tests/test_all_command_scenarios.py`](../tests/test_all_command_scenarios.py) | 959 | krayctl 59개 단위 테스트·111개 CLI 시나리오 및 스트림 분리 불변식 검증 스위트 | `ssh_transport.py` | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('tests/test_all_command_scenarios.py').read_text(encoding='utf-8'))"` (원격 VM 시 unittest) |
 
 ---
 
-**전체 합계**: `200`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `71,979`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건).
+**전체 합계**: `200`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `72,027`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건).

@@ -1776,9 +1776,11 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
         forbidden_io = {"argparse", "http", "socket", "subprocess", "tempfile", "threading", "urllib"}
         probe_script = (
             "import importlib, json, sys; "
+            "before_mods = set(sys.modules); "
             "importlib.import_module(sys.argv[1]); "
+            "added_mods = set(sys.modules) - before_mods; "
             "kray_mods = sorted(m for m in sys.modules if m == 'kray' or m.startswith('kray.')); "
-            "top_mods = sorted({m.split('.')[0] for m in sys.modules}); "
+            "top_mods = sorted({m.split('.')[0] for m in added_mods}); "
             "print(json.dumps({'kray_mods': kray_mods, 'top_mods': top_mods}))"
         )
         run_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(ROOT_DIR)}

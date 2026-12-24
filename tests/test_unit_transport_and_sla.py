@@ -283,6 +283,46 @@ class TestTransportCacheStore(unittest.TestCase):
             self.assertEqual(d1, cs.cache_digest(("a", 1)))
             self.assertNotEqual(d1, d2)
 
+    def test_normalize_darwin_root_alias_cross_platform(self) -> None:
+        """Exercise _normalize_darwin_root_alias across darwin/linux, root/non-root, and OSError paths."""
+        var_parts = ("/", "var", "folders", "x")
+        tmp_parts = ("/", "tmp", "kray")
+        etc_parts = ("/", "etc", "hosts")
+        with mock.patch.object(cs.sys, "platform", "linux"):
+            self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
+
+        root_link_stat = mock.MagicMock(st_mode=stat.S_IFLNK | 0o777, st_uid=0)
+        non_root_stat = mock.MagicMock(st_mode=stat.S_IFLNK | 0o777, st_uid=1000)
+        dir_stat = mock.MagicMock(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        with mock.patch.object(cs.sys, "platform", "darwin"):
+            self.assertEqual(cs._normalize_darwin_root_alias(("/",)), ("/",))
+            self.assertEqual(cs._normalize_darwin_root_alias(("rel", "var")), ("rel", "var"))
+            self.assertEqual(cs._normalize_darwin_root_alias(etc_parts), etc_parts)
+            with (
+                mock.patch.object(cs.os, "lstat", return_value=root_link_stat),
+                mock.patch.object(cs.os, "readlink", return_value="private/var"),
+            ):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), ("/", "private", "var", "folders", "x"))
+            with (
+                mock.patch.object(cs.os, "lstat", return_value=root_link_stat),
+                mock.patch.object(cs.os, "readlink", return_value="private/tmp"),
+            ):
+                self.assertEqual(cs._normalize_darwin_root_alias(tmp_parts), ("/", "private", "tmp", "kray"))
+            with (
+                mock.patch.object(cs.os, "lstat", return_value=non_root_stat),
+                mock.patch.object(cs.os, "readlink", return_value="private/var"),
+            ):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
+            with mock.patch.object(cs.os, "lstat", return_value=dir_stat):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
+            with (
+                mock.patch.object(cs.os, "lstat", return_value=root_link_stat),
+                mock.patch.object(cs.os, "readlink", return_value="other/var"),
+            ):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
+            with mock.patch.object(cs.os, "lstat", side_effect=OSError("no alias")):
+                self.assertEqual(cs._normalize_darwin_root_alias(var_parts), var_parts)
+
 
 class TestTransportCliPolicySafeRegexAndSsh(unittest.TestCase):
     """Mutation-hardened unit tests for cli_policy.py, safe_regex.py, and ssh_transport.py."""

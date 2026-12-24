@@ -512,10 +512,13 @@ class TestRound5SecurityAuditRegressions(unittest.TestCase):
     def test_f10_remote_command_injection_shlex_quoting_and_taint_boundaries(self) -> None:
         """F10: Quote all OpenSSH remote args with shlex.quote and reject tainted iface/uprobe_offset."""
         seen_argv: list[list[str]] = []
-        with mock.patch.object(
-            host_ops.subprocess,
-            "run",
-            side_effect=lambda argv, **_kw: seen_argv.append(list(argv)) or mock.MagicMock(returncode=0),
+        with (
+            mock.patch.object(host_ops.sys, "platform", "darwin"),
+            mock.patch.object(
+                host_ops.subprocess,
+                "run",
+                side_effect=lambda argv, **_kw: seen_argv.append(list(argv)) or mock.MagicMock(returncode=0),
+            ),
         ):
             host_ops.run_remote("trace", ["--custom-url", "/compute?a=1&b=2", "-i", "lo;marker", "-s", "sym$(marker)"])
         self.assertEqual(len(seen_argv), 1)
@@ -574,6 +577,7 @@ class TestRound5SecurityAuditRegressions(unittest.TestCase):
         self.assertIsNone(daemon_locator.resolve_daemon_binary(explicit_path="-u"))
 
         with (
+            mock.patch.object(host_ops.sys, "platform", "darwin"),
             mock.patch.object(host_ops.subprocess, "run", return_value=mock.MagicMock(returncode=0)) as mock_rsync,
             contextlib.redirect_stdout(io.StringIO()),
         ):
