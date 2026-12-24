@@ -69,9 +69,9 @@
             </div>
             <div class="intent-plane intent-plane-warn">
               <span class="pipe-step">3 · 핵심 한계 및 미검증 환경 경계</span>
-              <div><span class="chip chip-warn">M:N 아직 미지원 · Ubuntu 미검증</span></div>
-              <strong>1:1 OS 스레드·순차 요청 한정 (<code>v2.0.4</code>)</strong>
-              <p><strong><code>M:N</code> 사용자 공간 다중화</strong>(Go <code>goroutine</code> · Rust <code>Tokio</code> · Java 21+ <code>Virtual Thread</code> · Java <code>WebFlux/Netty</code> · Node.js <code>libuv</code> 동시 인터리빙 · Python <code>asyncio / FastAPI / Uvicorn</code> 동시 코루틴)와 HTTP/2 다중 스트림은 <strong>아직 미지원(보류 · <code>ADR-02 Proposed</code>)</strong>입니다. 로컬에 Ubuntu 가상 머신이 없어 <strong>Ubuntu는 미검증</strong>이며, 바닐라 Linux <code>5.8~6.10</code>은 적재 불가입니다. <a class="inline-link" href="#limits">상세 한계 표 보기 →</a></p>
+              <div><span class="chip chip-warn">Phase 1 완료 · Phase 2/3 보류 · Ubuntu 로컬 VM 미검증</span></div>
+              <strong><code>M:N</code> Phase 1 소켓 귀속 완료 · 비소켓 Phase 2/3 보류</strong>
+              <p><code>ADR-02 Step 0</code>(CO-RE <code>C-01..C-05</code>)과 <code>Phase 1</code>(<code>L2–L5</code> 소켓 우선 0교차오염 · <code>MULTIPLEXED_TID</code> · 꼬리 사용자 스택 · <code>perf-map</code>)을 구현·실측했다. 다만 <strong>비소켓 훅 정밀 코루틴 귀속(<code>Phase 2</code>) · <code>-fomit-frame-pointer</code> 언와인딩(<code>Phase 3</code>) · HTTP/2 단일 소켓 다중 스트림 · Go/Tokio</strong>는 보류이며, 로컬에 Ubuntu 가상 머신이 없어 <strong>Ubuntu 로컬 실커널은 미검증</strong>이다. <a class="inline-link" href="#limits">상세 한계 표 보기 →</a></p>
             </div>
           </div>
         </div>
@@ -87,7 +87,7 @@
         <div class="kpi-grid" aria-label="kray 핵심 정량 지표">
           <div class="kpi-card">
             <span class="kpi-value" id="kpi-bpf-progs">54개</span>
-            <span class="kpi-label">커널 BPF 프로그램 (<span id="kpi-bpf-mods">6</span>개 모듈 · <span id="kpi-bpf-maps">24</span>개 맵)</span>
+            <span class="kpi-label">커널 BPF 프로그램 (<span id="kpi-bpf-mods">6</span>개 모듈 · <span id="kpi-bpf-maps">27</span>개 맵)</span>
           </div>
           <div class="kpi-card kpi-accent">
             <span class="kpi-value" id="kpi-suppression">95.49%</span>
@@ -585,32 +585,29 @@
     <section id="limits" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>명확한 한계와 미지원 범위 (<code>v<span id="limits-version">2.0.4</span></code> · M:N 사용자 공간 다중화 아직 미지원)</h2>
+          <h2>명확한 한계와 미지원 범위 (<code>v<span id="limits-version">2.0.4</span></code> · ADR-02 Phase 1 완료 · Phase 2/3 보류)</h2>
           <p>
             <code>kray</code>가 현재 실커널에서 정격 지원하는 범위와, 아직 미지원이거나 의도적으로 보류·제외한 경계를 숨기지 않고 명시합니다.
           </p>
         </div>
 
-        <div class="intent-panel intent-panel-warn" aria-label="M:N 사용자 공간 다중화 아직 미지원 경고">
+        <div class="intent-panel intent-panel-warn" aria-label="M:N Phase 1 완료 및 Phase 2/3 보류 경계">
           <div class="intent-head">
-            <span class="chip chip-warn">M:N NOT YET SUPPORTED · ADR-02 Proposed</span>
-            <strong>M:N 사용자 공간 다중화는 아직 미지원입니다 (v2.0.4 보류)</strong>
+            <span class="chip chip-warn">ADR-02 PHASE 1 IMPLEMENTED · PHASE 2/3 DEFERRED</span>
+            <strong>M:N L2–L5 소켓 귀속·MULTIPLEXED_TID 완료 · 비소켓 Phase 2/3 보류</strong>
           </div>
           <p class="intent-lead">
-            현행 커널 상관 맵(<code>active_ctx_map[tid]</code>, <code>sock_req_map[sk]</code>)은 <strong>운영체제 커널 스레드(<code>TID</code>)와 소켓 1:1 매핑</strong>을 전제로 합니다.
-            커널 스케줄러 개입 없이 동일 운영체제 스레드 위에서 여러 비동기 요청이 번갈아 실행되는 아래 <strong>6대 <code>M:N</code> 런타임·모드</strong>는 아직 지원하지 않으며, 동시 부하 시 요청 간 <code>req_id</code> 교차 오염(Context Bleed)이 발생할 수 있습니다.
+            <code>ADR-02 Phase 1</code>에서 <code>sock_req_map</code>(<code>60초</code> TTL)과 <code>tid_inflight_map</code>·<code>req_async_meta_map</code>·<code>user_stack_map</code>을 추가해 <strong>Python <code>asyncio</code> · Node.js <code>libuv</code> · OpenJDK 25 NIO</strong> 동시 부하에서 <code>L2–L5</code> 교차 오염 <code>0</code>건과 <code>MULTIPLEXED_TID</code> 정직 표기를 Rocky Linux 9.8 실커널(<code>8/8 PASS</code>)에서 검증했다. 다만 <code>futex</code>·<code>block_rq</code>·<code>sched_switch</code> 같은 비소켓 훅의 정밀 코루틴 귀속(<code>Phase 2</code>), 프레임 포인터 없는 바이너리 언와인딩(<code>Phase 3</code>), Go/Tokio, HTTP/2 다중 스트림은 보류 경계다.
           </p>
           <div class="chip-row">
-            <span class="chip chip-warn">Go goroutine (runtime.g)</span>
-            <span class="chip chip-warn">Rust Tokio</span>
-            <span class="chip chip-warn">Java 21+ Virtual Thread</span>
-            <span class="chip chip-warn">Java WebFlux / Netty</span>
-            <span class="chip chip-warn">Node.js libuv 동시 인터리빙</span>
-            <span class="chip chip-warn">Python asyncio / FastAPI / Uvicorn 동시 코루틴</span>
+            <span class="chip chip-pass">Phase 1: Python asyncio · Node.js libuv · JVM NIO (L2–L5 0-bleed)</span>
+            <span class="chip chip-warn">Phase 2 보류: OTEP 4947 비소켓 정밀 귀속</span>
+            <span class="chip chip-warn">Phase 3 보류: DWARF/SFrame 언와인딩</span>
+            <span class="chip chip-warn">범위 외: Go goroutine · Rust Tokio · HTTP/2 다중 스트림</span>
           </div>
           <p class="table-footnote">
-            ※ 본 페이지의 Node.js · 자바 가상 머신(<code>OpenJDK 25.0.5 LTS</code>) · Python 실커널 녹화는 모두 <strong>1:1 OS 스레드 풀 또는 순차 HTTP/1.1 요청</strong> 기준으로 실측한 결과입니다. 설계 제안서:
-            <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 (Proposed)</a>
+            상세 명세 및 실측 증거:
+            <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md" target="_blank" rel="noopener noreferrer">ADR-02 (Step 0 + Phase 1 Implemented)</a>
           </p>
         </div>
 
@@ -633,9 +630,9 @@
               </tr>
               <tr>
                 <td><strong>M:N 다중화</strong></td>
-                <td>Go <code>goroutine</code> · Rust <code>Tokio</code> · Java 21+ <code>Virtual Thread</code> · Java <code>WebFlux/Netty</code> · Node.js <code>libuv</code> 동시 인터리빙 · Python <code>asyncio/FastAPI/Uvicorn</code> 동시 코루틴</td>
-                <td><span class="chip chip-warn">아직 미지원 · 보류</span></td>
-                <td>단일 <code>tid</code>에 다중 요청 중첩 시 <code>active_ctx_map[tid]</code> 덮어쓰기 발생 (<code>ADR-02 Proposed</code> 보류)</td>
+                <td>Python <code>asyncio</code> · Node.js <code>libuv</code> · OpenJDK NIO(<code>Phase 1</code>) vs 비소켓 정밀 귀속(<code>Phase 2</code>) · Go <code>goroutine</code> · Rust <code>Tokio</code></td>
+                <td><span class="chip chip-pass">Phase 1 검증</span> <span class="chip chip-warn">Phase 2/3 보류</span></td>
+                <td><code>L2–L5</code> 소켓 우선 0교차오염·<code>MULTIPLEXED_TID</code>·꼬리 스택은 Rocky 9.8 실커널(<code>8/8</code>) 검증 완료; 비소켓 훅 정밀 코루틴 귀속(<code>Phase 2</code>) 및 Go/Tokio는 보류</td>
               </tr>
               <tr>
                 <td><strong>다중 스트림 · TLS</strong></td>
