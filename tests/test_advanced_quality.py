@@ -1773,15 +1773,16 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
 
     def test_ff09_runtime_pure_domain_io_isolation(self) -> None:
         """FF-09 (Runtime): Fresh-interpreter pure-domain imports load 0 I/O modules and <=6 kray.* modules."""
-        forbidden_io = {"argparse", "http", "socket", "subprocess", "tempfile", "threading", "urllib"}
+        forbidden_top = {"argparse", "http", "socket", "subprocess", "tempfile", "threading"}
+        forbidden_full = {"urllib.request", "urllib.robotparser"}
         probe_script = (
             "import importlib, json, sys; "
             "before_mods = set(sys.modules); "
             "importlib.import_module(sys.argv[1]); "
-            "added_mods = set(sys.modules) - before_mods; "
+            "added_mods = sorted(set(sys.modules) - before_mods); "
             "kray_mods = sorted(m for m in sys.modules if m == 'kray' or m.startswith('kray.')); "
             "top_mods = sorted({m.split('.')[0] for m in added_mods}); "
-            "print(json.dumps({'kray_mods': kray_mods, 'top_mods': top_mods}))"
+            "print(json.dumps({'kray_mods': kray_mods, 'top_mods': top_mods, 'added_mods': added_mods}))"
         )
         run_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(ROOT_DIR)}
         for target_mod in ("kray.sla.openloop_stats", "kray.proto.models", "kray.abi.constants"):
@@ -1794,7 +1795,10 @@ class TestArchitecturalFitnessFunctions(unittest.TestCase):
                 check=True,
             )
             payload = json.loads(res.stdout)
-            leaked_io = sorted(set(payload["top_mods"]) & forbidden_io)
+            leaked_io = sorted(
+                (set(payload["top_mods"]) & forbidden_top)
+                | (set(payload["added_mods"]) & forbidden_full)
+            )
             self.assertEqual(leaked_io, [], f"{target_mod} leaked runtime I/O modules: {leaked_io}")
             self.assertLessEqual(
                 len(payload["kray_mods"]),

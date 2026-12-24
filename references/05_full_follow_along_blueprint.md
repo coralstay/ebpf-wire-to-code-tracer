@@ -244,7 +244,7 @@ updated_date: '2026-12-24'
 | 184 | [`playground/play.py`](../playground/play.py) | 210 | 1,000시나리오 eBPF 장난감놀이 통합 진입점 CLI (ui / list / show / run / search / stats / verify-all) | `catalog_1000.py`, `runner.py`, `web_ui.py` | `python3 -B -W error -c 'import playground.play'` |
 | 185 | [`playground/__init__.py`](../playground/__init__.py) | 22 | eBPF Wire-to-Code 1,000시나리오 인터랙티브 장난감놀이 패키지 초기화 | `catalog_1000.py` | `python3 -B -W error -c 'import playground'` |
 
-## Phase 7 · 단위·보안·감사·통합·적합도 테스트 스위트 (`tests/*.py` 15파일) (15파일 · 19,174줄)
+## Phase 7 · 단위·보안·감사·통합·적합도 테스트 스위트 (`tests/*.py` 15파일) (15파일 · 19,178줄)
 
 학습서 9장 Stage 9 테스트 순서. `test_audit_remediations.py`와 `FF-10` 교차 언어 복잡도·C 파일 크기(`<= 400`줄) 게이트(`test_advanced_quality.py`)를 포함하며 `test_live_packets.py` -> `test_verification_suite.py` -> `test_failure_conditions.py` 위상 순서를 유지합니다.
 
@@ -262,10 +262,10 @@ updated_date: '2026-12-24'
 | 195 | [`tests/test_verification_suite.py`](../tests/test_verification_suite.py) | 2609 | 24-스위트 마스터 통합·아키텍처 검증 및 C 시뮬레이션 하네스 45개 불변식 테스트 | `_agent_compat.py`, `proto/__init__.py`, `test_live_packets.py` | `python3 -B tests/test_verification_suite.py` |
 | 196 | [`tests/test_failure_conditions.py`](../tests/test_failure_conditions.py) | 603 | 로컬 단위·사용자 공간 C 시뮬레이터 8종 실패 조건(FAIL-01~08) 및 반복 결정론 검증 | `abi/__init__.py`, `correlator/__init__.py`, `proto/__init__.py`, `text_exporters.py`, 외 4개 | `python3 -B tests/test_failure_conditions.py` |
 | 197 | [`tests/test_property_and_regression.py`](../tests/test_property_and_regression.py) | 1420 | 프로토콜 디섹터·SLA 벤치마크·CLI 제어평면·C 시뮬레이터의 프로퍼티 기반 및 회귀·멱등성 테스트 | `proto/__init__.py`, `sla/__init__.py`, `kray/__init__.py`, `host_ops.py`, 외 3개 | `python3 -B -m unittest tests/test_property_and_regression.py` |
-| 198 | [`tests/test_advanced_quality.py`](../tests/test_advanced_quality.py) | 2921 | 고급 품질 검증 7종(AST 변이·Stateful·Metamorphic·Differential·Pairwise·Fault·Concurrency) 및 `FF-01..10`(CC + C 파일 길이 `<= 400`줄 게이트) | `proto/__init__.py`, `abi/__init__.py`, `trace_args.py`, `correlator/__init__.py`, 외 39개 | `python3 -B -m unittest tests/test_advanced_quality.py` |
+| 198 | [`tests/test_advanced_quality.py`](../tests/test_advanced_quality.py) | 2925 | 고급 품질 검증 7종(AST 변이·Stateful·Metamorphic·Differential·Pairwise·Fault·Concurrency) 및 `FF-01..10`(CC + C 파일 길이 `<= 400`줄 게이트) | `proto/__init__.py`, `abi/__init__.py`, `trace_args.py`, `correlator/__init__.py`, 외 39개 | `python3 -B -m unittest tests/test_advanced_quality.py` |
 | 199 | [`tests/test_cli_standards.py`](../tests/test_cli_standards.py) | 194 | Michael Kerrisk TLPI·POSIX CLI 규약 및 tracer_daemon 종료 코드(EX_OK/EX_USAGE/EX_NOPERM) 검증 | `ssh_transport.py` | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('tests/test_cli_standards.py').read_text(encoding='utf-8'))"` (원격 VM 시 unittest) |
 | 200 | [`tests/test_all_command_scenarios.py`](../tests/test_all_command_scenarios.py) | 959 | krayctl 59개 단위 테스트·111개 CLI 시나리오 및 스트림 분리 불변식 검증 스위트 | `ssh_transport.py` | `python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('tests/test_all_command_scenarios.py').read_text(encoding='utf-8'))"` (원격 VM 시 unittest) |
 
 ---
 
-**전체 합계**: `200`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `72,027`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건).
+**전체 합계**: `200`개 실행·빌드·테스트·웹·녹화·지속적 통합 파일 / `72,031`줄 (저장소 소스 대상 100% 커버, 누락 `0`건, 중복 `0`건).
