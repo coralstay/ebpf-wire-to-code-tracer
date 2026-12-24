@@ -14,10 +14,11 @@
 #include "daemon_types.h"
 
 enum kray_cli_long_opt {
-    OPT_RINGBUF_MB   = 256,
-    OPT_ALWAYS_ON    = 257,
-    OPT_INSTANCE     = 258,
-    OPT_METRICS_FILE = 259,
+    OPT_RINGBUF_MB    = 256,
+    OPT_ALWAYS_ON     = 257,
+    OPT_INSTANCE      = 258,
+    OPT_METRICS_FILE  = 259,
+    OPT_CAPTURE_STACK = 260,
 };
 
 /* Forward declarations (top-down stepdown order) */
@@ -53,6 +54,7 @@ static bool parse_cli_args(int argc, char **argv, int *early_exit_code)
         {"always-on",      no_argument,       NULL, OPT_ALWAYS_ON},
         {"instance",       required_argument, NULL, OPT_INSTANCE},
         {"metrics-file",   required_argument, NULL, OPT_METRICS_FILE},
+        {"capture-stack",  no_argument,       NULL, OPT_CAPTURE_STACK},
         {"packets",        no_argument,       NULL, 'P'},
         {"json",           no_argument,       NULL, 'j'},
         {"verbose",        no_argument,       NULL, 'v'},
@@ -127,6 +129,9 @@ static bool apply_cli_flag_or_info_opt(
     switch (opt) {
     case OPT_ALWAYS_ON:
         config.always_on = true;
+        return true;
+    case OPT_CAPTURE_STACK:
+        config.capture_stack = true;
         return true;
     case 'P':
         config.capture_packets = true;
@@ -377,6 +382,7 @@ static void print_usage(const char *prog)
     fprintf(stdout, "      --always-on               Enable in-kernel L2-L7 log2 histogram + tail-latency Exemplar mode\n");
     fprintf(stdout, "      --instance <name>         Optional pin suffix for concurrent daemons (alnum/._-)\n");
     fprintf(stdout, "      --metrics-file <path>     Export Prometheus textfile metrics atomically on exit\n");
+    fprintf(stdout, "      --capture-stack           Enable tail-only/anomaly user-space stack trace capture\n");
     fprintf(stdout, "  -P, --packets                 Capture and display live Ingress/Egress wire & L7 packet previews (up to 160B)\n");
     fprintf(stdout, "  -j, --json                    Output telemetry in JSON Lines format to stdout\n");
     fprintf(stdout, "  -v, --verbose                 Enable libbpf debug prints\n");
