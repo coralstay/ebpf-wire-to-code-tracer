@@ -23,7 +23,7 @@ SCRIPT_DIR=""
 case "$0" in
     */*)
         if [ -f "$0" ]; then
-            SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || true)"
+            SCRIPT_DIR="$(if CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null; then pwd; fi)"
         fi
         ;;
 esac
