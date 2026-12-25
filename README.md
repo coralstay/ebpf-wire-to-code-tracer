@@ -5,15 +5,15 @@ authors: [coralstay, ai-antigravity]
 license: GPL-2.0-only
 status: active
 created_date: '2026-11-04'
-updated_date: '2026-12-24'
+updated_date: '2026-12-25'
 ---
 
 # ebpf-wire-to-code-tracer
 
 - **소개**: 네트워크 인터페이스 카드 수신(`L2 XDP`)부터 리눅스 커널 네트워크·소켓·스케줄러(`L3~L6`), 사용자 함수(`L7 Uprobe`·`App Processing Gap`), 송신(`Egress`)까지 단일 64비트 요청 식별자(`req_id`)로 나노초 지연을 추적하는 커널 관측 도구(`kray` `v2.0.4`)입니다.
 - **실측 · 특징**: `54`개 확장 버클리 패킷 필터(`eBPF`) 프로그램(`6`모듈, 데몬 `53`개 적재)·`28`개 맵(이중 링버퍼 `events` `4 MiB` + `-P` 전용 `pkt_events` `1 MiB` · `ADR-02 Phase 1` `tid_inflight_map`·`req_async_meta_map`·`user_stack_map` 포함), 상시 관측 히스토그램(임계치 미만 고속 요청 링버퍼 `0 B` 억제 · `250+5`·`-m 25000` 통제 실험 커널 억제 `95.49%` / 링버퍼 순감소 `95.18%`), 루프백 오픈 루프 `1,000` 초당 요청 수(최대 무손실 `8,000`)에서 링버퍼 드롭 `0`건 · `kretprobe` 누락 `0` · 커널 프로브 중앙 처리 장치 `2.485%`(전체 7계층 `mock_server` `0.511%` · 53훅 교차 측정 순수 서비스 지연 `p99.9 +10.61%` · `2026-12-23` `25`맵=`24`+`.kconfig` 기준 잠금 메모리 `23.08 MiB`, `28`+1=`29`맵 재실측은 미검증), **`GNU C Library (glibc 2.34+)`** 멀티 번역 단위(`19` `.c` + `11` `.h`) PIE/Full RELRO C 데몬(`16`슬롯 멀티 PID `perf-map` LRU · 가변 정적 전역 `0`개) + 외부 패키지 `0`개 `Python 3.9+` 제어 평면. *(한계: 비소켓 훅 `M:N` 정밀 귀속 `Phase 2`·`-fomit-frame-pointer` 언와인딩 `Phase 3`·HTTP/2 다중 스트림 미지원 · 로컬 전수 실커널 검증은 `Rocky Linux 9.8 aarch64` 단일 가상 머신 1대 기준 · 비특권 컨테이너 불가)*
-- **설치 · 쇼케이스**: [라이브 쇼케이스 · 3단계 학습 허브 (`GitHub Pages`)](https://coralstay.github.io/ebpf-wire-to-code-tracer/) · [서명 릴리스 (`v2.0.4`)](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4) · [빠른 시작](#3-빠른-시작)
-- **학습 방법론**: **반증 기반 코드 톺아보기 (Falsification-Driven Code Walkthrough)** — 이미 아는 개념도 가설로 두고 원본 코드·검증기·1줄 의도적 파괴 실험으로 직접 반증하며 패킷 물리 흐름대로 `219`개 파일을 톺아봅니다([3단계 9장 교안](docs/learning/01_theory_ebpf_and_phantom_latency.md) · [219개 파일 청사진](references/05_full_follow_along_blueprint.md)).
+- **설치 · 쇼케이스**: [라이브 쇼케이스 · 반증 기반 코드베이스 해부 9장 (`GitHub Pages`)](https://coralstay.github.io/ebpf-wire-to-code-tracer/) · [서명 릴리스 (`v2.0.4`)](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4) · [빠른 시작](#3-빠른-시작)
+- **코드베이스 해부 방법론**: **반증 기반 코드베이스 해부 (Falsification-Driven Program Comprehension)** — 이미 안다고 가정한 동작도 가설로 두고 원본 코드·커널 검증기·1줄 의도적 파괴 실험으로 직접 반증하며 패킷 물리 흐름과 전방 의존성 순서대로 `219`개 파일을 역추적·복원 검증합니다([반증 기반 코드베이스 해부 9장](docs/learning/01_theory_ebpf_and_phantom_latency.md) · [219파일 의존성 역추적 해부도](references/05_full_follow_along_blueprint.md)).
 - **설계 · 운영 문서**: [전수 검증 근거 허브 (`references/`)](references/README.md) · [커널 아키텍처 (`docs/kernel_architecture/`)](docs/kernel_architecture/) · [릴리스 워크플로 (`release.yml`)](.github/workflows/release.yml) · [검증기 보안 규칙 (`01_verifier_rules_and_limits.md`)](docs/ebpf_internals/01_verifier_rules_and_limits.md) · [상세 가이드 · 호환성 · 한계 (`docs/GUIDE.md`)](docs/GUIDE.md) · [기술 스택 21종 추적 허브](docs/tech-stack/README.md) · [전체 문서 (`docs/README.md`)](docs/README.md)
 - **실측 · 근거**: [과대포장 제거 · 수치 감사 원장 (`references/01_claim_and_metric_audit.md`)](references/01_claim_and_metric_audit.md) · [BPF 프로파일링 · SLA 벤치마크](docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) · [표준 기계 검증 리포트 (`VERIFICATION.md`)](docs/docsync/VERIFICATION.md) · [외부 원전 · 오픈소스 정본 (`ref/README.md`)](ref/README.md)
 
@@ -23,8 +23,8 @@ updated_date: '2026-12-24'
 [![라이선스](badges/license.svg)](#5-적용-경계-및-라이선스)
 
 > **먼저 확인할 사실, 트레이드오프 및 미검증 경계 (`main` 기준)**:
-> 1. **지원 및 보류 범위**: 1:1 운영체제 스레드 · 순차 HTTP/1.1 · 64슬롯 워커 풀 핸드오프에 더해 **`ADR-02 Step 0` CO-RE 가드(`C-01..C-05`)와 `Phase 1`**(`L2–L5` `M:N` 소켓 우선 0교차오염 · `60초` TTL · `MULTIPLEXED_TID` 정직 표기 · 꼬리 전용 사용자 스택 · `16`슬롯 멀티 PID `/tmp/perf-<pid>.map` LRU)을 Rocky Linux 9.8 실커널(`verify_phase1_live_e2e.py 8/8`)에서 검증했습니다. 반면 **비소켓 훅 정밀 코루틴 귀속(`Phase 2`), `-fomit-frame-pointer` 언와인딩(`Phase 3`), Go `goroutine` · Rust `Tokio`, HTTP/2 단일 소켓 다중 스트림, 라이브 `TLS` 평문 복호화**는 의도적 보류·미지원입니다.
-> 2. **검증 범위의 정직한 분류**: 100개 검증 시나리오(`kray verify all-100 --live`)는 단일 가상 머신 `Rocky Linux 9.8 aarch64`에서 실행되며 `mock_server` 실커널 추적 `59`건(실제 분기 워크로드 약 10종) + 오프라인 프로토콜 파서 `23`건 + C 셀프테스트 `7`건 + 호스트 점검 `6`건 + 에이전트 `5`건으로 구성됩니다. `FAIL-01~08`([`tests/test_failure_conditions.py`](tests/test_failure_conditions.py))은 실커널 장애 주입이 아니라 로컬 단위·사용자 공간 C 시뮬레이터 8종 검사(20회 반복 결정론 확인)입니다.
+> 1. **지원 및 보류 범위**: 1:1 운영체제 스레드 · 순차 HTTP/1.1 · 64슬롯 워커 풀 핸드오프에 더해 **`ADR-02 Step 0` CO-RE 가드(`C-01..C-05`)와 `Phase 1`**(`L2–L5` `M:N` 소켓 우선 0교차오염 · `60초` TTL · `MULTIPLEXED_TID` 표기 · 꼬리 전용 사용자 스택 · `16`슬롯 멀티 PID `/tmp/perf-<pid>.map` LRU)을 Rocky Linux 9.8 실커널(`verify_phase1_live_e2e.py 8/8`)에서 검증했습니다. 반면 **비소켓 훅 정밀 코루틴 귀속(`Phase 2`), `-fomit-frame-pointer` 언와인딩(`Phase 3`), Go `goroutine` · Rust `Tokio`, HTTP/2 단일 소켓 다중 스트림, 라이브 `TLS` 평문 복호화**는 의도적 보류·미지원입니다.
+> 2. **검증 범위 분류**: 100개 검증 시나리오(`kray verify all-100 --live`)는 단일 가상 머신 `Rocky Linux 9.8 aarch64`에서 실행되며 `mock_server` 실커널 추적 `59`건(실제 분기 워크로드 약 10종) + 오프라인 프로토콜 파서 `23`건 + C 셀프테스트 `7`건 + 호스트 점검 `6`건 + 에이전트 `5`건으로 구성됩니다. `FAIL-01~08`([`tests/test_failure_conditions.py`](tests/test_failure_conditions.py))은 실커널 장애 주입이 아니라 로컬 단위·사용자 공간 C 시뮬레이터 8종 검사(20회 반복 결정론 확인)입니다.
 > 3. **트레이드오프 및 미검증 경계**: (a) 4 vCPU 루프백 53개 전 훅 `1,000 RPS` 교차 측정 시 순수 서비스 `p99.9 +10.61%` (`p99 +58.67%`, `N=3 vs 3`) 증가 → 운영 시 `-L` 격리 및 `--always-on` 권장, (b) 전용 `pkt_events` 링버퍼는 `-P` 미사용 시에도 기본 `+1 MiB`(저메모리 `256 KiB`) 커널 메모리를 점유하며 `perf-map` LRU는 동시 활성 `17`개 이상 프로세스에서 슬롯 축출·재파싱이 발생, (c) **`28`+1=`29`맵 기준 `bpf_sla_benchmark_report.json` 잠금 메모리 재실측(현행 `23.08 MiB`는 `25`맵 기준선), Ubuntu/Debian/AL2023 타 배포판 실부팅, `Python 3.12+ -X perf`, Java `perf-map-agent` 실커널 심볼, 외부 `k3s` `DRAFT-4` 직접 부착은 미검증**입니다([트레이드오프·미검증 원장](references/01_claim_and_metric_audit.md)).
 
 ---
@@ -62,8 +62,8 @@ ebpf-wire-to-code-tracer/
 ├── daemon/                # GNU C Library (glibc 2.34+) 멀티 번역 단위 C 데몬(11 .h + 19 .c), 16슬롯 LRU perf-map, ARM64 안전 Uprobe
 ├── kray/                  # 외부 의존성 0개 Python 3.9+ 제어 평면(CLI, 오프라인 프로토콜 해부, kray snapshot, 100개 시나리오)
 ├── bin/                   # kray 실행 진입점 래퍼
-├── references/            # 전수 검증 근거 허브(과대포장·트레이드오프·미검증 경계 원장, 결함 추적, glibc 결정, 219파일 따라치기 청사진, 40회 원장)
-├── docs/                  # GUIDE.md, 전체 코드 따라치기 9장 학습서(docs/learning/01~09), 5대 명세 기둥, GitHub Pages 쇼케이스
+├── references/            # 전수 검증 근거 허브(과대포장·트레이드오프·미검증 경계 원장, 결함 추적, glibc 결정, 219파일 의존성 역추적 해부도, 40회 원장)
+├── docs/                  # GUIDE.md, 반증 기반 코드베이스 해부 9장(docs/learning/01~09), 5대 명세 기둥, GitHub Pages 쇼케이스
 ├── ref/                   # 116건 외부 공식 문서·커널 헤더·업스트림 오픈소스 동기화 도구(sync_ref.py)
 ├── scripts/               # 정적 쇼케이스 빌더(build_site.py), 비모의 6단계 E2E 검증, glibc ELF 릴리스 게이트
 ├── tests/                 # 단위·속성·보안·CLI 계약·로컬 8종 실패 조건(FAIL-01~08)·쇼케이스·C 네이티브 셀프테스트
@@ -103,11 +103,11 @@ make test-offline && make test-standalone
 | 영역 | 문서 · 경로 | 포함된 내용 |
 | :--- | :--- | :--- |
 | **전수 검증 근거 허브** | [`references/README.md`](references/README.md) | 과대포장 제거 대조표, 코드 구현 결함 추적, `glibc` 전환 결정, 외부 원전 매핑, 40회 무맥락·무캐시 감사 원장 |
-| **전체 코드 따라치기 청사진** | [`references/05_full_follow_along_blueprint.md`](references/05_full_follow_along_blueprint.md) | 저장소의 모든 소스 파일을 위상 정렬 순서대로 따라치기 위한 파일별 역할·선행 조건·확인 명령 |
-| **3단계 학습서 (`01`~`09`)** | [`Stage 1 이론`](docs/learning/01_theory_ebpf_and_phantom_latency.md) · [`Stage 2 사용하기`](docs/learning/04_use_setup_doctor_and_offline.md) · [`Stage 3 제작하기`](docs/learning/07_build_kernel_bpf_probe_and_maps.md) | 개념·맥락 → 4대 런타임·검증 실습 → `progs/`·`daemon/`(`glibc`)·`kray/` 전체 코드 따라치기 가이드 |
+| **219파일 의존성 역추적 해부도** | [`references/05_full_follow_along_blueprint.md`](references/05_full_follow_along_blueprint.md) | 저장소의 모든 소스 파일을 전방 의존성 위상 순서대로 역추적·복원 검증하기 위한 파일별 역할·선행 의존·확인 명령 |
+| **반증 기반 코드베이스 해부 (`01`~`09`)** | [`Stage 1 이론`](docs/learning/01_theory_ebpf_and_phantom_latency.md) · [`Stage 2 사용하기`](docs/learning/04_use_setup_doctor_and_offline.md) · [`Stage 3 제작하기`](docs/learning/07_build_kernel_bpf_probe_and_maps.md) | 개념·맥락 → 4대 런타임·검증 실측 → `progs/`·`daemon/`(`glibc`)·`kray/` 의존성 역추적·복원 해부 |
 | **상세 가이드 · 호환성 · 한계** | [`docs/GUIDE.md`](docs/GUIDE.md) | 6단계 패킷 추적 원리·3가지 예외, `M:N` 포함 호환성 매트릭스, 실행 환경표, 측정 한계, 향후 과제 4건 |
 | **기술 스택 추적 허브** | [`docs/tech-stack/README.md`](docs/tech-stack/README.md) | 커널 eBPF·glibc C17·Python·CI/CD 21종 기술 스택 추적 지도 |
-| **전체 문서 색인** | [`docs/README.md`](docs/README.md) | 9장 학습 커리큘럼 + 5대 엔지니어링 명세 기둥 + 5대 커널 공학 불변식 |
+| **전체 문서 색인** | [`docs/README.md`](docs/README.md) | 반증 기반 코드베이스 해부 9장 + 5대 엔지니어링 명세 기둥 + 5대 커널 공학 불변식 |
 | **통합 10권 아카이브** | [`docs/COMPLETE_LEARNING_REFERENCE.md`](docs/COMPLETE_LEARNING_REFERENCE.md) | Book I~X 과거 실험·설계·감사 아카이브 (현재 정본 근거는 [`references/`](references/README.md) 우선) |
 | **BPF 프로파일링 · SLA 보고서** | [`docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md`](docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) | BPF CPU 점유율(`2.485%` @ `1,000 RPS`, `0.511%` @ 7L `mock_server`), 24맵+`.kconfig` 잠금 메모리 `23.08 MiB`, `kretprobe nmissed=0`, 서비스 `p99.9 +10.61%` 실측 기록 |
 | **표준 기계 검증 리포트** | [`docs/docsync/VERIFICATION.md`](docs/docsync/VERIFICATION.md) | `bpf_sla_benchmark_report.json` 원시 재파싱 기반 사실 원장 (`facts.v1.json`) 요약 · [실커널 vs 하네스 감사](docs/audit_and_verification/01_live_ebpf_vs_harness_audit.md) |
@@ -120,7 +120,7 @@ make test-offline && make test-standalone
 | 구분 | 대상 런타임 · 프로토콜 · 환경 | 현재 상태 | 핵심 경계 · 대가 · 미검증 범위 |
 | :--- | :--- | :---: | :--- |
 | **정격 지원** | 1:1 OS 스레드 서버(C/C++/Rust, Java `Tomcat`/`OpenJDK 25` 플랫폼 스레드 풀), 순차 HTTP/1.1(Node.js `Keep-Alive`·Python `WSGI`), 64슬롯 워커 풀 핸드오프 | **지원 · 단일 VM 검증** | Rocky Linux 9.8 단일 가상 머신에서 비모의 `6/6` E2E, `9/9` 입출력 패킷, `7/7` 셀프테스트, `100`개 시나리오(모의 서버 59·오프라인 23·셀프테스트 7·호스트 6·에이전트 5) 통과 |
-| **`M:N` 사용자 공간 다중화** | Python `asyncio`, Node.js `libuv`, OpenJDK NIO(`Phase 1`) vs 비소켓 훅 정밀 귀속(`Phase 2`), Go `goroutine`, Rust `Tokio` | **Phase 1 검증 · Phase 2/3 보류** | `L2–L5` 소켓 우선 0교차오염(`60초` TTL) · `MULTIPLEXED_TID` 정직 강등 · 꼬리 스택(`verify_phase1_live_e2e.py 8/8`). 비소켓 훅 정밀 귀속(`Phase 2`), `-fomit-frame-pointer` 언와인딩(`Phase 3`), Go/Tokio는 보류 |
+| **`M:N` 사용자 공간 다중화** | Python `asyncio`, Node.js `libuv`, OpenJDK NIO(`Phase 1`) vs 비소켓 훅 정밀 귀속(`Phase 2`), Go `goroutine`, Rust `Tokio` | **Phase 1 검증 · Phase 2/3 보류** | `L2–L5` 소켓 우선 0교차오염(`60초` TTL) · `MULTIPLEXED_TID` 강등 표기 · 꼬리 스택(`verify_phase1_live_e2e.py 8/8`). 비소켓 훅 정밀 귀속(`Phase 2`), `-fomit-frame-pointer` 언와인딩(`Phase 3`), Go/Tokio는 보류 |
 | **단일 소켓 다중 스트림 · `TLS`** | `HTTP/2` · `gRPC` 단일 TCP 소켓 다중 스트림 인터리빙, 라이브 커널 `TLS` 평문 복호화 | **미지원 (보류)** | `sock_req_map`은 `1 소켓 = 1 req_id`; 오프라인 `kray proto inspect http2`/`tls` 및 `-P` TLS 레코드 헤더/SNI 미리보기만 지원 |
 | **C 런타임 · 커널 · 미검증 경계** | `glibc 2.34+`(`Alpine musl` 미지원), `28`+1=`29`맵 SLA 재실측, Ubuntu/Debian/AL2023 실부팅, `Python 3.12+ -X perf`, Java `perf-map-agent`, 외부 `k3s` `DRAFT-4` | **미검증 경계 명시** | `Step 0` CO-RE 가드(`C-01..C-05`) 적용 완료이나 실부팅 검증은 Rocky 9.8(`5.14` 백포트) 단일 VM 1대 기준. `28`+1맵 잠금 메모리 재실측(`23.08 MiB`는 `25`맵 기준), `T2-00` 멀티 BTF, `T3-04`, `T3-06` 심볼, 외부 `k3s` 부착은 **미검증**([상세 원장](references/01_claim_and_metric_audit.md)) |
 
