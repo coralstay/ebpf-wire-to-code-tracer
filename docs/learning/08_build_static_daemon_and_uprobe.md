@@ -1,8 +1,8 @@
-# [제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기
+# [제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 역추적·복원 해부
 
-> 학습 단계: Stage 3 · 제작하기 (2/3장 · 전체 8/9장 · 1차 목표 핵심 뼈대 완료) — 7장에서 생성한 커널 스켈레톤(tracer_kernel.skel.h)을 적재해 이중 링버퍼(64B events + 200B pkt_events)와 16슬롯 멀티 PID LRU perf-map 캐시를 명시적 kray_daemon_ctx로 구동하는 daemon/ 30개 Modern C17 파일(5,649줄)과 tests/native/ 5개 하네스를 파일별 즉시 .o 컴파일과 파괴 실험으로 따라치고 1차 목표를 완료합니다.
+> 학습 단계: Stage 3 · 제작하기 (2/3장 · 전체 8/9장 · 1차 목표 핵심 뼈대 완료) — 7장에서 생성한 커널 스켈레톤(tracer_kernel.skel.h)을 적재해 이중 링버퍼(64B events + 200B pkt_events)와 16슬롯 멀티 PID LRU perf-map 캐시를 명시적 kray_daemon_ctx로 구동하는 daemon/ 30개 Modern C17 파일(5,649줄)과 tests/native/ 5개 하네스를 파일별 즉시 .o 컴파일과 파괴 실험으로 역추적·복원하고 1차 목표를 완료합니다.
 
-**이전 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md) · **다음 장**: [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기](09_build_python_cli_and_verification_gates.md)
+**이전 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 의존성 역추적·복원 해부](07_build_kernel_bpf_probe_and_maps.md) · **다음 장**: [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 의존성 역추적·복원 해부](09_build_python_cli_and_verification_gates.md)
 
 ---
 
@@ -29,7 +29,7 @@
 
 ## 2. 히스토그램·16슬롯 멀티 PID LRU perf-map·컨텍스트·CLI·ELF 스캐너 (`Step 1` ~ `Step 6`)
 
-데몬 따라치기는 `libbpf` 의존성이 없는 리프 모듈인 [`daemon/daemon_hist.h`](../../daemon/daemon_hist.h)(`200`줄)와 3종 perf-map 번역 단위(`daemon_perfmap_parse.c`, `daemon_perfmap.c`, `daemon_perfmap_lru.c`)에서 출발하며, 이 4개 파일은 macOS와 Linux 시뮬레이터 공유 라이브러리(`libtracer_kernel_sim`)에도 그대로 컴파일되어 멀티 PID 캐시 스래싱 차단을 단위 테스트로 직접 증명합니다. 이어 [`daemon/daemon_types.h`](../../daemon/daemon_types.h)에서 모든 상태를 `struct kray_daemon_ctx`에 담고, 명령줄 파서(`daemon_cli.c`·`daemon_cli_usage.c`)와 ELF/DWARF/ARM64 `RET` 4개 `.c` 번역 단위를 차례대로 작성합니다.
+데몬 의존성 역추적·복원은 `libbpf` 의존성이 없는 리프 모듈인 [`daemon/daemon_hist.h`](../../daemon/daemon_hist.h)(`200`줄)와 3종 perf-map 번역 단위(`daemon_perfmap_parse.c`, `daemon_perfmap.c`, `daemon_perfmap_lru.c`)에서 출발하며, 이 4개 파일은 macOS와 Linux 시뮬레이터 공유 라이브러리(`libtracer_kernel_sim`)에도 그대로 컴파일되어 멀티 PID 캐시 스래싱 차단을 단위 테스트로 직접 증명합니다. 이어 [`daemon/daemon_types.h`](../../daemon/daemon_types.h)에서 모든 상태를 `struct kray_daemon_ctx`에 담고, 명령줄 파서(`daemon_cli.c`·`daemon_cli_usage.c`)와 ELF/DWARF/ARM64 `RET` 4개 `.c` 번역 단위를 차례대로 작성합니다.
 
 ---
 
@@ -83,4 +83,4 @@ make sim-lib mock-binaries test_progs && sudo ./test_progs all
 
 - **8장 자가 점검 질문**: (1) `daemon/daemon_perfmap*.c` 3개 번역 단위가 리눅스 전용 `libbpf` 없이 macOS 시뮬레이터 공유 라이브러리에도 링크되는 이유는 무엇인가? (2) `ring_buffer__new` + `ring_buffer__add`가 단일 링버퍼 크기 분기(`sz == 200`)보다 안전한 이유는 무엇인가? (3) `g_kray_exiting`만 유일한 전역 변수(`volatile sig_atomic_t`)로 남겨 둔 POSIX 규격 이유는 무엇인가?
 
-다음 [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기](09_build_python_cli_and_verification_gates.md)에서는 데몬 출력을 해석·시각화·검증하는 Python 제어 평면과 스크립트·테스트 전체를 따라칩니다.
+다음 [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 의존성 역추적·복원 해부](09_build_python_cli_and_verification_gates.md)에서는 데몬 출력을 해석·시각화·검증하는 Python 제어 평면과 스크립트·테스트 전체를 역추적·복원 검증합니다.

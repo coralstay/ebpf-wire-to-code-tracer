@@ -1,8 +1,8 @@
-# [제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기
+# [제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 의존성 역추적·복원 해부
 
-> 학습 단계: Stage 3 · 제작하기 (3/3장 · 전체 9/9장 · 2차 목표 제어 평면·검증 -> 3차 목표 확장·웹·배포) — 데몬 출력을 해석·표시·진단·검증하는 무의존 Python 3.9+ 제어 평면(kray/ 96 + bin/kray = 97파일 · 27,323줄), 스크립트(11개), 플레이그라운드(5개), 테스트 스위트(16개)를 순환 임포트 0건 순서와 단계별 즉시 테스트 매핑으로 따라칩니다.
+> 학습 단계: Stage 3 · 제작하기 (3/3장 · 전체 9/9장 · 2차 목표 제어 평면·검증 -> 3차 목표 확장·웹·배포) — 데몬 출력을 해석·표시·진단·검증하는 무의존 Python 3.9+ 제어 평면(kray/ 96 + bin/kray = 97파일 · 27,323줄), 스크립트(11개), 플레이그라운드(5개), 테스트 스위트(16개)를 순환 임포트 0건 순서와 단계별 즉시 테스트 매핑으로 역추적·복원 검증합니다.
 
-**이전 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md) · **전체 청사진**: [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)
+**이전 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 역추적·복원 해부](08_build_static_daemon_and_uprobe.md) · **219파일 의존성 역추적 해부도**: [`references/05_full_follow_along_blueprint.md`](../../references/05_full_follow_along_blueprint.md)
 
 ---
 
@@ -14,7 +14,7 @@
 
 ## 2. 바이트 계약과 전송 어댑터 — Stage 0 ~ Stage 2 (`abi`, `transport`, 초기 `cli`)
 
-제어 평면 따라치기의 출발점은 커널 데몬의 출력을 받아들이는 순수 바이너리 계약(`Stage 0`), 안전 입출력 어댑터(`Stage 1`), 그리고 하위 계층이 공통으로 참조하는 초기 명령줄 리프 모듈(`Stage 2`)입니다. Python 3 PEP 420 암묵적 네임스페이스 패키지 규칙을 활용하므로 각 하위 패키지의 `__init__.py`는 해당 단계의 마지막에 작성해야 전방 임포트 충돌이 생기지 않습니다. 특히 `kray/abi/events.py`는 C의 `64`바이트 `kray_event_t`와 `16`바이트 `kray_runtime_cfg_t`를 자연 정렬된 `ctypes.LittleEndianStructure`로 1:1 매핑해 Python `3.9`~`3.15+`에서 경고 없이 동작합니다.
+제어 평면 의존성 역추적·복원의 출발점은 커널 데몬의 출력을 받아들이는 순수 바이너리 계약(`Stage 0`), 안전 입출력 어댑터(`Stage 1`), 그리고 하위 계층이 공통으로 참조하는 초기 명령줄 리프 모듈(`Stage 2`)입니다. Python 3 PEP 420 암묵적 네임스페이스 패키지 규칙을 활용하므로 각 하위 패키지의 `__init__.py`는 해당 단계의 마지막에 작성해야 전방 임포트 충돌이 생기지 않습니다. 특히 `kray/abi/events.py`는 C의 `64`바이트 `kray_event_t`와 `16`바이트 `kray_runtime_cfg_t`를 자연 정렬된 `ctypes.LittleEndianStructure`로 1:1 매핑해 Python `3.9`~`3.15+`에서 경고 없이 동작합니다.
 
 | 단계 | 디렉터리 · 파일 순서 (왼쪽 -> 오른쪽) | 역할과 핵심 개념 | 완료 확인 명령 (무캐시) |
 | :-: | :--- | :--- | :--- |
@@ -40,7 +40,7 @@
 
 ## 4. 실행 파이프라인, 원격 게스트, 게이트웨이, 진입점 — Stage 5 ~ Stage 8
 
-도메인 모듈이 모두 완성되면 실제 캡처 실행과 외부 연동 인터페이스를 조립하는 `Stage 5`~`Stage 8`을 따라칩니다. `runtime`은 로컬 데몬·원격 SSH·C 시뮬레이터에서 들어오는 JSON Lines 이벤트·패킷·비동기 메타를 파싱해 7계층 진단 번들과 `DRAFT-4` 정적 스냅샷(`slo_snapshot.py`)을 조립하고, `remote_target`은 원격 리눅스 게스트 안의 배치 검증을 담당합니다. 이어 `gateway`에서 루프백 전용 `REST`·`MCP`·`TUI` 서버를 올린 뒤, `Stage 8`에서 `snapshot_cli.py`, `kray trace`, `kray_main.py`, `bin/kray`까지 연결하면 제어 평면 `97`개 파일이 완성됩니다.
+도메인 모듈이 모두 완성되면 실제 캡처 실행과 외부 연동 인터페이스를 조립하는 `Stage 5`~`Stage 8`을 역추적·복원합니다. `runtime`은 로컬 데몬·원격 SSH·C 시뮬레이터에서 들어오는 JSON Lines 이벤트·패킷·비동기 메타를 파싱해 7계층 진단 번들과 `DRAFT-4` 정적 스냅샷(`slo_snapshot.py`)을 조립하고, `remote_target`은 원격 리눅스 게스트 안의 배치 검증을 담당합니다. 이어 `gateway`에서 루프백 전용 `REST`·`MCP`·`TUI` 서버를 올린 뒤, `Stage 8`에서 `snapshot_cli.py`, `kray trace`, `kray_main.py`, `bin/kray`까지 연결하면 제어 평면 `97`개 파일이 완성됩니다.
 
 | 단계 | 디렉터리 · 파일 순서 (왼쪽 -> 오른쪽) | 역할과 핵심 개념 | 완료 확인 명령 (무캐시) |
 | :-: | :--- | :--- | :--- |
