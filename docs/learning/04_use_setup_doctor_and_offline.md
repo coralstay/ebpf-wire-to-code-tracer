@@ -36,7 +36,7 @@ test -r /sys/kernel/btf/vmlinux && echo "BTF READY"
 
 ## 3. `GNU C Library (glibc 2.34+)` 로컬 빌드·설치와 하드닝 확인
 
-따라치기 학습에서는 서명 릴리스 태그(`v2.0.4`)로 원격 설치할 수도 있지만, 저장소를 클론해 직접 빌드해야 수정한 커널 훅과 데몬을 즉시 시험할 수 있습니다. Track A 리눅스에서는 `make clean && make all`로 6개 커널 모듈·통합 스켈레톤·`tracer_daemon`을 한 번에 빌드한 뒤 `readelf -d ./tracer_daemon`으로 `libc.so.6` 링크와 `musl` 부재를 확인하고, `verify_release_gate.py elf`로 비실행 스택(`GNU_STACK`)과 전체 재배치 보호(`RELRO`)를 점검합니다. Track B macOS에서는 `make sim-lib mock-binaries`와 `./install.sh --user --no-daemon`으로 제어 평면과 시뮬레이터만 설치합니다.
+반증 기반 코드베이스 해부 과정에서는 서명 릴리스 태그(`v2.0.4`)로 원격 설치할 수도 있지만, 저장소를 클론해 직접 빌드해야 수정한 커널 훅과 데몬을 즉시 시험할 수 있습니다. Track A 리눅스에서는 `make clean && make all`로 6개 커널 모듈·통합 스켈레톤·`tracer_daemon`을 한 번에 빌드한 뒤 `readelf -d ./tracer_daemon`으로 `libc.so.6` 링크와 `musl` 부재를 확인하고, `verify_release_gate.py elf`로 비실행 스택(`GNU_STACK`)과 전체 재배치 보호(`RELRO`)를 점검합니다. Track B macOS에서는 `make sim-lib mock-binaries`와 `./install.sh --user --no-daemon`으로 제어 평면과 시뮬레이터만 설치합니다.
 
 ```bash
 # Track A (리눅스 호스트): 커널 BPF 오브젝트 + 스켈레톤 + glibc 데몬 빌드 및 검증

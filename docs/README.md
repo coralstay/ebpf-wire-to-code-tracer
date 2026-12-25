@@ -1,12 +1,12 @@
-# 프로젝트 학습 커리큘럼 및 기술 명세 허브 (`docs/`)
+# 프로젝트 코드베이스 해부 및 기술 명세 허브 (`docs/`)
 
-> **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 최상단 실행 환경 및 `Phase 1` 완료 / `Phase 2·3` 보류 한계·트레이드오프·미검증 경계 명시, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · 네이티브 C · Python · `100`개 시나리오 · `7`계층 셀프테스트), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`개 시나리오(모의 서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 탐색기, 3단계(`이론 → 사용하기 → 제작하기`) 학습 문서 뷰어를 제공합니다.
+> **인터랙티브 쇼케이스 (GitHub Pages)**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) — 최상단 실행 환경 및 `Phase 1` 완료 / `Phase 2·3` 보류 한계·트레이드오프·미검증 경계 명시, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · 네이티브 C · Python · `100`개 시나리오 · `7`계층 셀프테스트), `L2~L7` 아키텍처 도식, `22`종 핵심(`30`종 카탈로그) 프로토콜 · `100`개 시나리오(모의 서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 탐색기, 반증 기반 코드베이스 해부 9장(`이론 → 사용하기 → 역추적·복원`) 문서 뷰어를 제공합니다.
 >
 > **정본 코드 기준 (`v2.0.4` · `GPL-2.0-only`)**: `Extended Berkeley Packet Filter (확장 버클리 패킷 필터, eBPF)` `6`개 커널 마이크로 모듈(`54`개 프로그램) · `28`개 커널 맵(이중 링버퍼 `events` 4MiB + `pkt_events` 1MiB · `ADR-02 Phase 1` `tid_inflight_map`·`req_async_meta_map`·`user_stack_map` 포함) · `GNU C Library (glibc 2.34+)` 멀티 번역 단위 C 데몬(`19` `.c` + `11` `.h`, 가변 정적 전역 `0`개) · `22`종 핵심(`30`종 카탈로그) 프로토콜 해부기 · `DRAFT-4` `kray snapshot`(`R_net`·`R_tail`·`R_verdict`) · `100`개 검증 시나리오 · `6`단계 비모의 미니 서버 종단 간 게이트 · 전수 검증 근거 허브([`references/README.md`](../references/README.md)) · `116`건 외부 공식 원전([`ref/README.md`](../ref/README.md)).
 
 ---
 
-## 1. 리뉴얼 eBPF 학습 커리큘럼 (`docs/learning/` — 패킷 흐름 기반 3단계 9장 · 1문단 1주제)
+## 1. 반증 기반 코드베이스 해부 9장 (`docs/learning/` — 패킷 흐름 기반 3단계 9장 · 1문단 1주제)
 
 패킷 한 장의 물리 흐름(`L2 수신 -> L3 IP -> L4 TCP/UDP -> L4.5 소켓 체류 -> L5 시스콜 -> L6 스케줄러 -> L7 Uprobe -> Egress 송신 -> 링버퍼 -> 데몬 -> 제어 평면 -> 검증`)에 맞춰 **Stage 1 · 이론 (`01`~`03`) -> Stage 2 · 사용하기 (`04`~`06`) -> Stage 3 · 제작하기 (`07`~`09`)** 9장을 1문단 1주제(300~500자) 형식으로 편성했습니다.
 
@@ -30,9 +30,9 @@
 
 | 장 | 문서 | 핵심 제작 실습 |
 | :-: | :--- | :--- |
-| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + `progs/Makefile` 선행 + 공통 헤더 10개 + 패킷 경로(`L2 -> L7`) `progs/` 29개 C17 파일(`6,487`줄, `<= 379`줄 · 28맵 · 계층별 즉시 `.bpf.o` 컴파일 · 1줄 파괴 실험) |
-| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 30개 C17 파일(`11` 헤더 + `19` `.c`, `5,649`줄, 파일당 `<= 386`줄 · `kray_daemon_ctx` · 16슬롯 LRU perf-map · 이중 링버퍼 `ring_buffer__add`), `glibc 2.34+` 빌드, `tests/native/` 5파일 |
-| **09** | [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 따라치기](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 96 `.py` + `bin/kray`(`97`파일 · `27,323`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 11개 + `playground/` 5개 + `tests/` 16개(`FF-10 <= 400`줄 포함) |
+| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 의존성 역추적·복원 해부](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + `progs/Makefile` 선행 + 공통 헤더 10개 + 패킷 경로(`L2 -> L7`) `progs/` 29개 C17 파일(`6,487`줄, `<= 379`줄 · 28맵 · 계층별 즉시 `.bpf.o` 컴파일 · 1줄 파괴 실험) |
+| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 역추적·복원 해부](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 30개 C17 파일(`11` 헤더 + `19` `.c`, `5,649`줄, 파일당 `<= 386`줄 · `kray_daemon_ctx` · 16슬롯 LRU perf-map · 이중 링버퍼 `ring_buffer__add`), `glibc 2.34+` 빌드, `tests/native/` 5파일 |
+| **09** | [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 의존성 역추적·복원 해부](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 96 `.py` + `bin/kray`(`97`파일 · `27,323`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 11개 + `playground/` 5개 + `tests/` 16개(`FF-10 <= 400`줄 포함) |
 
 ---
 
@@ -42,8 +42,8 @@
 docs/
 ├── index.html · styles.css · app.js · data.json · data.js   # 인터랙티브 GitHub Pages 정적 웹 쇼케이스 (scripts/build_site.py 생성)
 ├── assets/gifs/                                             # 실커널·실CLI 선언형 VHS 터미널 녹화 GIF (tapes/*.tape 원본)
-├── README.md                                                # 현재 문서: 학습 커리큘럼 및 기술 명세 허브
-├── learning/                                                # [리뉴얼 3단계 커리큘럼] Stage 1 이론(01~03) -> Stage 2 사용하기(04~06) -> Stage 3 제작하기(07~09)
+├── README.md                                                # 현재 문서: 반증 기반 코드베이스 해부 9장 및 기술 명세 허브
+├── learning/                                                # [반증 기반 코드베이스 해부 9장] Stage 1 이론(01~03) -> Stage 2 사용하기(04~06) -> Stage 3 제작하기·역추적 복원(07~09)
 ├── samples/                                                 # 기준선 데모 산출물 (JSON/DOT/SVG/HTML)
 │
 ├── specifications/                                          # [Pillar 1] 프로토콜 · 텔레메트리 규격 · 아키텍처 결정 기록(ADR)
@@ -86,11 +86,11 @@ docs/
 
 ## 3. 반드시 유지해야 하는 5대 커널 공학 불변식과 적용 경계
 
-1. **오프라인 디섹터 프레이밍 우선 · 커널 경계 정직 표기**: 오프라인 프로토콜 해부기(`kray proto` / [`kray/proto/detector.py`](../kray/proto/detector.py))는 포트 번호가 아니라 페이로드 매직 바이트와 RFC 프레이밍 규칙으로 판별합니다(반면 커널 전용 라이브 `kray-daemon`은 L7 페이로드를 복호화하지 않으므로 `80`/`8080` 포트만 휴리스틱 `HTTP`로 표기합니다).
+1. **오프라인 디섹터 프레이밍 우선 · 커널 경계 구분 표기**: 오프라인 프로토콜 해부기(`kray proto` / [`kray/proto/detector.py`](../kray/proto/detector.py))는 포트 번호가 아니라 페이로드 매직 바이트와 RFC 프레이밍 규칙으로 판별합니다(반면 커널 전용 라이브 `kray-daemon`은 L7 페이로드를 복호화하지 않으므로 `80`/`8080` 포트만 휴리스틱 `HTTP`로 표기합니다).
 2. **엄격한 3계층 생명주기 분리**: 연결 상태(SYN/FIN), 요청 생명주기(단일 `req_id`), 커널 미세 사건(`64`B `kray_event_t`)을 분리합니다.
 3. **물리 커널 인과 순서 준수**: 송신 경로에서 `net_dev_xmit`은 `tcp_sendmsg` 내부에서 실행되어 항상 `kretprobe__tcp_sendmsg`보다 먼저 발생합니다.
 4. **실행 문맥 안전성**: `SoftIRQ` 수신 경로에서는 `bpf_get_current_pid_tgid()`를 신뢰하지 않고 4-튜플 맵(`ingress_flow_map`)으로 인계한 뒤 `tcp_recvmsg`에서 프로세스 문맥에 바인딩합니다.
-5. **단일 실측 환경, 트레이드오프 및 미검증 경계 정직 표기 (`Step 0 + Phase 1 + Option 2` 반영)**: 모든 로컬 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu/Debian/AL2023 로컬 가상 머신 미보유로 실부팅 미검증), `ADR-02 Step 0`(`C-01..C-05` CO-RE 가드)·`Phase 1`(`L2–L5` `M:N` 소켓 우선 0교차오염 · `60초` TTL · `MULTIPLEXED_TID` · 꼬리 사용자 스택 · `16`슬롯 멀티 PID `perf-map` LRU)·이중 링버퍼(`events` + `pkt_events`)·`DRAFT-4` `kray snapshot`(`R_net`·`R_tail`·`R_verdict`)을 구현·실측했다. 다만 **`28`+1=`29`맵 `bpf_sla_benchmark_report.json` 잠금 메모리 재실측(현행 `23.08 MiB`는 `25`맵 기준), `Phase 2`(`OTEP 4947`), `Phase 3`(DWARF/SFrame), HTTP/2 다중 스트림, Go/Tokio, `T3-04`/`T3-06` 심볼, `T2-00` 멀티 BTF, 외부 미기동 `k3s` 직접 부착**은 트레이드오프와 함께 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) 제3·4절에 명시된 미검증·보류 경계로 남긴다.
+5. **단일 실측 환경, 트레이드오프 및 미검증 경계 명시 (`Step 0 + Phase 1 + Option 2` 반영)**: 모든 로컬 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu/Debian/AL2023 로컬 가상 머신 미보유로 실부팅 미검증), `ADR-02 Step 0`(`C-01..C-05` CO-RE 가드)·`Phase 1`(`L2–L5` `M:N` 소켓 우선 0교차오염 · `60초` TTL · `MULTIPLEXED_TID` · 꼬리 사용자 스택 · `16`슬롯 멀티 PID `perf-map` LRU)·이중 링버퍼(`events` + `pkt_events`)·`DRAFT-4` `kray snapshot`(`R_net`·`R_tail`·`R_verdict`)을 구현·실측했다. 다만 **`28`+1=`29`맵 `bpf_sla_benchmark_report.json` 잠금 메모리 재실측(현행 `23.08 MiB`는 `25`맵 기준), `Phase 2`(`OTEP 4947`), `Phase 3`(DWARF/SFrame), HTTP/2 다중 스트림, Go/Tokio, `T3-04`/`T3-06` 심볼, `T2-00` 멀티 BTF, 외부 미기동 `k3s` 직접 부착**은 트레이드오프와 함께 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) 제3·4절에 명시된 미검증·보류 경계로 남긴다.
 
 ---
 

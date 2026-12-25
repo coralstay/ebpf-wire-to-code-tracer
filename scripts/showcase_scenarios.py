@@ -223,10 +223,10 @@ KERNEL_LAYER_CARDS: tuple[dict[str, Any], ...] = (
 REFERENCE_PILLARS: tuple[dict[str, Any], ...] = (
     {
         "id": "blueprint-219",
-        "badge": "반증 기반 코드 톺아보기 · 219개 파일 100%",
-        "title": "전체 코드 219개 파일 100% 따라치기 청사진 (1차 목표 → 2차 목표 → 3차 목표 · AST 전방 임포트 0건)",
+        "badge": "반증 기반 코드베이스 해부 · 219파일 100%",
+        "title": "219파일 의존성 역추적 해부도 (1차 목표 → 2차 목표 → 3차 목표 · AST 전방 임포트 0건)",
         "path": "references/05_full_follow_along_blueprint.md",
-        "summary": "progs/Makefile 선행 배치, 계층별 즉시 .bpf.o · 번역 단위별 make daemon/<name>.o 컴파일 명령, 1차 목표(66파일)→2차 목표(120파일)→3차 목표(33파일) 체크리스트.",
+        "summary": "progs/Makefile 선행 배치, 계층별 즉시 .bpf.o · 번역 단위별 make daemon/<name>.o 컴파일 명령, 1차 목표(66파일)→2차 목표(120파일)→3차 목표(33파일) 의존성 역추적·복원 검증 체크리스트.",
         "embed_markdown": True,
     },
     {

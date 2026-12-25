@@ -2,15 +2,15 @@
 
 > 학습 단계: Stage 2 · 사용하기 (3/3장 · 사용 완결 · 전체 6/9장) — 저장소에 포함된 7대 자동 검증 체계(네이티브 BPF 셀프테스트, 실커널 9종 입출력 패킷, ADR-02 Phase 1 M:N, DRAFT-4 스냅샷, 비모의 6단계 E2E, 100시나리오, 로컬 실패 조건과 SLA 벤치마크)의 실제 실행 대상과 미검증 경계를 분해합니다.
 
-**이전 장**: [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](05_use_live_runtimes_node_jvm_py_c.md) · **다음 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)
+**이전 장**: [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](05_use_live_runtimes_node_jvm_py_c.md) · **다음 장**: [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 의존성 역추적·복원 해부](07_build_kernel_bpf_probe_and_maps.md)
 
 ---
 
-## 1. 7대 검증 체계의 실제 실행 대상과 정직한 범위 구분
+## 1. 7대 검증 체계의 실제 실행 대상과 범위 구분
 
 테스트 통과 숫자만 보고 범위를 과대 해석하지 않으려면 저장소의 7대 검증 체계가 각각 실커널을 타는지, 사용자 공간 시뮬레이터를 타는지 먼저 분리해야 합니다. 실제 리눅스 커널 검증기와 훅을 검증하는 축은 네이티브 `test_progs`(`7/7`, `28`맵), 실커널 입출력 패킷(`9/9`), `Phase 1 M:N`(`8/8`), `DRAFT-4` 스냅샷(`tc netem`), 비모의 6단계 종단 간 게이트(`6/6`), 릴리스 게이트(`kernel-live 5/5`)입니다. 반면 `verify all-100`은 모의 서버 실커널 `59`건과 오프라인·호스트 `41`건의 혼합이며, `FAIL-01~08`과 `T0/T1`은 로컬 단위·C 시뮬레이터 검사입니다.
 
-| 검증 체계 | 실행 명령 | 실제 실행 대상 | 정직한 범위와 경계 |
+| 검증 체계 | 실행 명령 | 실제 실행 대상 | 범위와 경계 |
 | :--- | :--- | :--- | :--- |
 | **1. 네이티브 BPF 셀프테스트 (`7/7`)** | `sudo ./test_progs all` | 6개 `.bpf.o` + 합본을 실커널 검증기에 적재 | 실제 커널 검증기·`28`맵 공유·이중 링버퍼·`STACK_TRACE` 검증 |
 | **2. 실커널 9종 패킷 검증 (`9/9`)** | `sudo python3 -B scripts/verify_live_kernel_packets.py` | 실제 루프백·`veth`·`tc netem` 커널 트래픽 | 전용 `pkt_events` 링버퍼 기반 IPv4/v6 TCP·UDP, `AF_UNIX`, `ICMP`, `VLAN/ARP`, 재전송 실측 |
@@ -54,7 +54,7 @@ kray bench --remote
 
 ## 5. 로컬 실패 조건(`FAIL-01~08`)과 `tests/native/` 5개 하네스의 역할과 작성 시점
 
-커널 훅을 수정할 때마다 리눅스 가상 머신에 올리기 전에 로컬에서 즉시 회귀를 잡으려면 `tests/native/`의 5개 C/C++ 하네스와 오프라인 스위트(`make test-offline`)를 활용합니다. [`mock_bpf_runtime.h`](../../tests/native/mock_bpf_runtime.h)와 [`kernel_sim_harness.c`](../../tests/native/kernel_sim_harness.c)는 커널 코드를 사용자 공간 공유 라이브러리(`libtracer_kernel_sim`)로 감싸 `FAIL-01~08`과 패킷 시뮬레이션 불변식을 빠르게 점검하고, [`libcrypto_mock.cpp`](../../tests/native/libcrypto_mock.cpp)·[`mock_server.cpp`](../../tests/native/mock_server.cpp)·[`test_progs.c`](../../tests/native/test_progs.c)는 스트립 심볼·워커 핸드오프·커널 검증기 시험을 맡습니다. 단 이 5개 파일은 `progs/`와 `daemon/` 헤더를 포함하므로 백지에서 따라칠 때는 반드시 7~8장 완료 직후에 작성해야 합니다.
+커널 훅을 수정할 때마다 리눅스 가상 머신에 올리기 전에 로컬에서 즉시 회귀를 잡으려면 `tests/native/`의 5개 C/C++ 하네스와 오프라인 스위트(`make test-offline`)를 활용합니다. [`mock_bpf_runtime.h`](../../tests/native/mock_bpf_runtime.h)와 [`kernel_sim_harness.c`](../../tests/native/kernel_sim_harness.c)는 커널 코드를 사용자 공간 공유 라이브러리(`libtracer_kernel_sim`)로 감싸 `FAIL-01~08`과 패킷 시뮬레이션 불변식을 빠르게 점검하고, [`libcrypto_mock.cpp`](../../tests/native/libcrypto_mock.cpp)·[`mock_server.cpp`](../../tests/native/mock_server.cpp)·[`test_progs.c`](../../tests/native/test_progs.c)는 스트립 심볼·워커 핸드오프·커널 검증기 시험을 맡습니다. 단 이 5개 파일은 `progs/`와 `daemon/` 헤더를 포함하므로 백지에서 역추적·복원할 때는 반드시 7~8장 완료 직후에 작성해야 합니다.
 
 ```bash
 make clean && make sim-lib mock-binaries
@@ -64,4 +64,4 @@ make test-standalone
 
 - **6장 자가 점검 질문**: (1) `verify all-100 --live`의 `100`건 중 실제 커널 추적을 타는 건수와 오프라인·호스트 건수는 각각 몇 건인가? (2) `bpf_sla_benchmark_report.json`의 `23.08 MiB` 수치를 현행 `28`맵 코드에 그대로 대입하면 안 되는 이유는 무엇인가? (3) `verify_phase1_live_e2e.py`가 `8/8` 통과해도 `T3-04`와 `T3-06` 심볼이 미검증으로 남는 이유는 무엇인가?
 
-다음 [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기](07_build_kernel_bpf_probe_and_maps.md)부터는 패킷이 커널에 들어오는 순서와 의존성 위상 순서에 맞춰 저장소의 모든 소스 코드를 직접 작성합니다.
+다음 [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 의존성 역추적·복원 해부](07_build_kernel_bpf_probe_and_maps.md)부터는 패킷이 커널에 들어오는 순서와 의존성 위상 순서에 맞춰 저장소의 모든 소스 코드를 직접 복원·검증합니다.

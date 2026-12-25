@@ -1,8 +1,8 @@
-# [제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 전체 따라치기
+# [제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 의존성 역추적·복원 해부
 
-> 학습 단계: Stage 3 · 제작하기 (1/3장 · 전체 7/9장 · 1차 목표 핵심 뼈대) — 0단계 최소 실행 1훅 파이프부터 시작해 progs/Makefile을 먼저 세운 뒤, 패킷의 커널 물리 경로(L2 -> L3 -> L4 -> L5 -> L6 -> L7 -> Egress)와 #include 의존성 순서에 맞춰 progs/ Modern C17 29개 파일(6,487줄 · 54훅 · 28맵)을 계층별 즉시 컴파일과 1줄 파괴 실험으로 따라칩니다.
+> 학습 단계: Stage 3 · 제작하기 (1/3장 · 전체 7/9장 · 1차 목표 핵심 뼈대) — 0단계 최소 실행 1훅 파이프부터 시작해 progs/Makefile을 먼저 세운 뒤, 패킷의 커널 물리 경로(L2 -> L3 -> L4 -> L5 -> L6 -> L7 -> Egress)와 #include 의존성 순서에 맞춰 progs/ Modern C17 29개 파일(6,487줄 · 54훅 · 28맵)을 계층별 즉시 컴파일과 1줄 파괴 실험으로 역추적·복원 검증합니다.
 
-**이전 장**: [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](06_use_verify_100_selftest_and_e2e.md) · **다음 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md)
+**이전 장**: [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](06_use_verify_100_selftest_and_e2e.md) · **다음 장**: [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 역추적·복원 해부](08_build_static_daemon_and_uprobe.md)
 
 ---
 
@@ -54,7 +54,7 @@ rm -f /tmp/min_vmlinux.h /tmp/min_read_probe.bpf.c /tmp/min_read_probe.bpf.o /tm
 
 가장 먼저 [`progs/Makefile`](../../progs/Makefile)(`66`줄)을 작성해야 이후 `L2`~`L7` 모듈을 하나 완성할 때마다 `make -C progs tracer_l2_xdp.bpf.o`처럼 개별 즉시 컴파일로 피드백을 받을 수 있습니다. 이어지는 바닥 헤더 10개는 꼬리 포함(tail-included) 구조를 정확히 이해해야 합니다. `kray_abi_always_on.h`는 `kray_abi.h` 말미에서 포함되고, `kray_pkt_sample.h`·`kray_sock_handoff.h`·`kray_async_meta.h`는 `kray_maps.h` 말미에서 `28`개 맵 선언 직후에 포함되므로, 자식 조각 파일을 먼저 써 둔 뒤 부모 헤더를 완성하면 전방 누락 없이 `Step 11`(`kray_common.h`)에서 바닥이 닫힙니다.
 
-| 순서 | 파일 | 줄 수 | 핵심 심볼과 따라칠 때 확인할 불변식 |
+| 순서 | 파일 | 줄 수 | 핵심 심볼과 역추적·복원 시 확인할 불변식 |
 | :-: | :--- | :-: | :--- |
 | **Step 1** | [`progs/Makefile`](../../progs/Makefile) | 66 | `-std=gnu17 -Wframe-larger-than=320 -Wall -Werror`, 개별 `%.bpf.o`·`%.skel.h` 빌드 규칙 |
 | **Step 2** | [`progs/kray_bpf_core_compat.h`](../../progs/kray_bpf_core_compat.h) | 188 | `TRACEPOINT_PROBE`, `BPF_LRU_HASH`, `BPF_STACK_TRACE`, `block_rq_completion/complete` CO-RE 분기 |
@@ -72,7 +72,7 @@ rm -f /tmp/min_vmlinux.h /tmp/min_read_probe.bpf.c /tmp/min_read_probe.bpf.o /tm
 
 ## 4. 수신 입구와 네트워크 경로 — `L2 XDP` 3파일과 `L3 IP` 2파일 (`Step 12` ~ `Step 16`)
 
-공통 헤더가 준비되면 패킷이 네트워크 카드에 처음 닿는 순서 그대로 `L2` 3파일과 `L3` 2파일을 따라칩니다. `L2`는 흐름 필터링과 `req_id` 발급([`record_l2_ingress_flow`](../../progs/l2_flow_helpers.h#L41))을 담은 [`progs/l2_flow_helpers.h`](../../progs/l2_flow_helpers.h)(`220`줄), 2단 VLAN 언래핑과 경계 증명 파서 [`progs/l2_parse_helpers.h`](../../progs/l2_parse_helpers.h)(`253`줄), 그리고 4개 훅 진입점([`xdp_ingress_filter`](../../progs/tracer_l2_xdp.bpf.c#L21), [`net_dev_xmit`](../../progs/tracer_l2_xdp.bpf.c#L173))을 최상단에 배치한 [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c)(`210`줄)로 나뉩니다. `Step 14` 직후 `make -C progs tracer_l2_xdp.bpf.o`로 첫 컴파일을 통과시킨 뒤 `L3` 2파일(`l3_helpers.h` `288`줄 -> `tracer_l3_ip.bpf.c` `317`줄)을 마치고 `make -C progs tracer_l3_ip.bpf.o`를 즉시 확인합니다.
+공통 헤더가 준비되면 패킷이 네트워크 카드에 처음 닿는 순서 그대로 `L2` 3파일과 `L3` 2파일을 역추적·복원합니다. `L2`는 흐름 필터링과 `req_id` 발급([`record_l2_ingress_flow`](../../progs/l2_flow_helpers.h#L41))을 담은 [`progs/l2_flow_helpers.h`](../../progs/l2_flow_helpers.h)(`220`줄), 2단 VLAN 언래핑과 경계 증명 파서 [`progs/l2_parse_helpers.h`](../../progs/l2_parse_helpers.h)(`253`줄), 그리고 4개 훅 진입점([`xdp_ingress_filter`](../../progs/tracer_l2_xdp.bpf.c#L21), [`net_dev_xmit`](../../progs/tracer_l2_xdp.bpf.c#L173))을 최상단에 배치한 [`progs/tracer_l2_xdp.bpf.c`](../../progs/tracer_l2_xdp.bpf.c)(`210`줄)로 나뉩니다. `Step 14` 직후 `make -C progs tracer_l2_xdp.bpf.o`로 첫 컴파일을 통과시킨 뒤 `L3` 2파일(`l3_helpers.h` `288`줄 -> `tracer_l3_ip.bpf.c` `317`줄)을 마치고 `make -C progs tracer_l3_ip.bpf.o`를 즉시 확인합니다.
 
 ---
 
@@ -109,4 +109,4 @@ make -C progs all && ls -lh progs/*.bpf.o progs/tracer_modular_combined.bpf.o pr
 
 - **7장 자가 점검 질문**: (1) `kray_pkt_sample.h`가 `#include "kray_maps.h"`를 상단에 쓰지 않고 `kray_maps.h` 말미에서 꼬리 포함되는 이유는 무엇인가? (2) `kprobe__tcp_recvmsg`에서 Linux `5.14`와 `5.19+`의 `flags` 인자 레지스터가 어떻게 달라지는가? (3) `kray_always_on_handle`에서 64B 정렬 뷰(`kray_event_aligned_t`)가 필요한 이유는 무엇인가?
 
-다음 [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 따라치기](08_build_static_daemon_and_uprobe.md)에서는 생성한 `tracer_kernel.skel.h`를 커널에 올리고 이중 링버퍼를 소비하는 `daemon/` 30개 Modern C17 파일과 `tests/native/` 5개 파일을 따라칩니다.
+다음 [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 역추적·복원 해부](08_build_static_daemon_and_uprobe.md)에서는 생성한 `tracer_kernel.skel.h`를 커널에 올리고 이중 링버퍼를 소비하는 `daemon/` 30개 Modern C17 파일과 `tests/native/` 5개 파일을 역추적·복원 검증합니다.
