@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; frame-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none';">
-  <title>kray — Extended Berkeley Packet Filter (eBPF) Wire-to-Code 커널 관측 쇼케이스 및 학습 허브</title>
-  <meta name="description" content="네트워크 카드 수신(L2 XDP)부터 커널 스택(L3~L6)·사용자 함수(L7 Uprobe)·송신(Egress)까지 단일 req_id로 실측하는 eBPF Wire-to-Code Tracer(kray) 실커널 VHS 쇼케이스, 명확한 트레이드오프·미검증 경계 및 3단계 학습 커리큘럼">
+  <title>kray — Extended Berkeley Packet Filter (eBPF) Wire-to-Code 커널 관측 쇼케이스 및 코드베이스 해부 허브</title>
+  <meta name="description" content="네트워크 카드 수신(L2 XDP)부터 커널 스택(L3~L6)·사용자 함수(L7 Uprobe)·송신(Egress)까지 단일 req_id로 실측하는 eBPF Wire-to-Code Tracer(kray) 실커널 VHS 쇼케이스, 트레이드오프·미검증 경계 및 반증 기반 코드베이스 해부 9장">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -22,7 +22,7 @@
         <a href="#environment">실행 환경</a>
         <a href="#scenarios">실커널 GIF <span id="nav-scenarios">8</span>종</a>
         <a href="#layers">L2~L7 커널 훅</a>
-        <a href="#learning">3단계 학습 <span id="nav-learning">9</span>장</a>
+        <a href="#learning">코드베이스 해부 <span id="nav-learning">9</span>장</a>
         <a href="#protocols">프로토콜·100랩</a>
         <a href="#limits">한계 · 앞으로 할 일</a>
         <a href="#standards">검증 · 보안</a>
@@ -37,14 +37,14 @@
   <main id="top" tabindex="-1">
     <section class="hero">
       <div class="container">
-        <p class="eyebrow">반증 기반 코드 톺아보기 (Falsification-Driven Code Walkthrough) · Extended Berkeley Packet Filter (eBPF) · CO-RE · Always-On 히스토그램 · glibc 2.34+ · GPL-2.0-only</p>
+        <p class="eyebrow">반증 기반 코드베이스 해부 (Falsification-Driven Program Comprehension) · Extended Berkeley Packet Filter (eBPF) · CO-RE · Always-On 히스토그램 · glibc 2.34+ · GPL-2.0-only</p>
         <h1>패킷 수신부터 사용자 코드까지<br>단일 <code>req_id</code>로 실측하는 커널 관측 도구</h1>
         <p class="hero-lead">
           <strong>애플리케이션 로그와 성능 모니터링 (Application Performance Monitoring, APM)이 놓치는 대표 예시(“클라이언트는 100ms인데 서버 로그는 2ms”)의 물리 원인을 리눅스 커널 내부에서 나노초 단위로 규명합니다.</strong>
           이 페이지는 실제 Rocky Linux 9.8 가상 머신(<code>ebpf-wire-to-code-tracer</code>)에서 구동한
           <strong>Node.js · 자바 가상 머신 (Java Virtual Machine, OpenJDK 25.0.5 LTS) · 네이티브 C · Python</strong> 실커널 녹화(<code>VHS GIF</code> 8종),
-          100개 시나리오(모의서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 증빙, <strong>명확한 트레이드오프 및 미검증 경계(<code>M:N</code> Phase 1 소켓 완료 · Phase 2/3 보류)</strong>, 그리고 <code>v<span id="hero-version">2.0.4</span></code> 코드를
-          <strong>반증 기반 코드 톺아보기 (이론 → 사용하기 → 제작하기 9장)</strong>로 직접 검증하며 따라치는 학습 허브를 제공합니다.
+          100개 시나리오(모의서버 59 · 오프라인 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 증빙, <strong>트레이드오프 및 미검증 경계(<code>M:N</code> Phase 1 소켓 완료 · Phase 2/3 보류)</strong>, 그리고 <code>v<span id="hero-version">2.0.4</span></code> 코드를
+          <strong>반증 기반 코드베이스 해부 9장 (이론 → 사용하기 → 역추적·복원)</strong>으로 원본 코드·검증기·1줄 파괴 실험을 직접 반증하며 파악하는 해부 허브를 제공합니다.
         </p>
 
         <div id="environment" class="intent-panel env-hero-panel" aria-label="실행 환경 및 핵심 한계 명시">
@@ -78,7 +78,7 @@
 
         <div class="hero-cta-row">
           <a class="btn-primary-link" href="#scenarios">실커널 실행 GIF 8종 보기</a>
-          <a class="btn-ghost" href="#learning">3단계 학습 (이론 → 사용하기 → 제작하기)</a>
+          <a class="btn-ghost" href="#learning">반증 기반 코드베이스 해부 9장</a>
           <a class="btn-ghost" href="#limits">트레이드오프 · 미검증 경계 확인</a>
           <a class="btn-ghost" href="#protocols">100개 시나리오 분류 증빙 보기</a>
           <a class="btn-ghost" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">docs/README.md 원문</a>
@@ -181,7 +181,7 @@
             </div>
           </div>
           <p class="table-footnote">
-            ※ 단일 <code>req_id</code>의 3가지 정직한 예외: (1) TCP <code>SYN/FIN/ACK</code> 제어 패킷은 <code>0x0</code>으로 분리 · (2) <code>sock_req_map</code>은 <code>60초</code> TTL 적용 · (3) <code>M:N</code> 동시 인터리빙 시 <code>L2–L5</code> 소켓은 교차 오염 0건 귀속, 비소켓 훅은 <code>MULTIPLEXED_TID</code>로 정직 강등(<a class="inline-link" href="#limits">한계 절 참조</a>).
+            ※ 단일 <code>req_id</code>의 3가지 예외: (1) TCP <code>SYN/FIN/ACK</code> 제어 패킷은 <code>0x0</code>으로 분리 · (2) <code>sock_req_map</code>은 <code>60초</code> TTL 적용 · (3) <code>M:N</code> 동시 인터리빙 시 <code>L2–L5</code> 소켓은 교차 오염 0건 귀속, 비소켓 훅은 <code>MULTIPLEXED_TID</code>로 강등 표기(<a class="inline-link" href="#limits">한계 절 참조</a>).
           </p>
         </div>
 
@@ -490,23 +490,23 @@
     <section id="learning" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>반증 기반 코드 톺아보기 · 3단계 학습 커리큘럼 (<span id="heading-learning">9</span>장: 이론 → 사용하기 → 제작하기)</h2>
+          <h2>반증 기반 코드베이스 해부 (<span id="heading-learning">9</span>장: 이론 → 사용하기 → 역추적·복원)</h2>
           <p>
-            모든 학습 문서를 <strong>Stage 1 · 이론(01~03장)</strong> → <strong>Stage 2 · 사용하기(04~06장)</strong> → <strong>Stage 3 · 제작하기(07~09장)</strong> 의
-            일관된 3단계 선형 구조로 개편했습니다. 전 장이 <code>v<span id="learning-version">2.0.4</span></code> 코드와 동기화되어 있으며, <strong>웹에서 바로 읽기</strong> 또는 GitHub 원문으로 이동할 수 있습니다.
+            모든 해부 문서를 <strong>Stage 1 · 이론(01~03장)</strong> → <strong>Stage 2 · 사용하기(04~06장)</strong> → <strong>Stage 3 · 제작하기 · 역추적 복원(07~09장)</strong>의
+            일관된 3단계 선형 구조로 편성했습니다. 전 장이 <code>v<span id="learning-version">2.0.4</span></code> 코드와 동기화되어 있으며, <strong>웹에서 바로 읽기</strong> 또는 GitHub 원문으로 이동할 수 있습니다.
           </p>
         </div>
 
-        <div class="intent-panel" aria-label="반증 기반 코드 톺아보기 3개 목표 및 219개 파일 청사진">
+        <div class="intent-panel" aria-label="반증 기반 코드베이스 해부 3개 목표 및 219파일 의존성 역추적 해부도">
           <div class="intent-head">
-            <span class="scenario-badge">반증 기반 코드 톺아보기 · Falsification-Driven Code Walkthrough</span>
-            <strong>반증 기반 코드 톺아보기: 219개 파일 3개 목표 (<code>1차 목표 → 2차 목표 → 3차 목표</code>) · 전방 임포트 0건 · 1줄 파괴 실험</strong>
+            <span class="scenario-badge">반증 기반 코드베이스 해부 · Falsification-Driven Program Comprehension</span>
+            <strong>반증 기반 코드베이스 해부: 219파일 의존성 역추적 3개 목표 (<code>1차 목표 → 2차 목표 → 3차 목표</code>) · 전방 임포트 0건 · 1줄 파괴 실험</strong>
           </div>
           <p class="intent-lead">
-            <strong>이미 안다고 생각하는 개념도 가설로 두고 원본 코드·검증기·1줄 의도적 파괴 실험(11종)·자가 점검(27문항)으로 직접 반증하며 톺아봅니다.</strong> 전체 219개 파일을 평면 진행하지 않고 <strong>1차 목표 핵심 뼈대(66파일 · <code>progs/</code> 29 + <code>daemon/</code> 30 + 네이티브 하네스 5 + 빌드 2)</strong>로 실커널 추적과 <code>test_progs 7/7</code>을 먼저 마친 뒤, <strong>2차 목표 제어 평면·검증(120파일)</strong>, <strong>3차 목표 확장·웹·배포(33파일)</strong> 순으로 확장합니다.
+            <strong>이미 안다고 가정한 동작도 가설로 두고 원본 코드·검증기·1줄 의도적 파괴 실험(11종)·자가 점검(27문항)으로 직접 반증하며 코드베이스를 해부합니다.</strong> 전체 219개 파일을 평면 진행하지 않고 <strong>1차 목표 핵심 뼈대(66파일 · <code>progs/</code> 29 + <code>daemon/</code> 30 + 네이티브 하네스 5 + 빌드 2)</strong>로 실커널 추적과 <code>test_progs 7/7</code>을 먼저 마친 뒤, <strong>2차 목표 제어 평면·검증(120파일)</strong>, <strong>3차 목표 확장·웹·배포(33파일)</strong> 순으로 확장합니다.
           </p>
           <div class="hero-cta-row">
-            <button type="button" id="open-blueprint-reader-btn" class="btn-primary-link">219개 파일 청사진 웹에서 바로 읽기</button>
+            <button type="button" id="open-blueprint-reader-btn" class="btn-primary-link">219파일 의존성 역추적 해부도 웹에서 바로 읽기</button>
             <button type="button" id="open-audit-reader-btn" class="btn-ghost">트레이드오프·미검증 경계 원장 읽기</button>
           </div>
         </div>
@@ -517,10 +517,10 @@
         <h3 class="sub-heading">Stage 2 · 사용하기 (04~06장 — glibc 빌드 · 4대 런타임 · M:N Phase 1 asyncio · -P 패킷 · 7대 검증 체계)</h3>
         <div id="learning-use-grid" class="learning-grid"></div>
 
-        <h3 class="sub-heading">Stage 3 · 제작하기 (07~09장 — 1차→2차→3차 목표 · 파일별 즉시 컴파일 · 1줄 파괴 실험 · 219파일 따라치기)</h3>
+        <h3 class="sub-heading">Stage 3 · 제작하기 (07~09장 — 1차→2차→3차 목표 · 파일별 즉시 컴파일 · 1줄 파괴 실험 · 219파일 의존성 역추적·복원)</h3>
         <div id="learning-build-grid" class="learning-grid"></div>
 
-        <h3 class="sub-heading">219파일 따라치기 청사진 · 트레이드오프/미검증 원장 · 엔지니어링 5대 명세 기둥 (v<span id="pillars-version">2.0.4</span>)</h3>
+        <h3 class="sub-heading">219파일 의존성 역추적 해부도 · 트레이드오프/미검증 원장 · 엔지니어링 5대 명세 기둥 (v<span id="pillars-version">2.0.4</span>)</h3>
         <div id="pillars-grid" class="learning-grid"></div>
       </div>
     </section>
@@ -599,9 +599,9 @@
     <section id="limits" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>명확한 한계와 미지원 범위 (<code>v<span id="limits-version">2.0.4</span></code> · ADR-02 Phase 1 완료 · Phase 2/3 보류)</h2>
+          <h2>한계와 미지원 범위 (<code>v<span id="limits-version">2.0.4</span></code> · ADR-02 Phase 1 완료 · Phase 2/3 보류)</h2>
           <p>
-            <code>kray</code>가 현재 실커널에서 정격 지원하는 범위와, 아직 미지원이거나 의도적으로 보류·제외한 경계를 숨기지 않고 명시합니다.
+            <code>kray</code>가 현재 실커널에서 정격 지원하는 범위와, 미지원이거나 의도적으로 보류·제외한 경계를 명시합니다.
           </p>
         </div>
 
@@ -611,7 +611,7 @@
             <strong>M:N L2–L5 소켓 귀속·MULTIPLEXED_TID 완료 · 비소켓 Phase 2/3 보류</strong>
           </div>
           <p class="intent-lead">
-            <code>ADR-02 Phase 1</code>에서 <code>sock_req_map</code>(<code>60초</code> TTL)과 <code>tid_inflight_map</code>·<code>req_async_meta_map</code>·<code>user_stack_map</code>을 추가해 <strong>Python <code>asyncio</code> · Node.js <code>libuv</code> · OpenJDK 25 NIO</strong> 동시 부하에서 <code>L2–L5</code> 교차 오염 <code>0</code>건과 <code>MULTIPLEXED_TID</code> 정직 표기를 Rocky Linux 9.8 실커널(<code>8/8 PASS</code>)에서 검증했다. 다만 <code>futex</code>·<code>block_rq</code>·<code>sched_switch</code> 같은 비소켓 훅의 정밀 코루틴 귀속(<code>Phase 2</code>), 프레임 포인터 없는 바이너리 언와인딩(<code>Phase 3</code>), Go/Tokio, HTTP/2 다중 스트림은 보류 경계다.
+            <code>ADR-02 Phase 1</code>에서 <code>sock_req_map</code>(<code>60초</code> TTL)과 <code>tid_inflight_map</code>·<code>req_async_meta_map</code>·<code>user_stack_map</code>을 추가해 <strong>Python <code>asyncio</code> · Node.js <code>libuv</code> · OpenJDK 25 NIO</strong> 동시 부하에서 <code>L2–L5</code> 교차 오염 <code>0</code>건과 <code>MULTIPLEXED_TID</code> 표기를 Rocky Linux 9.8 실커널(<code>8/8 PASS</code>)에서 검증했다. 다만 <code>futex</code>·<code>block_rq</code>·<code>sched_switch</code> 같은 비소켓 훅의 정밀 코루틴 귀속(<code>Phase 2</code>), 프레임 포인터 없는 바이너리 언와인딩(<code>Phase 3</code>), Go/Tokio, HTTP/2 다중 스트림은 보류 경계다.
           </p>
           <div class="chip-row">
             <span class="chip chip-pass">Phase 1: Python asyncio · Node.js libuv · JVM NIO (L2–L5 0-bleed)</span>
@@ -775,7 +775,7 @@
             <h3>문서 · 코드 · 녹화 4중 무결성 게이트</h3>
             <ul>
               <li><code>scripts/build_site.py --check --strict --json</code>: 코드 정본 동기화 · 내부 앵커 검증 · 8종 GIF89a 구조 · 100/100 증빙 JSON · <code>docs/</code> 전체 개인 홈 경로 유출 0건 검증</li>
-              <li><code>test_scen_105</code>: 3단계 학습 커리큘럼(<code>docs/learning/01..09</code>)과 5대 명세 기둥 포함 전 문서 코드 줄·심볼 앵커 자동 검증</li>
+              <li><code>test_scen_105</code>: 반증 기반 코드베이스 해부 9장(<code>docs/learning/01..09</code>)과 5대 명세 기둥 포함 전 문서 코드 줄·심볼 앵커 자동 검증</li>
               <li><code>vhs validate tapes/*.tape</code> · <code>node --check docs/app.js docs/data.js</code> · <code>docsync check --strict .</code></li>
               <li><code>tests/test_advanced_quality.py</code>: 아키텍처 적합도 함수(<code>FF-01..09</code>) 및 변이 점수 검증</li>
             </ul>
@@ -789,7 +789,7 @@
     <div class="container footer-inner">
       <p>
         <strong>coralstay / ebpf-wire-to-code-tracer (<code>kray</code>)</strong> · License: <code>GPL-2.0-only</code> ·
-        <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">학습 문서 허브</a> ·
+        <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">코드베이스 해부·명세 허브</a> ·
         <a id="footer-release-link" class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4" target="_blank" rel="noopener noreferrer">Release v2.0.4</a>
       </p>
       <p id="footer-meta"></p>
