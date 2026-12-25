@@ -154,7 +154,7 @@ jq '{req_id, total_rtt_ms, drop_count, bottleneck: .bottleneck_summary}' /tmp/kr
 
 ## 7. `M:N` 비동기 `Python asyncio` 동시 요청(`MULTIPLEXED_TID`)과 꼬리 스택 실측
 
-다섯 번째 실습에서는 단일 운영체제 스레드에서 10개 이상의 요청을 동시에 겹쳐 처리하는 `Python asyncio` 서버를 띄워 `ADR-02 Phase 1`의 소켓 우선 귀속과 꼬리 스택 수집을 확인합니다. 커널은 각 요청을 `sock_req_map[(u64)sk]`로 분리해 `L2–L5` 송수신 `src_port` 교차 오염을 `0`건으로 유지하는 동시에, 동일 `TID`에 동시 소켓 2개 이상이 겹쳤음을 `attribution_mode: "MULTIPLEXED_TID"`와 `inflight_socks` 필드로 정직하게 표기합니다. `--always-on -m 10000 --capture-stack`을 함께 주면 느린 요청에서만 `user_stack` 배열이 채워지고 `/tmp/perf-<pid>.map` 심볼이 해석됩니다.
+다섯 번째 실습에서는 단일 운영체제 스레드에서 10개 이상의 요청을 동시에 겹쳐 처리하는 `Python asyncio` 서버를 띄워 `ADR-02 Phase 1`의 소켓 우선 귀속과 꼬리 스택 수집을 확인합니다. 커널은 각 요청을 `sock_req_map[(u64)sk]`로 분리해 `L2–L5` 송수신 `src_port` 교차 오염을 `0`건으로 유지하는 동시에, 동일 `TID`에 동시 소켓 2개 이상이 겹쳤음을 `attribution_mode: "MULTIPLEXED_TID"`와 `inflight_socks` 필드로 표기합니다. `--always-on -m 10000 --capture-stack`을 함께 주면 느린 요청에서만 `user_stack` 배열이 채워지고 `/tmp/perf-<pid>.map` 심볼이 해석됩니다.
 
 ```bash
 # 터미널 1: 단일 스레드 Python asyncio 동시 서버 (요청별 30ms 비동기 대기)
@@ -177,4 +177,4 @@ seq 1 10 | xargs -P 10 -I{} curl -s http://127.0.0.1:18205/ >/dev/null
 
 - **5장 자가 점검 질문**: (1) Node.js `/fast` 3건이 링버퍼에 나타나지 않고 `/slow` 2건만 역추적 방출되는 조건은 무엇인가? (2) 네이티브 C `real_app_compute`에서 `osi: 6`과 `osi: 7, is_ret: 1` 지연 합이 전체 함수 경과 시간과 어떻게 관계되는가? (3) `Python asyncio` 동시 요청에서 `L2–L5`는 0교차오염이지만 비소켓 훅에 `MULTIPLEXED_TID`가 붙는 이유는 무엇인가?
 
-다음 [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](06_use_verify_100_selftest_and_e2e.md)에서는 저장소에 포함된 7대 자동 검증 스위트가 실제로 무엇을 어디까지 검증하는지 정직하게 해부합니다.
+다음 [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](06_use_verify_100_selftest_and_e2e.md)에서는 저장소에 포함된 7대 자동 검증 스위트가 실제로 무엇을 어디까지 검증하는지 해부합니다.
