@@ -5,7 +5,7 @@ authors: [coralstay, ai-antigravity]
 license: GPL-2.0-only
 status: active
 created_date: '2026-12-19'
-updated_date: '2026-12-24'
+updated_date: '2026-12-25'
 ---
 
 # ebpf-wire-to-code-tracer (`kray`) 상세 가이드
@@ -15,7 +15,7 @@ updated_date: '2026-12-24'
 <!-- [확인] docsync check --strict . 및 ~/githubs/bin/source-header lint --strict docs/GUIDE.md, tests/test_showcase_site.py, tests/test_all_command_scenarios.py로 링크·표·헤더 정합성을 검증한다. -->
 <!-- [한계] 현행 main(PR #3/#4 포함) 및 단일 Rocky Linux 9.8 aarch64 가상 머신 실측 기준이며, 28+1맵 잠금 메모리 재실측·타 배포판 실부팅·Phase 2/3 비소켓 귀속 및 외부 k3s 부착은 미검증·보류 경계다. -->
 
-> **인터랙티브 쇼케이스 및 3단계 학습 허브**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) 에서 **최상단 실행 환경 및 `Phase 1` 완료 / `Phase 2·3` 보류 한계**, 실제 Rocky Linux 9.8 가상 머신(`ebpf-wire-to-code-tracer`)과 실제 **Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · Python · 네이티브 C** 서버로 녹화한 터미널 화면(`VHS GIF` 8종), 100개 시나리오(모의 서버 59 · 오프라인 프로토콜 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 증빙, `L2~L7` 아키텍처 도식, `이론 → 사용하기 → 제작하기` 9장 커리큘럼을 바로 탐색할 수 있습니다.
+> **인터랙티브 쇼케이스 및 반증 기반 코드베이스 해부 9장**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) 에서 **최상단 실행 환경 및 `Phase 1` 완료 / `Phase 2·3` 보류 한계**, 실제 Rocky Linux 9.8 가상 머신(`ebpf-wire-to-code-tracer`)과 실제 **Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · Python · 네이티브 C** 서버로 녹화한 터미널 화면(`VHS GIF` 8종), 100개 시나리오(모의 서버 59 · 오프라인 프로토콜 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 증빙, `L2~L7` 아키텍처 도식, `이론 → 사용하기 → 역추적·복원` 9장 코드베이스 해부 문서를 바로 탐색할 수 있습니다.
 >
 > **최신 서명 릴리스 (`v2.0.4`)**: Linux(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `Secure Hash Algorithm 256-bit (SHA-256)` 체크섬 검증과 [`Supply-chain Levels for Software Artifacts (SLSA)`](https://slsa.dev/) 기반 [GitHub Artifact Attestations](https://docs.github.com/en/actions) 빌드 증명을 제공합니다. ([Releases `v2.0.4`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4))
 
@@ -58,10 +58,10 @@ flowchart LR
     EG -.->|"Always-On log2 히스토그램 (정상 0 B)<br/>+ 이상치만 Tail Exemplar (Ring Buffer)"| CLI["kray-daemon (glibc 2.34+)<br/>→ kray CLI · JSONL · HTML 대시보드"]
 ```
 
-> **단일 `req_id` 추적의 3가지 정직한 예외**:
+> **단일 `req_id` 추적의 3가지 예외**:
 > 1. **TCP 연결 제어 패킷 (`SYN`/`FIN`/`ACK`, 페이로드 `0 B`)**: 응용 요청이 아니라 연결 생명주기이므로 `req_id = 0x0`으로 분리합니다.
 > 2. **`60초` 초과 장시간 대기 (`sock_req_map` TTL)**: `ADR-02 Phase 1`에서 `sock_req_map` 보존 시간을 `5초 → 60초`(`KRAY_SOCK_REQ_TTL_NS`)로 확장했으나, 수신 후 응답 시작까지 `60초`를 넘기는 초장기 대기 요청은 송신 시 `req_id` 매핑이 만료될 수 있습니다.
-> 3. **`M:N` 비소켓 훅 정밀 코루틴 귀속 (`Phase 2` 보류)**: `L2–L5` 소켓 경로는 `sock_req_map[(u64)sk]`로 교차 오염 `0`건 귀속이 가능하지만, 동일 운영체제 스레드(`TID`) 위에서 여러 비동기 요청이 동시에 겹칠 때 실행되는 비소켓 훅(`futex`·`block_rq`·`sched_switch`)은 커널이 코루틴을 구별할 수 없어 `attribution_mode = MULTIPLEXED_TID`로 정직하게 강등 표기합니다.
+> 3. **`M:N` 비소켓 훅 정밀 코루틴 귀속 (`Phase 2` 보류)**: `L2–L5` 소켓 경로는 `sock_req_map[(u64)sk]`로 교차 오염 `0`건 귀속이 가능하지만, 동일 운영체제 스레드(`TID`) 위에서 여러 비동기 요청이 동시에 겹칠 때 실행되는 비소켓 훅(`futex`·`block_rq`·`sched_switch`)은 커널이 코루틴을 구별할 수 없어 `attribution_mode = MULTIPLEXED_TID`로 강등 표기합니다.
 
 ---
 
@@ -74,7 +74,7 @@ flowchart LR
 | 구분 | 대상 런타임 · 프로토콜 · 환경 | 현재 지원 상태 | 설명 및 경계 |
 | :--- | :--- | :---: | :--- |
 | **완전 지원 (1:1 OS 스레드 · 순차 HTTP/1.1)** | C/C++/Rust 1:1 스레드 서버, Java Spring `Tomcat` / `OpenJDK 25` `HttpServer` 플랫폼 스레드 풀, `WSGI`/단일 순차 Python, 순차 HTTP/1.1 Node.js (`Keep-Alive` 분할 쓰기 포함), 64슬롯 워커 풀 핸드오프 | **지원 · 실커널 검증** | 단일 가상 머신 `ebpf-wire-to-code-tracer` (`Rocky Linux 9.8`)에서 비모의 `6/6` E2E + `9/9` 입출력 패킷 + 100개 시나리오(모의 서버 59·오프라인 23·셀프테스트 7·호스트 6·에이전트 5) 통과 |
-| **`M:N` 다중화 (`Phase 1` vs `Phase 2/3`)** | **1단계 검증**: Python `asyncio` · Node.js `libuv` · OpenJDK 25 NIO (`L2–L5` 소켓 0교차오염 · `MULTIPLEXED_TID`) / **보류·범위 외**: `Phase 2` 비소켓 정밀 귀속, `Phase 3` DWARF/SFrame, **Go `goroutine`**, **Rust `Tokio`** | **Phase 1 검증 · Phase 2/3 보류** | Rocky 9.8 실커널 `verify_phase1_live_e2e.py 8/8 PASS`. 비소켓 훅은 `MULTIPLEXED_TID`로 정직 강등 표기하며 `Python 3.12+ -X perf`(`T3-04`)·Java `perf-map-agent`(`T3-06` 심볼)는 호스트 미보유로 미검증 |
+| **`M:N` 다중화 (`Phase 1` vs `Phase 2/3`)** | **1단계 검증**: Python `asyncio` · Node.js `libuv` · OpenJDK 25 NIO (`L2–L5` 소켓 0교차오염 · `MULTIPLEXED_TID`) / **보류·범위 외**: `Phase 2` 비소켓 정밀 귀속, `Phase 3` DWARF/SFrame, **Go `goroutine`**, **Rust `Tokio`** | **Phase 1 검증 · Phase 2/3 보류** | Rocky 9.8 실커널 `verify_phase1_live_e2e.py 8/8 PASS`. 비소켓 훅은 `MULTIPLEXED_TID`로 강등 표기하며 `Python 3.12+ -X perf`(`T3-04`)·Java `perf-map-agent`(`T3-06` 심볼)는 호스트 미보유로 미검증 |
 | **아직 미지원 · 보류 (단일 소켓 다중 스트림 · TLS 복호화)** | **HTTP/2 · gRPC 단일 소켓 다중 스트림 인터리빙**, 라이브 커널 **TLS 평문 복호화** | **미지원 (보류)** | `sock_req_map`은 `1 소켓 = 1 req_id`; 오프라인 바이트 해부(`kray proto inspect http2`/`tls`)와 `-P` TLS 레코드 헤더/SNI 미리보기만 지원 |
 | **미검증 환경 및 커널 경계** | **Ubuntu/Debian/AL2023 (로컬 VM 미보유)**, `T2-00` 멀티 BTF 오프라인 매트릭스, `28`+1=`29`맵 잠금 메모리 재실측, 외부 `k3s` `DRAFT-4` 직접 부착, 비특권 컨테이너, `macOS` 로컬 커널 적재 | **미검증 / 불가** | `Step 0` CO-RE 가드(`C-01..C-05`)는 구현·컴파일 완료이나 실부팅 검증은 Rocky 9.8(`5.14` 백포트) 단일 VM 1대 기준. 전체 미검증 목록은 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) 제4절에 관리 |
 
@@ -133,4 +133,4 @@ sudo python3 scripts/verify_live_kernel_packets.py --show-previews
 kray --host ebpf-wire-to-code-tracer verify all-100 --live
 ```
 
-- 루트 개요로 돌아가기: [`README.md`](../README.md) · 전체 문서 색인: [`docs/README.md`](README.md) · 3단계 실습 커리큘럼: [`Stage 2 (04~06장)`](learning/04_use_setup_doctor_and_offline.md) · 라이선스 원문: [`LICENSE`](../LICENSE)
+- 루트 개요로 돌아가기: [`README.md`](../README.md) · 전체 문서 색인: [`docs/README.md`](README.md) · 반증 기반 코드베이스 해부 9장: [`Stage 2 (04~06장)`](learning/04_use_setup_doctor_and_offline.md) · 라이선스 원문: [`LICENSE`](../LICENSE)

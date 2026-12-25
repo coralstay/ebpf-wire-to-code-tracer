@@ -15,7 +15,7 @@
 
 ---
 
-> **리뉴얼 3단계 학습 커리큘럼 및 인터랙티브 쇼케이스 안내**: `이론(01~03장) → 사용하기(04~06장) → 제작하기(07~09장)`으로 선형 재구성한 최신 학습 가이드는 [`docs/learning/`](learning/01_theory_ebpf_and_phantom_latency.md)과 [`docs/README.md`](README.md)에 있으며, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · `OpenJDK 25` 자바 가상 머신 · 네이티브 C · Python · 100/100 전수 검증)·아키텍처 도식·프로토콜 탐색기는 [GitHub Pages 쇼케이스 (`https://coralstay.github.io/ebpf-wire-to-code-tracer/`)](https://coralstay.github.io/ebpf-wire-to-code-tracer/)에서 바로 확인할 수 있습니다. 본 문서는 `[Book I]`(최신 코드 동기화)부터 `[Book II]`~`[Book X]`(원전 명세·포스트모템·초기 감사 기록)까지 통합 보관하는 10권 마스터 아카이브입니다.
+> **반증 기반 코드베이스 해부 9장 및 인터랙티브 쇼케이스 안내**: `이론(01~03장) → 사용하기(04~06장) → 제작하기·역추적 복원(07~09장)`으로 선형 재구성한 최신 코드베이스 해부 문서는 [`docs/learning/`](learning/01_theory_ebpf_and_phantom_latency.md)과 [`docs/README.md`](README.md)에 있으며, 실커널 터미널 녹화(`VHS GIF` 8종 · Node.js · `OpenJDK 25` 자바 가상 머신 · 네이티브 C · Python · 100/100 전수 검증)·아키텍처 도식·프로토콜 탐색기는 [GitHub Pages 쇼케이스 (`https://coralstay.github.io/ebpf-wire-to-code-tracer/`)](https://coralstay.github.io/ebpf-wire-to-code-tracer/)에서 바로 확인할 수 있습니다. 본 문서는 `[Book I]`(최신 코드 동기화)부터 `[Book II]`~`[Book X]`(원전 명세·포스트모템·초기 감사 기록)까지 통합 보관하는 10권 마스터 아카이브입니다.
 >
 > **최신 릴리스 (`v2.0.4` 서명 태그 고정):** 리눅스(`amd64` · `arm64`)와 `macOS`에서 컴파일러 없이 즉시 설치할 수 있으며, `Secure Hash Algorithm 256-bit (SHA-256)` 체크섬 검증과 [`Supply-chain Levels for Software Artifacts (SLSA)`](https://slsa.dev/) 기반 [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) 빌드 증명을 제공합니다. ([GitHub Releases `v2.0.4`](https://github.com/coralstay/ebpf-wire-to-code-tracer/releases/tag/v2.0.4) · [배포 검증 게이트 `verify_release_gate.py`](../scripts/verify_release_gate.py))
 >
@@ -54,7 +54,7 @@
 | **macOS 제어·녹화 단말 (`arm64` · `x86_64`)** | `macOS` (`darwin-universal` 패키지, `Python 3.9+`) | **macOS ➔ `ebpf-wire-to-code-tracer` 원격 `SSH` 제어 · `vhs` 녹화 · 오프라인 `kray proto` 실측 통과** | 커널 `eBPF` 적재는 리눅스 커널 전용 — `macOS`는 원격 `--host ebpf-wire-to-code-tracer` `SSH` 제어, 진단(`doctor`), 22종 핵심(30종 카탈로그) 프로토콜 해부(`proto`), 대시보드 생성 수행 |
 | **미검증 환경 (로컬 VM 미보유)** | **Ubuntu (로컬 가상 머신 미보유)** 및 기타 타 리눅스 배포판 실커널 | **본 실험 환경에서 미검증 (결과 제외)** | 로컬에 Ubuntu 가상 머신이 없으므로 Ubuntu 실커널 동작은 본 실험·녹화·검증 결과로 주장하지 않음 |
 
-### 2) 사전 요구사항 및 정직한 적용 한계 (`Limit`)
+### 2) 사전 요구사항 및 적용 한계 (`Limit`)
 
 - **리눅스 커널 실행 필수 조건 (`kray doctor`로 즉시 진단)**:
   - **커널 버전 및 `BTF`**: 기반 원시 기능(`BPF_MAP_TYPE_RINGBUF` · `CAP_BPF`)은 `Linux 5.8`부터 도입되었으나, 현재 `kray`의 `eBPF` 프로그램은 [`bpf_get_attach_cookie()`](https://github.com/torvalds/linux/commit/7adfc6c9b315)(`Linux 5.15+`), [`skb:kfree_skb` `reason`](https://github.com/torvalds/linux/commit/c504e5c2f964)(`Linux 5.17+`), [`skb:kfree_skb` `rx_sk`](https://github.com/torvalds/linux/commit/c53795d48ee8)(`Linux 6.11+` · RHEL 9.5+ 백포트)와 `tcp_recvmsg` `PT_REGS_PARM5`(`Linux <5.19` 시그니처)를 동시에 참조합니다. 따라서 비수정 원형은 **RHEL/Rocky/Alma 9.5–9.8 (`5.14` 백포트)** 커널과 [`/sys/kernel/btf/vmlinux`](https://github.com/torvalds/linux/blob/master/kernel/bpf/sysfs_btf.c) 읽기 권한을 기준으로 합니다(업스트림 `Linux 6.11+` 적재에는 `PARM5` 가드 필요).

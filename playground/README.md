@@ -48,7 +48,7 @@ python3 playground/play.py verify-all --sample 50         # 10개 트랙 균등 
 
 ---
 
-## 3. 보안 · 정직성 불변식
+## 3. 보안 · 출력 무결성 불변식
 
 - **명령 주입 0건**: 웹 UI `POST /api/run`은 `PLAY-0001..1000` 카탈로그 ID 화이트리스트와 `^[A-Za-z0-9._-]+$` 호스트 별칭만 허용하며 임의 셸 문자열을 실행하지 않습니다(`subprocess.run(..., shell=False)`).
 - **루프백 전용 + CSRF 방어**: `127.0.0.1`에만 바인딩하며 프로세스별 192비트 난수 `X-Kray-Play-Token` 헤더와 보안 응답 헤더(`X-Frame-Options: DENY`, `Content-Security-Policy`)를 강제합니다.
