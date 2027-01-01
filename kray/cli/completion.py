@@ -47,6 +47,7 @@ _TOP_COMMANDS = (
 )
 _TRACE_FLAGS = (
     "--always-on",
+    "--profile",
     "--ringbuf-mb",
     "--demo",
     "--host",

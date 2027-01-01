@@ -116,6 +116,7 @@ def print_kray_help_trace() -> int:
         ("-c, --max-events <NUM>", "Auto-stop after capturing N events"),
         ("--ringbuf-mb <MB>", "BPF RingBuf size in MiB (power of 2: 1..256, default: 4)"),
         ("--capture-stack", "Enable tail-only/anomaly user-space stack capture (BPF_F_USER_STACK + perf-map)"),
+        ("--profile <MODE>", "Hook profile: full (default) or low-overhead (prunes high-freq host hooks)"),
         ("-P, --packets", "Capture & display decoded Ingress/Egress wire & L7 packets (redacted, up to 160B)"),
         ("--instance <NAME>", "Optional pin suffix for running concurrent daemons cleanly"),
         ("--metrics-file <PATH>", "Export Prometheus textfile metrics atomically on exit"),

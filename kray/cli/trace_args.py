@@ -56,12 +56,14 @@ _PASSTHROUGH_VALUE_OPTIONS = frozenset(
         "--ringbuf-mb",
         "--instance",
         "--metrics-file",
+        "--profile",
     }
 )
 _EQUALS_DAEMON_FLAGS: tuple[tuple[str, str], ...] = (
     ("--layer=", "-L"),
     ("--ringbuf-mb=", "--ringbuf-mb"),
     ("--binary=", "-b"),
+    ("--profile=", "--profile"),
 )
 
 

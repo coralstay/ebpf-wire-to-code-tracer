@@ -342,21 +342,27 @@ static size_t scale_low_headroom_bpf_maps(struct tracer_kernel_bpf *skel)
 static void run_ringbuf_event_loop(
     const struct kray_daemon_ctx *daemon_ctx, struct kray_daemon_state *st)
 {
-    int loop_cnt = 0;
     const int flow_map_fd = bpf_map__fd(st->skel->maps.__bpf_map_ingress_flow_map);
     struct timespec ts_start = {0};
     clock_gettime(CLOCK_MONOTONIC, &ts_start);
+    time_t last_sweep_sec = ts_start.tv_sec;
 
     while (!g_kray_exiting) {
-        const int polled = ring_buffer__poll(st->rb, 100);
+        int polled = ring_buffer__poll(st->rb, 10);
+        if (polled == 0)
+            polled = ring_buffer__consume(st->rb);
         if (polled < 0 && polled != -EINTR) {
             fprintf(stderr, "[-] Error polling ringbuffer: %d\n", polled);
             break;
         }
+        if (polled > 0 && (fflush(stdout) == EOF || ferror(stdout))) {
+            g_kray_exiting = 1;
+            break;
+        }
 
+        struct timespec ts_now = {0};
+        clock_gettime(CLOCK_MONOTONIC, &ts_now);
         if (daemon_ctx->cfg.duration_sec > 0) {
-            struct timespec ts_now = {0};
-            clock_gettime(CLOCK_MONOTONIC, &ts_now);
             const int64_t elapsed_ms =
                 (int64_t)(ts_now.tv_sec - ts_start.tv_sec) * 1000LL +
                 (int64_t)(ts_now.tv_nsec - ts_start.tv_nsec) / 1000000LL;
@@ -364,8 +370,8 @@ static void run_ringbuf_event_loop(
                 break;
         }
 
-        if (++loop_cnt >= KRAY_FLOW_SWEEP_INTERVAL_LOOPS) {
-            loop_cnt = 0;
+        if ((ts_now.tv_sec - last_sweep_sec) >= 10) {
+            last_sweep_sec = ts_now.tv_sec;
             sweep_stale_flows(daemon_ctx, flow_map_fd, KRAY_FLOW_STALE_TTL_NS);
         }
     }
