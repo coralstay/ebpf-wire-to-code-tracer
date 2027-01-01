@@ -52,6 +52,7 @@ class OpenLoopGenResult(TypedDict, total=False):
     intended_p99_ms: float
     intended_p999_ms: float
     service_p50_ms: float
+    service_p95_ms: float
     service_p99_ms: float
     service_p999_ms: float
     schedule_lag_p99_ms: float
@@ -75,6 +76,7 @@ SweepTierResult = TypedDict(
         "intended_p99_ms": float,
         "intended_p999_ms": float,
         "service_p50_ms": float,
+        "service_p95_ms": float,
         "service_p99_ms": float,
         "service_p999_ms": float,
         "schedule_lag_p99_ms": float,
@@ -111,6 +113,7 @@ _ABABAB_METRICS_KEYS: tuple[str, ...] = (
     "intended_p99_ms",
     "intended_p999_ms",
     "service_p50_ms",
+    "service_p95_ms",
     "service_p99_ms",
     "service_p999_ms",
     "rfc5481_pdv_p50_ms",
@@ -277,6 +280,7 @@ def summarize_openloop_latencies_ns(
         "intended_max_ms": _max_ms(intended),
         "service_mean_ms": _mean_ms(service),
         "service_p50_ms": round(compute_percentile_ms(service, 50.0), 4),
+        "service_p95_ms": round(compute_percentile_ms(service, 95.0), 4),
         "service_p99_ms": round(compute_percentile_ms(service, 99.0), 4),
         "service_p999_ms": round(compute_percentile_ms(service, 99.9), 4),
         "schedule_lag_p99_ms": round(compute_percentile_ms(lag, 99.0), 4),

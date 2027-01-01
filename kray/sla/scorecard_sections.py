@@ -29,6 +29,7 @@ _ABABAB_TABLE_ROWS: tuple[tuple[str, str], ...] = (
     ("Intended Latency `p99`", "intended_p99_ms"),
     ("Intended Latency `p99.9`", "intended_p999_ms"),
     ("Service Latency `p50`", "service_p50_ms"),
+    ("Service Latency `p95`", "service_p95_ms"),
     ("Service Latency `p99`", "service_p99_ms"),
     ("Service Latency `p99.9`", "service_p999_ms"),
     ("IETF RFC 5481 PDV `p50` (`lat - min`)", "rfc5481_pdv_p50_ms"),
@@ -242,6 +243,8 @@ def _render_pillar3_ababab_section(
         "| :--- | ---: | ---: | ---: | ---: |",
     ]
     for label, key in _ABABAB_TABLE_ROWS:
+        if key not in pillar3_deltas:
+            continue
         delta = pillar3_deltas[key]
         lines.append(
             f"| {label} | `{pillar3_summary['off'][key]['median']:.3f}` | "

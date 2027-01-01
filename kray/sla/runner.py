@@ -207,13 +207,21 @@ def _atomic_write_report(dest: Path, content: str) -> None:
         raise OSError(f"Atomic write refused or failed (symlink/I/O error): {safe_dest}")
 
 
+def _markdown_base_url(md_out: Path) -> str:
+    try:
+        rel_parts = md_out.resolve().parent.relative_to(ROOT_DIR.resolve()).parts
+    except ValueError:
+        return ""
+    return "/".join(".." for _ in rel_parts)
+
+
 def _write_sla_outputs(report: SlaReport | dict[str, Any], args: argparse.Namespace) -> None:
     json_out = Path(args.json_out)
     _atomic_write_report(json_out, json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(f"[+] Wrote JSON SLA report: {json_out}", flush=True)
     if args.md_out and not args.no_md:  # ---- 1
         md_out = Path(args.md_out)
-        _atomic_write_report(md_out, render_markdown_scorecard(report))
+        _atomic_write_report(md_out, render_markdown_scorecard(report, base_url=_markdown_base_url(md_out)))
         print(f"[+] Wrote Markdown SLA scorecard: {md_out}", flush=True)
 
 
@@ -302,9 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                 if raw_text is None:
                     raise OSError(f"Unable to safely read JSON report: {safe_json_path}")
                 report = _loads_strict_json(raw_text)
-                rendered = render_markdown_scorecard(report)
+                md_out = Path(args.md_out) if args.md_out else Path(DEFAULT_MD_REL)
+                rendered = render_markdown_scorecard(report, base_url=_markdown_base_url(md_out))
                 if not args.no_md:
-                    md_out = Path(args.md_out)
                     _atomic_write_report(md_out, rendered)
                     print(f"[+] Re-rendered Markdown SLA scorecard: {md_out}")
             except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
