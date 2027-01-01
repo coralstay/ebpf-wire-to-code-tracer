@@ -86,10 +86,11 @@ struct kray_tp_tcp_retransmit_skb {
     SEC("tp/" #category "/" #event) \
     int tracepoint__##category##__##event(tp_args_##category##_##event##_t *args)
 
-#define KRAY_DEFINE_TYPED_MAP(name, map_type, key_t, val_t, max_ent) \
+#define KRAY_DEFINE_TYPED_MAP_FLAGS(name, map_type, key_t, val_t, max_ent, flags) \
     struct { \
         __uint(type, map_type); \
         __uint(max_entries, max_ent); \
+        __uint(map_flags, flags); \
         __type(key, key_t); \
         __type(value, val_t); \
     } __bpf_map_##name SEC(".maps") __attribute__((weak)); \
@@ -113,8 +114,11 @@ struct kray_tp_tcp_retransmit_skb {
         .delete = __kray_delete_##name, \
     }
 
+#define KRAY_DEFINE_TYPED_MAP(name, map_type, key_t, val_t, max_ent) \
+    KRAY_DEFINE_TYPED_MAP_FLAGS(name, map_type, key_t, val_t, max_ent, 0)
+
 #define BPF_LRU_HASH(name, key_t, val_t, max_entries) \
-    KRAY_DEFINE_TYPED_MAP(name, BPF_MAP_TYPE_LRU_HASH, key_t, val_t, max_entries)
+    KRAY_DEFINE_TYPED_MAP_FLAGS(name, BPF_MAP_TYPE_LRU_HASH, key_t, val_t, max_entries, BPF_F_NO_COMMON_LRU)
 
 #define BPF_ARRAY(name, val_t, max_entries) \
     KRAY_DEFINE_TYPED_MAP(name, BPF_MAP_TYPE_ARRAY, u32, val_t, max_entries)

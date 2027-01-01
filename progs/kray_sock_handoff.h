@@ -15,6 +15,7 @@
 #ifndef KRAY_USER_DAEMON
 
 /* Forward declarations (top-down stepdown order) */
+static __always_inline bool is_event_captured_and_allowed(u8 layer_type, u8 call_depth);
 static __always_inline bool is_event_allowed_by_filter_flags(u8 layer_type, u8 call_depth);
 static __always_inline u16 get_target_port(void);
 static __always_inline u32 get_target_pid(void);
@@ -39,12 +40,14 @@ static __always_inline void publish_handoff_slot(
     u32 saddr, u32 daddr, u16 sport, u16 dport, u8 cpu_id);
 static __always_inline void retire_handoff_slot(u32 tgid, u64 req_id);
 
-static __always_inline bool is_event_allowed_by_filter_flags(u8 layer_type, u8 call_depth)
+static __always_inline bool is_event_captured_and_allowed(u8 layer_type, u8 call_depth)
 {
     u32 idx = 0;
     struct kray_runtime_cfg_t *cfg = runtime_config_map.lookup(&idx);
-    if (!cfg || cfg->config_epoch == 0 || cfg->filter_flags == 0)
+    if (!cfg || cfg->config_epoch == 0)
         return true;
+    if (cfg->capture_enabled == 0)
+        return false;
     const u8 layer_mask = (u8)((cfg->filter_flags >> 4) & 0x0FU);
     if (layer_mask == 0)
         return true;
@@ -56,6 +59,11 @@ static __always_inline bool is_event_allowed_by_filter_flags(u8 layer_type, u8 c
     if (call_depth == OSI_L4_TCP || call_depth == OSI_L4_SOCKET)
         return (layer_mask & 0x02U) != 0;
     return (layer_mask & 0x01U) != 0;
+}
+
+static __always_inline bool is_event_allowed_by_filter_flags(u8 layer_type, u8 call_depth)
+{
+    return is_event_captured_and_allowed(layer_type, call_depth);
 }
 
 static __always_inline u16 get_target_port(void)
@@ -90,6 +98,10 @@ static __always_inline u8 extract_tcp_flags(const struct tcphdr *tcph)
 static __always_inline void record_meta_maps(
     u64 req_id, u32 saddr, u32 daddr, u16 sport, u16 dport, u8 family, u8 proto)
 {
+    /* Fast path: userspace resolve_flow_meta() defaults absent entries with non-zero ports to
+     * AF_INET + IPPROTO_TCP, eliminating 16 redundant LRU hash updates per IPv4/TCP request. */
+    if (family == AF_INET && proto == IPPROTO_TCP && (sport | dport) != 0)
+        return;
     const struct kray_flow_meta_t meta = {
         .family = family,
         .proto  = proto,
@@ -174,9 +186,21 @@ static __always_inline void record_sock_req(
         return;
     const u64 sk_key = (u64)sk;
     struct sock_req_state_t *prev = sock_req_map.lookup(&sk_key);
-    u8 preserved_counted = 0U;
-    if (prev && (prev->req_id == req_id || prev->origin_tid == otid))
-        preserved_counted = prev->inflight_counted;
+    if (prev) {
+        /* Fast path: mutate existing socket state in-place to avoid LRU bucket lock on keep-alive. */
+        const u8 preserved_counted =
+            (prev->req_id == req_id || prev->origin_tid == otid) ? prev->inflight_counted : 0U;
+        prev->req_id           = req_id;
+        prev->ts               = now;
+        prev->pid              = tgid;
+        prev->tid              = tid;
+        prev->parent_tid       = ptid;
+        prev->origin_tid       = otid;
+        prev->flow_proto       = proto;
+        prev->flow_family      = family;
+        prev->inflight_counted = preserved_counted;
+        return;
+    }
     const struct sock_req_state_t sreq = {
         .req_id           = req_id,
         .ts               = now,
@@ -186,7 +210,7 @@ static __always_inline void record_sock_req(
         .origin_tid       = otid,
         .flow_proto       = proto,
         .flow_family      = family,
-        .inflight_counted = preserved_counted,
+        .inflight_counted = 0U,
     };
     sock_req_map.update(&sk_key, &sreq);
 }
@@ -304,12 +328,23 @@ static __always_inline void retire_handoff_slot(u32 tgid, u64 req_id)
     struct handoff_ring_t *ring = pending_handoff_map.lookup(&tgid);
     if (!ring)
         return;
-    for (u32 i = 0; i < HANDOFF_RING_SIZE; i++) {
-        if (ring->slots[i].req_id == req_id && ring->slots[i].claimed == 0) {
-            (void)__sync_fetch_and_add(&ring->slots[i].claimed, 1);
+    u32 r_start = ring->read_idx;
+    const u32 w_snap = ring->write_idx;
+    if ((s32)(w_snap - r_start) <= 0)
+        return;
+    if ((u32)(w_snap - r_start) > HANDOFF_RING_SIZE)
+        r_start = w_snap - HANDOFF_RING_SIZE;
+    for (u32 step = 0; step < HANDOFF_RING_SIZE; step++) {
+        const u32 cur = r_start + step;
+        if ((s32)(w_snap - cur) <= 0)
+            break;
+        const u32 idx = cur & HANDOFF_RING_MASK;
+        if (ring->slots[idx].req_id == req_id && ring->slots[idx].claimed == 0) {
+            (void)__sync_fetch_and_add(&ring->slots[idx].claimed, 1);
             const u32 cur_r = ring->read_idx;
-            if ((cur_r & HANDOFF_RING_MASK) == i && (s32)(ring->write_idx - cur_r) > 0)
+            if ((cur_r & HANDOFF_RING_MASK) == idx && (s32)(ring->write_idx - cur_r) > 0)
                 (void)__sync_val_compare_and_swap(&ring->read_idx, cur_r, cur_r + 1);
+            break;
         }
     }
 }
