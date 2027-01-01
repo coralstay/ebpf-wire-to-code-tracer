@@ -15,6 +15,8 @@ void report_cli_parse_error(int opt, int argc, char **argv)
     if (opt == ':') {
         if (optopt == OPT_RINGBUF_MB)
             fprintf(stderr, "%s: option '--ringbuf-mb' requires an argument\n", argv[0]);
+        else if (optopt == OPT_PROFILE)
+            fprintf(stderr, "%s: option '--profile' requires an argument\n", argv[0]);
         else if (optopt > 0 && optopt < 128)
             fprintf(stderr, "%s: option '-%c' requires an argument\n", argv[0], optopt);
         else
@@ -52,6 +54,7 @@ void print_usage(const char *prog_name)
     fprintf(stdout, "      --instance <name>         Optional pin suffix for concurrent daemons (alnum/._-)\n");
     fprintf(stdout, "      --metrics-file <path>     Export Prometheus textfile metrics atomically on exit\n");
     fprintf(stdout, "      --capture-stack           Enable tail-only/anomaly user-space stack trace capture\n");
+    fprintf(stdout, "      --profile <mode>          Hook profile: full (default) or low-overhead (prunes high-freq hooks)\n");
     fprintf(stdout, "  -P, --packets                 Capture and display live Ingress/Egress wire & L7 packet previews (up to 160B)\n");
     fprintf(stdout, "  -j, --json                    Output telemetry in JSON Lines format to stdout\n");
     fprintf(stdout, "  -v, --verbose                 Enable libbpf debug prints\n");
@@ -77,6 +80,10 @@ void print_startup_banner(const struct kray_daemon_cfg *cfg)
     if (cfg->capture_packets) {
         fprintf(stderr, " Live Packet Preview: ENABLED (Dedicated pkt_events ringbuf, up to %u B/sample)\n",
                 KRAY_PKT_SAMPLE_MAX_BYTES);
+    }
+    if (cfg->hook_profile == KRAY_PROFILE_LOW_OVERHEAD) {
+        fprintf(stderr, " Hook Profile: low-overhead (pruned host-wide sched/futex/read/write/mm_fault/block/epoll%s)\n",
+                cfg->iface ? "/redundant netif_receive_skb" : "");
     }
     if (cfg->always_on) {
         fprintf(stderr, " Always-On Mode: ENABLED (In-Kernel log2 Histogram + Exemplar >= %llu us / DROP|RETRANS|RST)\n",

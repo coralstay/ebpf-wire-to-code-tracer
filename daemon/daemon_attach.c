@@ -14,6 +14,8 @@
 /* Forward declarations (top-down stepdown order) */
 static bool should_disable_prog_for_layer_filter(
     uint8_t filter_layer, const char *sec, int *skipped_sched);
+static bool should_disable_prog_for_low_overhead(
+    const struct kray_daemon_cfg *cfg, const char *sec);
 
 void apply_bpf_autoload_filters(
     const struct kray_daemon_ctx *daemon_ctx,
@@ -41,7 +43,8 @@ void apply_bpf_autoload_filters(
             continue;
         }
         if (strcmp(sec, "tp/syscalls/sys_exit_write") == 0 ||
-            should_disable_prog_for_layer_filter(cfg->filter_layer, sec, &skipped_sched)) {
+            should_disable_prog_for_layer_filter(cfg->filter_layer, sec, &skipped_sched) ||
+            should_disable_prog_for_low_overhead(cfg, sec)) {
             bpf_program__set_autoload(prog, false);
         }
     }
@@ -241,4 +244,22 @@ static bool should_disable_prog_for_layer_filter(
                 strstr(sec, "epoll") != NULL);
     }
     return false;
+}
+
+static bool should_disable_prog_for_low_overhead(
+    const struct kray_daemon_cfg *cfg, const char *sec)
+{
+    if (cfg->hook_profile != KRAY_PROFILE_LOW_OVERHEAD)
+        return false;
+    if (cfg->iface != NULL && strcmp(sec, "tp/net/netif_receive_skb") == 0)
+        return true;
+    return (strstr(sec, "sched/") != NULL ||
+            strstr(sec, "futex") != NULL ||
+            strstr(sec, "block/") != NULL ||
+            strstr(sec, "epoll") != NULL ||
+            strstr(sec, "handle_mm_fault") != NULL ||
+            strcmp(sec, "tp/syscalls/sys_enter_read") == 0 ||
+            strcmp(sec, "tp/syscalls/sys_enter_write") == 0 ||
+            strcmp(sec, "tp/skb/skb_copy_datagram_iovec") == 0 ||
+            strcmp(sec, "kretprobe/skb_copy_datagram_iter") == 0);
 }

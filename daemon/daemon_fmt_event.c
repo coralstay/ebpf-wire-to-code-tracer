@@ -292,7 +292,7 @@ static void emit_event_json(
     if (kray_lookup_async_meta(daemon_ctx, ev->req_id, &async_meta))
         kray_emit_async_json_fields(daemon_ctx, &async_meta);
     printf("}\n");
-    if (fflush(stdout) == EOF || ferror(stdout))
+    if (ferror(stdout))
         g_kray_exiting = 1;
 }
 
@@ -327,6 +327,6 @@ static void emit_event_text(
     if (kray_lookup_async_meta(daemon_ctx, ev->req_id, &async_meta))
         kray_emit_async_text_suffix(daemon_ctx, &async_meta);
     printf("\n");
-    if (fflush(stdout) == EOF || ferror(stdout))
+    if (ferror(stdout))
         g_kray_exiting = 1;
 }

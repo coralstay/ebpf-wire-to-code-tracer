@@ -232,9 +232,9 @@ REFERENCE_PILLARS: tuple[dict[str, Any], ...] = (
     {
         "id": "tradeoffs-unverified",
         "badge": "감사 정본 · 트레이드오프 · 미검증 경계",
-        "title": "과대포장 제거 · 트레이드오프(T-01~T-08) · 미검증 경계(U-01~U-08) 원장",
+        "title": "과대포장 제거 · 트레이드오프(T-01~T-09) · 미검증 경계(U-01 종결 · U-02~U-08) 원장",
         "path": "references/01_claim_and_metric_audit.md",
-        "summary": "이중 링버퍼(+1 MiB), 16슬롯 LRU(17+ PID 축출), 멀티 번역 단위 트레이드오프와 29맵 잠금 메모리 재실측·타 배포판 실부팅·외부 k3s 미검증 경계 전수 원장.",
+        "summary": "이중 링버퍼(+1 MiB), 16슬롯 LRU(17+ PID 축출), BPF_F_NO_COMMON_LRU 코어별 슬롯 분할, --profile low-overhead L6 트레이드오프 및 타 배포판·외부 k3s 미검증 경계 원장.",
         "embed_markdown": True,
     },
     {
@@ -268,9 +268,16 @@ REFERENCE_PILLARS: tuple[dict[str, Any], ...] = (
     {
         "id": "audit-sla",
         "badge": "Pillar 5 · 실측 감사 · 서비스 수준 협약",
-        "title": "실커널 BPF CPU% · 잠금 메모리 · Open-Loop Zero-Drop 서비스 수준 협약 성적표",
+        "title": "실커널 29맵 BPF CPU% · 잠금 메모리 · Open-Loop Zero-Drop SLA 성적표",
         "path": "docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md",
-        "summary": "1,000 RPS 정격 2.485% BPF CPU(7L mock_server 0.511%), 25맵(24+.kconfig) 기준 23.08 MiB memlock(29맵 재실측 미검증), kretprobe nmissed=0, 53훅 ABABAB 서비스 지연 p99.9 +10.61% 보고서.",
+        "summary": "29맵(28+.kconfig) 실측 25.99 MiB, 8,000 RPS 전 구간 무손실, kretprobe nmissed=0, Service p95 포함 공식 SLA 성적표 정본.",
+    },
+    {
+        "id": "p95-overhead-repro",
+        "badge": "Pillar 5 · K-Doc & K-Opt 정본",
+        "title": "53훅 p95/p99 오버헤드 7대 병목 분석, K-Opt 최적화 전후 및 재현 가이드",
+        "path": "docs/audit_and_verification/04_p95_hook_overhead_analysis_and_reproduction.md",
+        "summary": "BPF_F_NO_COMMON_LRU·BPF_RB_NO_WAKEUP/FORCE_WAKEUP·배치 fflush·--profile low-overhead 전후 4모드 비교(1,000 RPS 1.514% -> 1.092%, 드롭 0) 및 반증 시험 F-01..F-04 재현 정본.",
     },
     {
         "id": "complete-archive",

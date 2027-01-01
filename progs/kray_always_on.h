@@ -39,15 +39,39 @@ static __always_inline void kray_always_on_emit_and_finalize(
     struct kray_always_on_stats_t *st, u32 layer_idx,
     u64 prev_stage3_ns, u64 prev_stage6_ns, bool is_anomaly);
 
+static __always_inline u64 kray_ringbuf_submit_flags(
+    u8 layer_type, u8 is_return, u8 flags, u64 req_id);
+
+static __always_inline u64 kray_ringbuf_submit_flags(
+    u8 layer_type, u8 is_return, u8 flags, u64 req_id)
+{
+#ifdef KRAY_BPF_CORE
+    /* Suppress intermediate-hop irq_work self-IPI storms with BPF_RB_NO_WAKEUP.
+     * Because intermediate records advance prod_pos > cons_pos, adaptive flags=0
+     * will not wake epoll on the final hop; pass BPF_RB_FORCE_WAKEUP on request
+     * completion (L2 Egress xmit), anomalies, or lifecycle events so userspace
+     * drains immediately with zero drops. Daemon also drains on 10 ms poll timeout. */
+    if ((layer_type == LAYER_EGRESS_NIC && is_return == 1) ||
+        (flags & (FLAG_SKB_DROP | FLAG_TCP_RETRANSMIT | FLAG_TCP_RST)) != 0 ||
+        req_id == 0ULL)
+        return BPF_RB_FORCE_WAKEUP;
+    return BPF_RB_NO_WAKEUP;
+#else
+    (void)layer_type;
+    (void)is_return;
+    (void)flags;
+    (void)req_id;
+    return 0ULL;
+#endif
+}
+
 static __always_inline void emit_kray_event(
     u64 req_id, u64 ip, u64 ts, u64 dur_ns,
     u32 pid, u32 tid, u32 parent_tid,
     u32 saddr, u32 daddr, u16 sport, u16 dport,
     u8 layer_type, u8 is_return, u8 call_depth, u8 flags)
 {
-    if (is_capture_paused())
-        return;
-    if (!is_event_allowed_by_filter_flags(layer_type, call_depth))
+    if (!is_event_captured_and_allowed(layer_type, call_depth))
         return;
     u32 zero = 0;
     struct kray_always_on_cfg_t *acfg = always_on_cfg_map.lookup(&zero);
@@ -75,7 +99,7 @@ static __always_inline void emit_kray_event(
         ev_raw, req_id, ip, ts, dur_ns,
         pid, tid, parent_tid, saddr, daddr, sport, dport,
         layer_type, is_return, call_depth, flags, cnt ? (u32)(*cnt) : 0U);
-    events.ringbuf_submit(ev_raw, 0);
+    events.ringbuf_submit(ev_raw, kray_ringbuf_submit_flags(layer_type, is_return, flags, req_id));
 }
 
 #ifdef KRAY_BPF_CORE

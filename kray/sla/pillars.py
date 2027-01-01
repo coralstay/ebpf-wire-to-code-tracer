@@ -119,7 +119,9 @@ def _summarize_bpf_maps(
             "bytes_memlock": bytes_memlock,
         }
         map_rows.append(row)
-        if item.get("type") == "ringbuf":
+        if item.get("type") == "ringbuf" and (
+            row["name"] == "__bpf_rb_events" or ringbuf_info["max_entries_bytes"] == 0
+        ):
             ringbuf_info = {
                 "name": row["name"],
                 "max_entries_bytes": row["max_entries"],
@@ -476,6 +478,7 @@ def _run_pillar3_sweep(config: OpenLoopSlaConfig, port: int) -> list[SweepTierRe
                 "intended_p99_ms": gen_stats["intended_p99_ms"],
                 "intended_p999_ms": gen_stats["intended_p999_ms"],
                 "service_p50_ms": gen_stats["service_p50_ms"],
+                "service_p95_ms": float(gen_stats.get("service_p95_ms", 0.0)),
                 "service_p99_ms": gen_stats["service_p99_ms"],
                 "service_p999_ms": gen_stats["service_p999_ms"],
                 "schedule_lag_p99_ms": gen_stats["schedule_lag_p99_ms"],

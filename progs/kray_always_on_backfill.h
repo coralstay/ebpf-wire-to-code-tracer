@@ -102,7 +102,12 @@ static __always_inline int kray_ringbuf_emit_raw(const struct kray_event_aligned
     u64 *cnt = drop_cnt_map.lookup(&zero);
     __builtin_memcpy(ev_raw, src_raw, sizeof(struct kray_event_t));
     ((struct kray_event_aligned_t *)ev_raw)->drop_count = cnt ? (u32)(*cnt) : 0U;
+#ifdef KRAY_BPF_CORE
+    /* Preceding backfill stages used BPF_RB_NO_WAKEUP, so force a single wakeup here. */
+    events.ringbuf_submit(ev_raw, BPF_RB_FORCE_WAKEUP);
+#else
     events.ringbuf_submit(ev_raw, 0);
+#endif
     return 1;
 }
 
@@ -222,7 +227,12 @@ static KRAY_NOINLINE int kray_emit_backfill_stage(
         ev_raw, req_id, ip_val, ts, stage_dur,
         ex->pid, ex->tid, ex->parent_tid, ex->saddr, ex->daddr,
         ex->sport, ex->dport, ltype, is_ret, cdepth, 0, cnt ? (u32)(*cnt) : 0U);
+#ifdef KRAY_BPF_CORE
+    /* Suppress intermediate backfill wakeups; triggering event wakes epoll once. */
+    events.ringbuf_submit(ev_raw, BPF_RB_NO_WAKEUP);
+#else
     events.ringbuf_submit(ev_raw, 0);
+#endif
     return 1;
 }
 

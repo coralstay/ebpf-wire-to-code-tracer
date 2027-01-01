@@ -49,14 +49,28 @@ def _free_port() -> int:
         return int(probe.getsockname()[1])
 
 
+def _wait_daemon_pinned_ready(proc: subprocess.Popen[str], min_wait_sec: float, max_wait_sec: float = 15.0) -> None:
+    pinned_cfg = Path("/sys/fs/bpf/kray_runtime_config_map")
+    deadline = time.monotonic() + max_wait_sec
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return
+        if pinned_cfg.exists():
+            time.sleep(0.25)
+            return
+        time.sleep(0.1)
+    time.sleep(min_wait_sec)
+
+
 def _run_daemon_with_workload(
     daemon_path: str,
     daemon_args: list[str],
     workload_fn: Any,
     *,
     warmup_sec: float = 1.6,
-    timeout_sec: int = 20,
+    timeout_sec: int = 30,
 ) -> tuple[list[dict[str, Any]], str]:
+    Path("/sys/fs/bpf/kray_runtime_config_map").unlink(missing_ok=True)
     proc = subprocess.Popen(
         [daemon_path, *daemon_args],
         stdout=subprocess.PIPE,
@@ -64,7 +78,7 @@ def _run_daemon_with_workload(
         text=True,
     )
     try:
-        time.sleep(warmup_sec)
+        _wait_daemon_pinned_ready(proc, warmup_sec)
         workload_fn()
         stdout_text, stderr_text = proc.communicate(timeout=timeout_sec)
     except subprocess.TimeoutExpired:
@@ -264,7 +278,7 @@ def _run_t3_05_nodejs_libuv_mn(daemon_path: str) -> dict[str, Any]:
         "  setTimeout(() => { res.writeHead(200, {'Content-Length': 2}); res.end('OK'); }, 120);\n"
         "}\n"
         f"const srv = http.createServer(krayNodeHandler).listen({port}, '127.0.0.1');\n"
-        "setTimeout(() => srv.close(), 8000);\n"
+        "setTimeout(() => srv.close(), 25000);\n"
     )
     node_proc = subprocess.Popen(
         [node_bin, "--perf-basic-prof-only-functions", "--interpreted-frames-native-stack", "-e", js_code],

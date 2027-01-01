@@ -717,6 +717,7 @@ int main(int argc, char **argv) {
         "\"intended_max_ms\":%.4f,"
         "\"service_mean_ms\":%.4f,"
         "\"service_p50_ms\":%.4f,"
+        "\"service_p95_ms\":%.4f,"
         "\"service_p99_ms\":%.4f,"
         "\"service_p999_ms\":%.4f,"
         "\"schedule_lag_p99_ms\":%.4f,"
@@ -743,6 +744,7 @@ int main(int argc, char **argv) {
         total_ok > 0 ? (double)intended[total_ok - 1] / 1e6 : 0.0,
         total_ok > 0 ? (sum_service / (double)total_ok) / 1e6 : 0.0,
         pct_ms(service, total_ok, 50.0),
+        pct_ms(service, total_ok, 95.0),
         pct_ms(service, total_ok, 99.0),
         pct_ms(service, total_ok, 99.9),
         pct_ms(lag, total_ok, 99.0),

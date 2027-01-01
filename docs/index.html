@@ -94,8 +94,8 @@
             <span class="kpi-label">통제(250+5·-m 25000) 커널 억제 (순감소 95.18% · 5건 실증 84.4~91.5%)</span>
           </div>
           <div class="kpi-card kpi-accent">
-            <span class="kpi-value" id="kpi-bpf-cpu">2.485%</span>
-            <span class="kpi-label">1,000 RPS BPF CPU (전 훅 서비스 p99.9 +10.61% · <span id="kpi-memlock-maps">25</span>맵 실측 <span id="kpi-memlock">23.08 MiB</span>)</span>
+            <span class="kpi-value" id="kpi-bpf-cpu">1.435%</span>
+            <span class="kpi-label">정격 SLA BPF CPU (8,000 RPS 무손실 · <span id="kpi-memlock-maps">29</span>맵 실측 <span id="kpi-memlock">25.99 MiB</span>)</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-value" id="kpi-protos">22 / 30</span>
@@ -684,11 +684,11 @@
           </article>
 
           <article class="std-card std-card-warn">
-            <h3>벤치마크 · 메모리 해석 경계</h3>
+            <h3>벤치마크 · 메모리 · 오버헤드 정본</h3>
             <ul>
-              <li><strong>잠금 메모리 기준선과 <code>29</code>맵 미검증</strong>: <code>bpf_sla_benchmark_report.json</code>의 <code>23.08 MiB</code>는 <code>2026-12-23</code> <code>25</code>맵(<code>24</code> kray 맵+<code>.kconfig</code>) 실측치이며, <code>PR #3/#4</code> 4맵 추가 후 <code>28</code>+1=<code>29</code>맵 재실측은 <strong>미검증</strong>입니다.</li>
-              <li><strong>전수 53훅 ABABAB 꼬리 지연 주의</strong>: 4 vCPU VM 루프백 <code>1,000 RPS</code>에서 BPF CPU는 <code>2.485%</code>(&lt;3%, 7계층 <code>mock_server</code> <code>0.511%</code>)였고 순수 서비스 지연 <code>p99.9</code>는 <code>4.311 → 4.768 ms</code>(<code>+10.61%</code>, <code>p99 +58.67%</code>, <code>N=3 vs 3</code> 표본력·VM C-state 지터 포함)로 측정되었습니다.</li>
-              <li>운영에서는 <code>-L</code> 선택 계층 격리와 <code>--always-on</code> 모드로 훅 수와 링버퍼 전송량을 줄이는 사용법을 권장합니다.</li>
+              <li><strong><code>29</code>맵 SLA 실측 종결 (<code>U-01</code>)</strong>: <code>28</code> kray 맵+<code>.kconfig</code>(<code>29</code>맵) 잠금 메모리 <code>25.99 MiB</code>, <code>8,000 RPS</code> 전 구간 드롭 <code>0</code>건, <code>kretprobe nmissed == 0</code>을 실측했다(<a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md" target="_blank" rel="noopener noreferrer">SLA 성적표 정본</a>).</li>
+              <li><strong><code>K-Opt</code> 최적화 및 <code>--profile low-overhead</code></strong>: <code>BPF_F_NO_COMMON_LRU</code>(코어별 슬롯 분할 <code>max_entries/ncpus</code>), <code>BPF_RB_NO_WAKEUP</code>/<code>FORCE_WAKEUP</code> 배치 깨우기, 배치 <code>fflush</code>, <code>--profile low-overhead</code>(<code>31</code>훅, <code>L6</code>/시스콜 제외)의 전후 4모드 비교와 재현 명령은 <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/audit_and_verification/04_p95_hook_overhead_analysis_and_reproduction.md" target="_blank" rel="noopener noreferrer">오버헤드 분석·재현 정본</a>에 단일 관리한다.</li>
+              <li>운영에서는 <code>--profile low-overhead</code> · <code>-L</code> 격리 · <code>--always-on</code> 조합을 권장한다.</li>
             </ul>
           </article>
         </div>
@@ -713,10 +713,10 @@
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>1. <code>28</code>+1=<code>29</code>맵 SLA 재실측</strong></td>
-                  <td><code>PR #3/#4</code> 추가 4맵 반영 상태에서 Rocky 9.8 <code>kray bench --remote</code> 1회 재실행해 <code>bpf_sla_benchmark_report.json</code>과 <code>docsync</code> 갱신</td>
-                  <td><span class="chip chip-warn">미검증 · 25맵 기준선</span></td>
-                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/references/01_claim_and_metric_audit.md" target="_blank" rel="noopener noreferrer">감사 원장 U-01</a> · <code>29</code>맵 <code>bytes_memlock</code>, BPF CPU <code>&lt; 3.0%</code>, <code>nmissed == 0</code></td>
+                  <td><strong>1. <code>28</code>+1=<code>29</code>맵 SLA 재실측 및 <code>K-Opt</code> 최적화</strong></td>
+                  <td><code>29</code>맵 <code>kray bench --remote</code> 8단계 실측(<code>25.99 MiB</code>, <code>8,000 RPS</code> 무손실) 및 <code>BPF_F_NO_COMMON_LRU</code>·<code>BPF_RB_NO_WAKEUP</code>/<code>FORCE_WAKEUP</code>·<code>--profile low-overhead</code>·<code>service_p95_ms</code> 완료</td>
+                  <td><span class="chip chip-pass">완료 · U-01 종결</span></td>
+                  <td><a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/audit_and_verification/04_p95_hook_overhead_analysis_and_reproduction.md" target="_blank" rel="noopener noreferrer">오버헤드·재현 정본</a> · 물리 NIC 다중 코어 재실측은 <code>U-07</code> 관리</td>
                 </tr>
                 <tr>
                   <td><strong>2. 실운영 타겟 연동 (<code>DRAFT-4</code>)</strong></td>
@@ -757,7 +757,7 @@
               <li><strong>유일한 실측 가상 머신 (UTM 1대 고정)</strong>: <code>ebpf-wire-to-code-tracer</code> (Rocky Linux 9.8, <code>5.14.0-687.10.1.el9_8.0.1.aarch64</code>, <code>4 vCPU</code>) — 모든 실험·녹화·검증 결과의 유일한 실행 환경입니다.</li>
               <li><strong>비모의(Non-Mock) 6단계 실사용 E2E</strong>: <code>scripts/verify_real_usage_e2e.py</code> — <code>doctor</code> · <strong>Node.js v24.22.1</strong> · <strong>자바 가상 머신 (OpenJDK 25.0.5 LTS)</strong> · <strong>Python 3.9.25 live agent</strong> · <strong>즉석 컴파일 Native C Uprobe</strong> · CLI 계약 및 누수 0건 (<strong>6/6 PASS</strong>)</li>
               <li><strong>100대 랩 및 Phase 1 · 패킷 검증</strong>: <code>verify all-100 --live</code> <strong>100/100 PASS</strong>, <code>verify_live_kernel_packets.py</code> <strong>9/9 PASS</strong>, <code>verify_phase1_live_e2e.py</code> <strong>8/8 PASS</strong>, <code>verify_draft4_snapshot.py</code> <strong>PASS</strong>, <code>test_progs</code> <strong>7/7 PASS</strong>(<code>28</code>맵)</li>
-              <li><strong>서비스 수준 협약 성적표 및 로컬 실패 조건 검증</strong>: 1,000 RPS <code>2.485%</code> BPF CPU (전 훅 서비스 <code>p99.9 +10.61%</code> · <code>p99 +58.67%</code> 주의) · <code>25</code>맵 기준선 <code>23.08 MiB</code> 잠금 메모리(<code>28</code>+1=<code>29</code>맵 재측정 미검증) · <code>kretprobe nmissed == 0</code> · 별도 로컬 단위·C 시뮬레이터 8종 실패 조건(<code>FAIL-01~08</code>, 20회 반복 결정론 확인)</li>
+              <li><strong>서비스 수준 협약 성적표 및 로컬 실패 조건 검증</strong>: <code>29</code>맵 <code>25.99 MiB</code> 잠금 메모리 · <code>8,000 RPS</code> 무손실 · <code>kretprobe nmissed == 0</code> · <code>9/9 PASS</code>(<a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md" target="_blank" rel="noopener noreferrer">SLA 정본</a> · <a class="inline-link" href="https://github.com/coralstay/ebpf-wire-to-code-tracer/blob/main/docs/audit_and_verification/04_p95_hook_overhead_analysis_and_reproduction.md" target="_blank" rel="noopener noreferrer">오버헤드·재현 정본</a>) · 별도 로컬 단위·C 시뮬레이터 8종 실패 조건(<code>FAIL-01~08</code>, 20회 반복 결정론 확인)</li>
             </ul>
           </article>
 

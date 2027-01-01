@@ -25,6 +25,7 @@ static bool is_cli_numeric_opt(int opt);
 static bool parse_cli_numeric_opt(
     struct kray_daemon_cfg *cfg, int opt, const char *arg, const char *prog_name);
 static bool parse_layer_spec(const char *arg, uint8_t *out_layer);
+static bool parse_profile_spec(const char *arg, uint8_t *out_profile);
 static bool parse_uprobe_offset_list(
     struct kray_daemon_cfg *cfg, const char *arg, const char *prog_name);
 static bool parse_ringbuf_mb_arg(const char *arg, const char *prog_name, uint32_t *out_mb);
@@ -51,6 +52,7 @@ bool parse_cli_args(
         {"instance",       required_argument, NULL, OPT_INSTANCE},
         {"metrics-file",   required_argument, NULL, OPT_METRICS_FILE},
         {"capture-stack",  no_argument,       NULL, OPT_CAPTURE_STACK},
+        {"profile",        required_argument, NULL, OPT_PROFILE},
         {"packets",        no_argument,       NULL, 'P'},
         {"json",           no_argument,       NULL, 'j'},
         {"verbose",        no_argument,       NULL, 'v'},
@@ -112,6 +114,14 @@ static bool apply_single_cli_opt(
             return false;
         }
         cfg->instance_id = optarg;
+        return true;
+    case OPT_PROFILE:
+        if (!parse_profile_spec(optarg, &cfg->hook_profile)) {
+            fprintf(stderr, "%s: invalid --profile '%s' (expected 'full' or 'low-overhead')\n",
+                    argv[0], optarg);
+            *early_exit_code = EX_USAGE;
+            return false;
+        }
         return true;
     default:
         report_cli_parse_error(opt, argc, argv);
@@ -252,6 +262,21 @@ static bool parse_layer_spec(const char *arg, uint8_t *out_layer)
         return false;
     *out_layer = (uint8_t)parsed_val;
     return true;
+}
+
+static bool parse_profile_spec(const char *arg, uint8_t *out_profile)
+{
+    if (!arg || !out_profile)
+        return false;
+    if (strcasecmp(arg, "full") == 0) {
+        *out_profile = KRAY_PROFILE_FULL;
+        return true;
+    }
+    if (strcasecmp(arg, "low-overhead") == 0 || strcasecmp(arg, "low") == 0) {
+        *out_profile = KRAY_PROFILE_LOW_OVERHEAD;
+        return true;
+    }
+    return false;
 }
 
 static bool parse_uprobe_offset_list(

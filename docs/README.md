@@ -24,14 +24,14 @@
 | :-: | :--- | :--- |
 | **04** | [[사용하기 04] 실행 환경 준비, glibc 빌드, 커널 진단과 오프라인 패킷 바이트 해부](learning/04_use_setup_doctor_and_offline.md) | Track A(리눅스 직접) vs Track B(macOS 원격 제어), `glibc` 로컬 빌드·하드닝 검증, `kray doctor`, 오프라인 `kray proto`, `EX_USAGE(64)` |
 | **05** | [[사용하기 05] 패킷을 4대 실제 런타임에 흘려보내고 L2~L7과 입출력 페이로드 실측하기](learning/05_use_live_runtimes_node_jvm_py_c.md) | 비모의 Node.js `v24`, OpenJDK `25.0.5 LTS`, 즉석 네이티브 C `Uprobe`, `-P`/`--packets` 실시간 패킷 마스킹 디스플레이, Python `agent --mode live` |
-| **06** | [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](learning/06_use_verify_100_selftest_and_e2e.md) | 7대 검증 체계(`Phase 1 M:N`·`DRAFT-4` 포함), 실커널 9종 입출력 패킷(`verify_live_kernel_packets.py`), `mock_server` 10종 분기, `SLA` `p99.9 +10.61%`(`25`맵 `23.08 MiB` 기준 · `29`맵 재실측 미검증), `FAIL-01~08` |
+| **06** | [[사용하기 06] 실커널 입출력 패킷 검증, 셀프테스트, 100시나리오, 실패 조건과 SLA 벤치마크 해부](learning/06_use_verify_100_selftest_and_e2e.md) | 7대 검증 체계(`Phase 1 M:N`·`DRAFT-4` 포함), 실커널 9종 입출력 패킷(`verify_live_kernel_packets.py`), `mock_server` 10종 분기, `29`맵 `SLA`·`p95` 오버헤드·재현 가이드, `FAIL-01~08` |
 
 ### Stage 3 · 제작하기 (`07` ➔ `09`)
 
 | 장 | 문서 | 핵심 제작 실습 |
 | :-: | :--- | :--- |
-| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 의존성 역추적·복원 해부](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + `progs/Makefile` 선행 + 공통 헤더 10개 + 패킷 경로(`L2 -> L7`) `progs/` 29개 C17 파일(`6,487`줄, `<= 379`줄 · 28맵 · 계층별 즉시 `.bpf.o` 컴파일 · 1줄 파괴 실험) |
-| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 역추적·복원 해부](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 30개 C17 파일(`11` 헤더 + `19` `.c`, `5,649`줄, 파일당 `<= 386`줄 · `kray_daemon_ctx` · 16슬롯 LRU perf-map · 이중 링버퍼 `ring_buffer__add`), `glibc 2.34+` 빌드, `tests/native/` 5파일 |
+| **07** | [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 의존성 역추적·복원 해부](learning/07_build_kernel_bpf_probe_and_maps.md) | 0단계 최소 `libbpf` 1훅 + `progs/Makefile` 선행 + 공통 헤더 10개 + 패킷 경로(`L2 -> L7`) `progs/` 29개 C17 파일(`6,714`줄, `<= 379`줄 · 28맵 · `BPF_F_NO_COMMON_LRU` · `BPF_RB_NO_WAKEUP`/`FORCE_WAKEUP`) |
+| **08** | [[제작하기 08] 링버퍼 출구에서 이벤트·패킷을 소비하는 glibc Modern C17 멀티 번역 단위 데몬 30개 파일과 하네스 역추적·복원 해부](learning/08_build_static_daemon_and_uprobe.md) | `daemon/` 30개 C17 파일(`11` 헤더 + `19` `.c`, `5,712`줄, 파일당 `<= 392`줄 · `kray_daemon_ctx` · `--profile low-overhead` · 배치 `fflush` · `ring_buffer__consume`), `glibc 2.34+` 빌드, `tests/native/` 5파일 |
 | **09** | [[제작하기 09] 무의존 Python 제어 평면 97개 파일과 전체 게이트(총 219개 파일) 의존성 역추적·복원 해부](learning/09_build_python_cli_and_verification_gates.md) | `kray/` 96 `.py` + `bin/kray`(`97`파일 · `27,323`줄, `C901 <= 10`) 9단계 위상 순서, `scripts/` 11개 + `playground/` 5개 + `tests/` 16개(`FF-10 <= 400`줄 포함) |
 
 ---
@@ -73,7 +73,8 @@ docs/
 ├── audit_and_verification/                                  # [Pillar 5] 실증 감사 및 서비스 수준 협약 벤치마크
 │   ├── 01_live_ebpf_vs_harness_audit.md                     # 실커널 25건 이벤트 vs 시뮬레이션 하네스 대조 (초기 Phase 3–4 감사)
 │   ├── 02_verification_history_and_postmortem.md            # 초기 4라운드 감사 및 포매터 카운터 포스트모템
-│   ├── 03_bpf_profiling_and_zero_drop_sla_benchmark.md      # 실커널 BPF CPU%, 잠금 메모리, kretprobe nmissed=0, Open-Loop SLA 성적표
+│   ├── 03_bpf_profiling_and_zero_drop_sla_benchmark.md      # 실커널 29맵 BPF CPU%, 잠금 메모리, kretprobe nmissed=0, Open-Loop SLA 성적표
+│   ├── 04_p95_hook_overhead_analysis_and_reproduction.md    # 53훅 p95/p99 오버헤드 7대 원인 분석, K-Opt 전후 4모드 비교 및 재현 가이드
 │   └── bpf_sla_benchmark_report.json                        # 기계 판독용 실커널 SLA 벤치마크 JSON (`kray bench --remote`)
 │
 ├── COMPLETE_LEARNING_REFERENCE.md                           # 통합 10권 마스터 아카이브 (Book I 최신 동기화 + Book II~X 전체 원전/감사 기록)
@@ -90,7 +91,7 @@ docs/
 2. **엄격한 3계층 생명주기 분리**: 연결 상태(SYN/FIN), 요청 생명주기(단일 `req_id`), 커널 미세 사건(`64`B `kray_event_t`)을 분리합니다.
 3. **물리 커널 인과 순서 준수**: 송신 경로에서 `net_dev_xmit`은 `tcp_sendmsg` 내부에서 실행되어 항상 `kretprobe__tcp_sendmsg`보다 먼저 발생합니다.
 4. **실행 문맥 안전성**: `SoftIRQ` 수신 경로에서는 `bpf_get_current_pid_tgid()`를 신뢰하지 않고 4-튜플 맵(`ingress_flow_map`)으로 인계한 뒤 `tcp_recvmsg`에서 프로세스 문맥에 바인딩합니다.
-5. **단일 실측 환경, 트레이드오프 및 미검증 경계 명시 (`Step 0 + Phase 1 + Option 2` 반영)**: 모든 로컬 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(Ubuntu/Debian/AL2023 로컬 가상 머신 미보유로 실부팅 미검증), `ADR-02 Step 0`(`C-01..C-05` CO-RE 가드)·`Phase 1`(`L2–L5` `M:N` 소켓 우선 0교차오염 · `60초` TTL · `MULTIPLEXED_TID` · 꼬리 사용자 스택 · `16`슬롯 멀티 PID `perf-map` LRU)·이중 링버퍼(`events` + `pkt_events`)·`DRAFT-4` `kray snapshot`(`R_net`·`R_tail`·`R_verdict`)을 구현·실측했다. 다만 **`28`+1=`29`맵 `bpf_sla_benchmark_report.json` 잠금 메모리 재실측(현행 `23.08 MiB`는 `25`맵 기준), `Phase 2`(`OTEP 4947`), `Phase 3`(DWARF/SFrame), HTTP/2 다중 스트림, Go/Tokio, `T3-04`/`T3-06` 심볼, `T2-00` 멀티 BTF, 외부 미기동 `k3s` 직접 부착**은 트레이드오프와 함께 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) 제3·4절에 명시된 미검증·보류 경계로 남긴다.
+5. **단일 실측 환경, 트레이드오프 및 미검증 경계 명시 (`Step 0 + Phase 1 + Option 2 + K-Opt` 반영)**: 모든 로컬 실커널 증빙은 Rocky Linux 9.8 단일 가상 머신 `ebpf-wire-to-code-tracer` 기준이며(`29`맵 SLA 재실측 `U-01` 종결: [`03_bpf_profiling...md`](audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) · [`04_p95_hook_overhead...md`](audit_and_verification/04_p95_hook_overhead_analysis_and_reproduction.md)), `Phase 2`(`OTEP 4947`), `Phase 3`(DWARF/SFrame), HTTP/2 다중 스트림, Go/Tokio, `T3-04`/`T3-06` 심볼, `T2-00` 멀티 BTF, 타 배포판 실부팅, 물리 NIC `XDP_DRV`, 외부 미기동 `k3s` 직접 부착은 트레이드오프(`T-01~T-09`)와 함께 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md)에 관리한다.
 
 ---
 
@@ -100,7 +101,7 @@ docs/
 
 | 구분 | 앞으로 할 일 | 현재 상태 | 근거 문서 |
 | :--- | :--- | :---: | :--- |
-| **1. `28`+1=`29`맵 SLA 재실측** | `PR #3/#4` 추가 4맵 포함 상태에서 Rocky 9.8 `kray bench --remote` 1회 재실측해 `bpf_sla_benchmark_report.json`과 `docsync` 갱신 | **미검증 (`25`맵 `23.08 MiB` 기준선)** | [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) |
+| **1. `28`+1=`29`맵 SLA 재실측 및 훅 최적화 (`K-Opt`)** | `29`맵 `kray bench --remote` 8단계 실측(`25.99 MiB`, `8,000 RPS` 무손실) 및 `BPF_F_NO_COMMON_LRU`·`BPF_RB_NO_WAKEUP`/`FORCE_WAKEUP`·`--profile low-overhead`·`service_p95_ms` 반영 완료 | **완료 (`U-01` 종결)** | [`04_p95_hook_overhead_analysis_and_reproduction.md`](audit_and_verification/04_p95_hook_overhead_analysis_and_reproduction.md) |
 | **2. 실운영 타겟 연동 (`DRAFT-4`)** | 비침습 프로파일(`spring-postgres`)·`kray snapshot`(`R_net`·`R_tail`·`R_verdict`)·Rocky 9.8 장애 주입 검증(`verify_draft4_snapshot.py`) 구현 완료. 외부 실운영 `react-next-spring-postgresql-terraform-aws` `k3s` 직접 부착은 대상 서비스 기동 시 후속 실행 | **엔진 구현·실측 완료 (외부 `k3s` 미기동으로 미검증)** | [`backlog/drafts/`](../backlog/drafts/) |
 | **3. `M:N` 사용자 공간 다중화 (`ADR-02`)** | **Step 0 + Phase 1 구현·실측 완료** (`L2–L5` 소켓 교차 오염 `0`건 · `MULTIPLEXED_TID` · 꼬리 사용자 스택 · `16`슬롯 LRU `perf-map` · `verify_phase1_live_e2e.py 8/8`). **남은 과제**: `Phase 2` (`OTEP 4947` 비소켓 정밀 귀속), `Phase 3` (DWARF/SFrame), `T3-04`/`T3-06` 심볼 실측, Go/Tokio(범위 외) | **Phase 1 완료 · Phase 2/3 보류** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |
 | **4. 단일 소켓 다중 스트림 · 라이브 `TLS`** | `HTTP/2` · `gRPC` 단일 TCP 소켓 다중 스트림 분리(`sock_req_map` 1:1 제약 해제) 및 라이브 커널 `Transport Layer Security (TLS)` 평문 경계 연계 검토 | **보류** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md), [`01_protocol_rfcs_and_framing.md`](specifications/01_protocol_rfcs_and_framing.md) |

@@ -16,7 +16,7 @@
 /* Forward declarations (top-down stepdown order) */
 static __always_inline bool is_futex_wait_cmd(u32 cmd);
 static __always_inline bool is_futex_wake_cmd(u32 cmd);
-static __always_inline void futex_record_wait_enter(u32 tgid, u32 tid, u64 now);
+static __always_inline void futex_record_wait_enter(u32 tgid, u32 tid);
 static __always_inline bool l6_init_handoff_tid_ctx(
     u32 tgid, u32 tid, u32 parent_tid, u32 origin_tid,
     const struct handoff_slot_t *slot, u64 wakeup_ts, u64 now, u64 saved_futex_ts, u64 cmp_start_ts);
@@ -39,13 +39,18 @@ static __always_inline bool is_futex_wake_cmd(u32 cmd)
     return cmd == 1 || cmd == 3 || cmd == 4 || cmd == 5 || cmd == 7 || cmd == 10 || cmd == 12;
 }
 
-static __always_inline void futex_record_wait_enter(u32 tgid, u32 tid, u64 now)
+static __always_inline void futex_record_wait_enter(u32 tgid, u32 tid)
 {
     struct tid_ctx_t *tctx = active_ctx_map.lookup(&tid);
     if (!tctx) {
         const u32 target_pid = get_target_pid();
-        if (target_pid != 0 && tgid != target_pid)
+        if (target_pid != 0) {
+            if (tgid != target_pid)
+                return;
+        } else if (!pending_handoff_map.lookup(&tgid)) {
+            /* In port-only mode, only allocate for processes that have published handoffs. */
             return;
+        }
         u32 zero_idx = 0;
         struct tid_ctx_t *zero_template = zero_ctx_map.lookup(&zero_idx);
         if (!zero_template)
@@ -58,7 +63,7 @@ static __always_inline void futex_record_wait_enter(u32 tgid, u32 tid, u64 now)
         }
     }
     if (tctx)
-        tctx->futex_enter_ts = now;
+        tctx->futex_enter_ts = bpf_ktime_get_ns();
 }
 
 static __always_inline bool l6_init_handoff_tid_ctx(

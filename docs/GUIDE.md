@@ -5,7 +5,7 @@ authors: [coralstay, ai-antigravity]
 license: GPL-2.0-only
 status: active
 created_date: '2026-12-19'
-updated_date: '2026-12-25'
+updated_date: '2026-12-29'
 ---
 
 # ebpf-wire-to-code-tracer (`kray`) 상세 가이드
@@ -13,7 +13,7 @@ updated_date: '2026-12-25'
 <!-- [왜] 루트 README.md를 5단 요약과 통일 5절 중심의 220줄 이하로 간결하게 유지하면서, 패킷 6단계 계측 원리·지원 환경 상세 매트릭스·측정 한계·향후 과제를 단 한 줄의 사실 손실 없이 보존해야 한다. -->
 <!-- [동작] 유령 지연 배경과 4대 기능, L2~L7~Egress 6단계 단일 req_id 인계 원리와 3가지 예외, M:N 미지원 포함 호환성 매트릭스, 단일 가상 머신 실행 환경표, 측정 한계, 향후 과제 4건을 정리한다. -->
 <!-- [확인] docsync check --strict . 및 ~/githubs/bin/source-header lint --strict docs/GUIDE.md, tests/test_showcase_site.py, tests/test_all_command_scenarios.py로 링크·표·헤더 정합성을 검증한다. -->
-<!-- [한계] 현행 main(PR #3/#4 포함) 및 단일 Rocky Linux 9.8 aarch64 가상 머신 실측 기준이며, 28+1맵 잠금 메모리 재실측·타 배포판 실부팅·Phase 2/3 비소켓 귀속 및 외부 k3s 부착은 미검증·보류 경계다. -->
+<!-- [한계] 현행 main(PR #3/#4 및 K-Opt 포함) 및 단일 Rocky Linux 9.8 aarch64 가상 머신 실측 기준이며, 타 배포판 실부팅·물리 NIC XDP_DRV·Phase 2/3 비소켓 귀속 및 외부 k3s 부착은 미검증·보류 경계다. -->
 
 > **인터랙티브 쇼케이스 및 반증 기반 코드베이스 해부 9장**: [`https://coralstay.github.io/ebpf-wire-to-code-tracer/`](https://coralstay.github.io/ebpf-wire-to-code-tracer/) 에서 **최상단 실행 환경 및 `Phase 1` 완료 / `Phase 2·3` 보류 한계**, 실제 Rocky Linux 9.8 가상 머신(`ebpf-wire-to-code-tracer`)과 실제 **Node.js · 자바 가상 머신 (Java Virtual Machine, `OpenJDK 25.0.5 LTS`) · Python · 네이티브 C** 서버로 녹화한 터미널 화면(`VHS GIF` 8종), 100개 시나리오(모의 서버 59 · 오프라인 프로토콜 23 · 셀프테스트 7 · 호스트 6 · 에이전트 5) 증빙, `L2~L7` 아키텍처 도식, `이론 → 사용하기 → 역추적·복원` 9장 코드베이스 해부 문서를 바로 탐색할 수 있습니다.
 >
@@ -76,7 +76,7 @@ flowchart LR
 | **완전 지원 (1:1 OS 스레드 · 순차 HTTP/1.1)** | C/C++/Rust 1:1 스레드 서버, Java Spring `Tomcat` / `OpenJDK 25` `HttpServer` 플랫폼 스레드 풀, `WSGI`/단일 순차 Python, 순차 HTTP/1.1 Node.js (`Keep-Alive` 분할 쓰기 포함), 64슬롯 워커 풀 핸드오프 | **지원 · 실커널 검증** | 단일 가상 머신 `ebpf-wire-to-code-tracer` (`Rocky Linux 9.8`)에서 비모의 `6/6` E2E + `9/9` 입출력 패킷 + 100개 시나리오(모의 서버 59·오프라인 23·셀프테스트 7·호스트 6·에이전트 5) 통과 |
 | **`M:N` 다중화 (`Phase 1` vs `Phase 2/3`)** | **1단계 검증**: Python `asyncio` · Node.js `libuv` · OpenJDK 25 NIO (`L2–L5` 소켓 0교차오염 · `MULTIPLEXED_TID`) / **보류·범위 외**: `Phase 2` 비소켓 정밀 귀속, `Phase 3` DWARF/SFrame, **Go `goroutine`**, **Rust `Tokio`** | **Phase 1 검증 · Phase 2/3 보류** | Rocky 9.8 실커널 `verify_phase1_live_e2e.py 8/8 PASS`. 비소켓 훅은 `MULTIPLEXED_TID`로 강등 표기하며 `Python 3.12+ -X perf`(`T3-04`)·Java `perf-map-agent`(`T3-06` 심볼)는 호스트 미보유로 미검증 |
 | **아직 미지원 · 보류 (단일 소켓 다중 스트림 · TLS 복호화)** | **HTTP/2 · gRPC 단일 소켓 다중 스트림 인터리빙**, 라이브 커널 **TLS 평문 복호화** | **미지원 (보류)** | `sock_req_map`은 `1 소켓 = 1 req_id`; 오프라인 바이트 해부(`kray proto inspect http2`/`tls`)와 `-P` TLS 레코드 헤더/SNI 미리보기만 지원 |
-| **미검증 환경 및 커널 경계** | **Ubuntu/Debian/AL2023 (로컬 VM 미보유)**, `T2-00` 멀티 BTF 오프라인 매트릭스, `28`+1=`29`맵 잠금 메모리 재실측, 외부 `k3s` `DRAFT-4` 직접 부착, 비특권 컨테이너, `macOS` 로컬 커널 적재 | **미검증 / 불가** | `Step 0` CO-RE 가드(`C-01..C-05`)는 구현·컴파일 완료이나 실부팅 검증은 Rocky 9.8(`5.14` 백포트) 단일 VM 1대 기준. 전체 미검증 목록은 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) 제4절에 관리 |
+| **미검증 환경 및 커널 경계** | **Ubuntu/Debian/AL2023 (로컬 VM 미보유)**, `T2-00` 멀티 BTF 오프라인 매트릭스, 물리 NIC `XDP_DRV`, 외부 `k3s` `DRAFT-4` 직접 부착, 비특권 컨테이너, `macOS` 로컬 커널 적재 | **미검증 / 불가** | `Step 0` CO-RE 가드(`C-01..C-05`) 적용 완료 및 `29`맵 SLA(`U-01`) 종결. 전체 미검증 목록은 [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) 제4절에 관리 |
 
 ### 3.2 실행 환경표 및 측정·구현 한계 (`Limit`)
 
@@ -87,8 +87,7 @@ flowchart LR
 
 - **L7 Uprobe 대상 및 속도 제한**: `-b <bin> -s <sym>`은 C/C++/Rust 네이티브 `Executable and Linkable Format (ELF)` 실행 파일·공유 라이브러리(`.so`) 전용이며(Java JIT 메서드 · V8 JS · Python 함수 직접 부착 불가), 초당 `10,000`건 초과 폭주 시 1초 동안 샘플링을 자동 억제합니다. `-b -s` 미지정 시 `L7 (App Processing Gap: recv->send)`로 집계합니다.
 - **라이브 스트림 프로토콜 표기 및 전용 링버퍼 선택형 패킷 표시 (`-P` / `--packets`)**: 기본 `64 B` `kray_event_t` 메타데이터 모드에서는 커널이 L7 페이로드를 복사하지 않으므로 포트 `80`/`8080`만 휴리스틱 `HTTP`로 표기합니다. 사용자가 `-P` / `--packets`를 명시하면 **전용 `pkt_events` 링버퍼(`1 MiB`, 저메모리 `256 KiB`)** 로 `200 B` `kray_pkt_sample_t`(입출력 와이어·L7 페이로드 최대 `160 B` 미리보기)를 분리 방출해 기존 RFC 디섹터로 계층별 해부하고, 민감 자격증명(`Authorization`, `Cookie`, `Set-Cookie`, `X-CSRF-Token`, Redis `AUTH`, PostgreSQL/MQTT 비밀번호 등)을 마스킹한 뒤 터미널과 HTML 대시보드 `Tab 4`에 표시합니다(대가: `-P` 미사용 시에도 스켈레톤이 `pkt_events` 맵 잠금 메모리를 예약함. 암호화된 라이브 `TLS` 본문은 복호화하지 않고 레코드 헤더/SNI까지만 해부). `Rocky Linux 9.8` 실커널에서 `scripts/verify_live_kernel_packets.py` `9`종 입출력 경로(`9/9 PASS`)를 확인했습니다.
-- **Always-On 히스토그램·LRU 및 메모리 실측치 (미검증 경계 포함)**: `layer_hist_map`의 `p50/p95/p99/p999`는 32구간 `log2(µs)` 선형 보간 근사값이며 `req_exemplar_map`은 `8,192` 엔트리(저메모리 `cgroup v2`에서는 `2,048` 엔트리) 상한을 가집니다. 사용자 공간 `perf-map` 캐시는 `16`슬롯 고정 LRU이므로 동시 활성 `17`개 이상 프로세스에서는 슬롯 축출·재파싱이 발생합니다. `2026-12-23` `25`맵(`24` kray 맵+`.kconfig`) 기준 `Rocky Linux 9.8` 실커널 잠금 메모리는 **`23.08 MiB`**(`25`맵 `22.15 MiB` + `53`프로브 `0.93 MiB`, `4 MiB` 링버퍼 `4.03 MiB`, 데몬 `VmRSS 12.83 MiB`)이며, 이후 `PR #3/#4`로 추가된 `4`개 맵 포함 **`28`+1=`29`맵 기준 `bpf_sla_benchmark_report.json` 재실측은 미검증**입니다.
-- **전수 53훅 벤치마크 꼬리 지연 주의 (`ABABAB`)**: 4 vCPU 가상 머신 루프백에서 53개 전 훅을 켜고 `1,000 RPS` 교차 측정(2026-12-23 재실측) 시 BPF CPU 점유율은 `2.485%`(`< 3%`, 전체 7계층 `mock_server` `0.511%`)였고, 마이크로벤치마크 순수 서비스 지연 `p99.9`는 `4.311 -> 4.768 ms` (`+10.61%`, `p99 +58.67%`, `p50 +90.57%`, `N=3 vs 3` 표본력 한계 및 VM CPU C-state 지터 포함)로 측정되었습니다([SLA 보고서](audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md)). 운영에서는 `-L` 선택 계층 격리와 `--always-on` 모드를 권장합니다.
+- **Always-On 히스토그램·LRU·메모리·오버헤드 경계 (정본 단일 링크)**: `layer_hist_map`의 분위수는 32구간 `log2(µs)` 선형 보간 근사값이며 `req_exemplar_map`은 `8,192`(저메모리 `2,048`) 엔트리, `perf-map` 캐시는 `16`슬롯 고정 LRU(`17+` PID 축출), `BPF_F_NO_COMMON_LRU`는 코어별 슬롯 분할(`max_entries / ncpus`) 경계를 가진다. `29`맵 잠금 메모리(`25.99 MiB`), `8,000 RPS` 무손실, `Service p95/p99` 실측 및 `--profile low-overhead` 4모드 비교의 원시 수치는 중복을 없애기 위해 [`03_bpf_profiling_and_zero_drop_sla_benchmark.md`](audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md)와 [`04_p95_hook_overhead_analysis_and_reproduction.md`](audit_and_verification/04_p95_hook_overhead_analysis_and_reproduction.md) 정본에만 유지한다. 운영에서는 `--profile low-overhead` · `-L` 격리 · `--always-on` 조합을 권장한다.
 
 ---
 
@@ -98,7 +97,7 @@ flowchart LR
 
 | 구분 | 앞으로 할 일 | 현재 상태 | 근거 및 완료 판정 기준 |
 | :--- | :--- | :---: | :--- |
-| **1. `28`+1=`29`맵 SLA 재실측** | `PR #3/#4` 추가 맵 4종(`tid_inflight_map`, `req_async_meta_map`, `user_stack_map`, `pkt_events`) 반영 상태에서 Rocky 9.8 `kray bench --remote` 1회 재실행해 `bpf_sla_benchmark_report.json`과 `docsync` 갱신 | **미검증 (`25`맵 `23.08 MiB` 기준선)** | [`references/01_claim_and_metric_audit.md`](../references/01_claim_and_metric_audit.md) `U-01` — `29`맵 `bytes_memlock`, `1,000 RPS` BPF CPU% `< 3.0%`, `nmissed == 0` 실측 갱신 |
+| **1. `28`+1=`29`맵 SLA 재실측 및 훅 최적화 (`K-Opt`)** | `29`맵 `kray bench --remote` 8단계 실측(`25.99 MiB`, `8,000 RPS` 무손실) 및 `BPF_F_NO_COMMON_LRU`·`BPF_RB_NO_WAKEUP`/`FORCE_WAKEUP`·`--profile low-overhead`·`service_p95_ms` 완료 | **완료 (`U-01` 종결)** | [`04_p95_hook_overhead_analysis_and_reproduction.md`](audit_and_verification/04_p95_hook_overhead_analysis_and_reproduction.md) — 물리 NIC 다중 코어 재실측은 `U-07`로 이관 |
 | **2. 실운영 타겟 연동 (`DRAFT-4`)** | `kray snapshot --profile spring-postgres`(`R_net`·`R_tail`·`R_verdict`) 엔진 및 Rocky 9.8 `tc netem` 검증(`verify_draft4_snapshot.py`) 완료. 외부 멀티티어 서비스(`react-next-spring-postgresql-terraform-aws`, 담당 `claude`) `k3s` 직접 부착은 대상 클러스터 기동 시 후속 실행 | **엔진 완료 · 외부 `k3s` 미검증** | [`backlog/drafts/`](../backlog/drafts/) — 대상 무수정 부착, 지연·드롭 주입 시 3대 지표 `> 0%` 실측, `Zero-Drop` 회귀 0건 |
 | **3. `M:N` 후속 단계 (`ADR-02 Phase 2/3` · 범위 외)** | **Step 0 + Phase 1 구현·실측 완료**(`verify_phase1_live_e2e.py 8/8`). **보류 과제**: `Phase 2`(`OTEP 4947` 비소켓 훅 정밀 코루틴 귀속), `Phase 3`(`-fomit-frame-pointer` `.eh_frame`/`.sframe` 언와인딩), Go `goroutine` · Rust `Tokio`(범위 외) | **Phase 1 완료 · Phase 2/3 보류** | [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) — `T3-04`(Python 3.12+ `-X perf`) · `T3-06`(Java `perf-map-agent` 심볼) 실커널 보강 포함 |
 | **4. 단일 소켓 다중 스트림 · 라이브 `TLS` · 타 배포판 실부팅** | `HTTP/2` · `gRPC` 단일 TCP 소켓 다중 스트림 분리(`1 소켓 = 1 req_id` 제약 해제), 라이브 `TLS` 평문 경계 연계, 그리고 Ubuntu/Debian/AL2023 실커널 부팅 교차 검증(`T2-03`) 및 `T2-00` 멀티 BTF 매트릭스 | **보류 · 타 배포판 VM 미검증** | [`04_adr_track_c_always_on_roadmap_and_boundaries.md`](specifications/04_adr_track_c_always_on_roadmap_and_boundaries.md), [`05_adr_phase1_mn_multiplex_and_tail_stack.md`](specifications/05_adr_phase1_mn_multiplex_and_tail_stack.md) |

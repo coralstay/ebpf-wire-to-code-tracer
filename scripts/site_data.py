@@ -543,9 +543,15 @@ def _apply_sla_report_overrides(metrics: dict[str, Any], raw: Mapping[str, Any])
         metrics["bpf_cpu_1000rps_pct"] = round(sum(on_cpus) / len(on_cpus), 3)
     summary = p3.get("ababab_summary", {})
     deltas = summary.get("deltas", {}) if isinstance(summary, dict) else {}
-    svc_p999 = deltas.get("service_p999_ms", {}) if isinstance(deltas, dict) else {}
-    if isinstance(svc_p999, dict) and "delta_median_pct" in svc_p999:
-        metrics["service_p999_overhead_pct"] = round(float(svc_p999["delta_median_pct"]), 2)
+    if not isinstance(deltas, dict):
+        return
+    for src_key, dst_key in (
+        ("service_p999_ms", "service_p999_overhead_pct"),
+        ("service_p95_ms", "service_p95_overhead_pct"),
+    ):
+        entry = deltas.get(src_key)
+        if isinstance(entry, dict) and "delta_median_pct" in entry:
+            metrics[dst_key] = round(float(entry["delta_median_pct"]), 2)
 
 
 def _load_sla_metrics(repo_root: Path) -> dict[str, Any]:
@@ -559,7 +565,6 @@ def _load_sla_metrics(repo_root: Path) -> dict[str, Any]:
             "Native C (gcc 11.5.0)",
         ],
         "unverified_environments": [
-            "28+1(29)맵 기준 bpf_sla_benchmark_report.json 잠금 메모리·BPF CPU% 재실측 (현행 23.08 MiB는 25맵 기준선)",
             "Ubuntu 22.04/24.04 · Debian 12 · AL2023 실커널 부팅 교차 검증 (로컬 VM 미보유 · T2-03)",
             "오프라인 멀티 BTF CO-RE 재배치 매트릭스 (bpftool gen min_core_btf · T2-00)",
             "Python 3.12+ -X perf 실커널 스택 심볼 (T3-04 · Rocky 9.8 Python 3.9.25로 건너뜀)",
@@ -567,10 +572,11 @@ def _load_sla_metrics(repo_root: Path) -> dict[str, Any]:
             "외부 k3s 멀티티어 서비스(DRAFT-4) 직접 부착 및 물리 NIC XDP_DRV 다중 코어 부하",
             "macOS 로컬 커널 직접 적재 (원격 SSH 제어와 오프라인 해부만 지원)",
         ],
-        "bpf_cpu_1000rps_pct": 2.485,
-        "service_p999_overhead_pct": 10.61,
-        "memlock_mib": 23.08,
-        "memlock_baseline_maps": 25,
+        "bpf_cpu_1000rps_pct": 1.435,
+        "service_p95_overhead_pct": 16.11,
+        "service_p999_overhead_pct": -22.01,
+        "memlock_mib": 25.99,
+        "memlock_baseline_maps": 29,
         "kretprobe_nmissed": 0,
         "always_on_suppression_pct": 95.49,
         "always_on_condition": "250 fast + 5 slow(50ms), -m 25000 (net RingBuf -95.18%)",

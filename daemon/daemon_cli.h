@@ -18,6 +18,7 @@ enum kray_cli_long_opt {
     OPT_INSTANCE      = 258,
     OPT_METRICS_FILE  = 259,
     OPT_CAPTURE_STACK = 260,
+    OPT_PROFILE       = 261,
 };
 
 bool parse_cli_args(
