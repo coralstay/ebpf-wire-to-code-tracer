@@ -42,12 +42,13 @@ python3 -B bin/kray snapshot --list-profiles
 
 ---
 
-## 4. 커널 서비스 수준 협약(`SLA`) 벤치마크 실행과 `p99.9` 부작용 해석
+## 4. 커널 서비스 수준 협약(`SLA`) 벤치마크 실행과 `p95`/`p99` 오버헤드 해석
 
-`kray bench --remote`로 실행하는 벤치마크([`docs/audit_and_verification/bpf_sla_benchmark_report.json`](../../docs/audit_and_verification/bpf_sla_benchmark_report.json))는 커널 프로브 CPU·메모리, `kretprobe` `nmissed == 0`, 개방 루프 `ABABAB` 교차 지연을 계측합니다. 이 리포트를 읽을 때는 4가지 사실을 함께 확인해야 합니다. `total_bpf_memlock_mib = 23.08 MiB`는 `24`맵+`.kconfig`(`25`맵) 기준 실측치이며 이후 추가된 4개 맵 포함 `28`맵(`+ .kconfig = 29`맵) 재실측은 미검증 상태입니다. `1,000` 초당 요청 수에서 커널 CPU는 `2.485%`, 전 훅 서비스 `p99.9`는 `+10.61%`(`p99 +58.67%`, `N=3 vs 3` 표본 한계)이며 지터 근거는 `IETF RFC 3393`과 `RFC 5481`입니다.
+`kray bench --remote`로 실행하는 벤치마크([`03_bpf_profiling_and_zero_drop_sla_benchmark.md`](../audit_and_verification/03_bpf_profiling_and_zero_drop_sla_benchmark.md) · [`bpf_sla_benchmark_report.json`](../audit_and_verification/bpf_sla_benchmark_report.json))는 `28`+1=`29`맵 기준 커널 프로브 CPU·잠금 메모리(`25.99 MiB`), `kretprobe` `nmissed == 0`, 개방 루프 무손실 상한(`8,000 RPS`), 그리고 `Service Latency p50/p95/p99/p99.9` 교차 지연을 계측합니다. 지터 근거는 `IETF RFC 3393`과 `RFC 5481`이며, 53훅 전후 7대 병목 분석·`--profile low-overhead` 4모드 비교·반증 시험(`F-01..F-04`)·재현 명령 정본은 [`04_p95_hook_overhead_analysis_and_reproduction.md`](../audit_and_verification/04_p95_hook_overhead_analysis_and_reproduction.md)에서 확인합니다.
 
 ```bash
 kray bench --remote
+sudo kray trace --profile low-overhead --always-on -i lo -p 8080 -m 10000 -d 10
 ```
 
 ---
@@ -62,6 +63,6 @@ make test-offline
 make test-standalone
 ```
 
-- **6장 자가 점검 질문**: (1) `verify all-100 --live`의 `100`건 중 실제 커널 추적을 타는 건수와 오프라인·호스트 건수는 각각 몇 건인가? (2) `bpf_sla_benchmark_report.json`의 `23.08 MiB` 수치를 현행 `28`맵 코드에 그대로 대입하면 안 되는 이유는 무엇인가? (3) `verify_phase1_live_e2e.py`가 `8/8` 통과해도 `T3-04`와 `T3-06` 심볼이 미검증으로 남는 이유는 무엇인가?
+- **6장 자가 점검 질문**: (1) `verify all-100 --live`의 `100`건 중 실제 커널 추적을 타는 건수와 오프라인·호스트 건수는 각각 몇 건인가? (2) `BPF_RB_NO_WAKEUP` 뒤에 최종 홉에서 적응형 `flags=0` 대신 `BPF_RB_FORCE_WAKEUP`을 써야 하는 이유는 무엇인가? (3) `verify_phase1_live_e2e.py`가 `8/8` 통과해도 `T3-04`와 `T3-06` 심볼이 미검증으로 남는 이유는 무엇인가?
 
 다음 [[제작하기 07] 패킷의 커널 경로대로 progs/ Modern C17 29개 파일 의존성 역추적·복원 해부](07_build_kernel_bpf_probe_and_maps.md)부터는 패킷이 커널에 들어오는 순서와 의존성 위상 순서에 맞춰 저장소의 모든 소스 코드를 직접 복원·검증합니다.
