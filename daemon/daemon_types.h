@@ -89,6 +89,8 @@
 #define KRAY_RINGBUF_MAX_MB               256U
 #define KRAY_PKT_RINGBUF_LOW_HEADROOM_BYTES (256U * 1024U)
 #define KRAY_ALWAYS_ON_DEFAULT_THRESH_NS  10000000ULL /* 10 ms default tail threshold */
+#define KRAY_PROFILE_FULL                 0U
+#define KRAY_PROFILE_LOW_OVERHEAD         1U
 
 #ifndef KRAY_DAEMON_VERSION
 #define KRAY_DAEMON_VERSION "2.0.4"
@@ -125,6 +127,7 @@ struct kray_daemon_cfg {
     uint64_t max_events;
     uint32_t ringbuf_mb;
     uint8_t filter_layer;
+    uint8_t hook_profile;
     bool json_output;
     bool verbose;
     bool always_on;
