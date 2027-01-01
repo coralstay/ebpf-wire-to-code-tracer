@@ -24,6 +24,10 @@ union netif_hdr_scratch_u {
             struct udphdr udp;
         } l4;
     } hdr;
+    struct {
+        struct iphdr  v4;
+        struct tcphdr tcp;
+    } v4_tcp;
     struct flow_state_t state;
 };
 
@@ -41,6 +45,9 @@ static __always_inline bool netif_parse_ipv6(
 static __always_inline bool netif_parse_ipv4(
     unsigned char *nh_ptr, u16 target_port, union netif_hdr_scratch_u *sc,
     struct flow_key_t *key, u16 *out_payload_len, u8 *out_tflags);
+static __always_inline void netif_strip_vlans(
+    unsigned char **nh_ptr_io, u16 *h_proto_io, u16 *vlan_id_out);
+static __always_inline u16 netif_resolve_vlan_id(struct sk_buff *skb, u16 vlan_id);
 
 static __always_inline bool xdp_parse_ipv6(
     void *nh_ptr, void *data_end, struct flow_key_t *key, u16 *out_payload_len, u8 *out_tflags)
@@ -209,45 +216,90 @@ static __always_inline bool netif_parse_ipv4(
     unsigned char *nh_ptr, u16 target_port, union netif_hdr_scratch_u *sc,
     struct flow_key_t *key, u16 *out_payload_len, u8 *out_tflags)
 {
-    bpf_probe_read_kernel(&sc->hdr.l3.v4, sizeof(sc->hdr.l3.v4), nh_ptr);
-    if ((sc->hdr.l3.v4.version & 0x0fU) != 4 || (bpf_ntohs(sc->hdr.l3.v4.frag_off) & 0x3FFFU) != 0)
+    /* Fast path: single 40B kernel read covers standard 20B IPv4 + 20B TCP (or 8B UDP). */
+    bpf_probe_read_kernel(&sc->v4_tcp, sizeof(sc->v4_tcp), nh_ptr);
+    if ((sc->v4_tcp.v4.version & 0x0fU) != 4 || (bpf_ntohs(sc->v4_tcp.v4.frag_off) & 0x3FFFU) != 0)
         return false;
-    const u32 ihl_len = (sc->hdr.l3.v4.ihl & 0x0fU) * 4U;
+    const u32 ihl_len = (sc->v4_tcp.v4.ihl & 0x0fU) * 4U;
     if (ihl_len < sizeof(struct iphdr))
         return false;
-    const u16 tot_len = bpf_ntohs(sc->hdr.l3.v4.tot_len);
-    if (sc->hdr.l3.v4.protocol == IPPROTO_UDP) {
-        bpf_probe_read_kernel(&sc->hdr.l4.udp, sizeof(sc->hdr.l4.udp), nh_ptr + ihl_len);
-        const u16 dport = bpf_ntohs(sc->hdr.l4.udp.dest);
+    const u8 ip_proto = sc->v4_tcp.v4.protocol;
+    if (ip_proto != IPPROTO_TCP && ip_proto != IPPROTO_UDP)
+        return false;
+    const u16 tot_len = bpf_ntohs(sc->v4_tcp.v4.tot_len);
+    const u32 saddr = sc->v4_tcp.v4.saddr;
+    const u32 daddr = sc->v4_tcp.v4.daddr;
+    if (ip_proto == IPPROTO_TCP) {
+        if (ihl_len > sizeof(struct iphdr))
+            bpf_probe_read_kernel(&sc->v4_tcp.tcp, sizeof(sc->v4_tcp.tcp), nh_ptr + ihl_len);
+        const u16 dport = bpf_ntohs(sc->v4_tcp.tcp.dest);
         if (target_port != 0 && dport != target_port)
             return false;
-        *out_payload_len = (tot_len > (ihl_len + sizeof(struct udphdr)))
-                               ? (tot_len - ihl_len - sizeof(struct udphdr))
-                               : 0;
-        key->saddr  = sc->hdr.l3.v4.saddr;
-        key->daddr  = sc->hdr.l3.v4.daddr;
-        key->sport  = bpf_ntohs(sc->hdr.l4.udp.source);
+        const u16 doff_len = (sc->v4_tcp.tcp.doff & 0x0fU) * 4U;
+        if (doff_len < sizeof(struct tcphdr))
+            return false;
+        key->saddr  = saddr;
+        key->daddr  = daddr;
+        key->sport  = bpf_ntohs(sc->v4_tcp.tcp.source);
         key->dport  = dport;
-        key->proto  = IPPROTO_UDP;
+        key->proto  = IPPROTO_TCP;
         key->family = AF_INET;
+        *out_payload_len = (tot_len > (ihl_len + doff_len)) ? (tot_len - ihl_len - doff_len) : 0;
+        *out_tflags = extract_tcp_flags(&sc->v4_tcp.tcp);
         return true;
     }
-    if (sc->hdr.l3.v4.protocol != IPPROTO_TCP)
+    struct udphdr udph = {0};
+    if (ihl_len == sizeof(struct iphdr))
+        __builtin_memcpy(&udph, &sc->v4_tcp.tcp, sizeof(udph));
+    else
+        bpf_probe_read_kernel(&udph, sizeof(udph), nh_ptr + ihl_len);
+    const u16 dport = bpf_ntohs(udph.dest);
+    if (target_port != 0 && dport != target_port)
         return false;
-    bpf_probe_read_kernel(&sc->hdr.l4.tcp, sizeof(sc->hdr.l4.tcp), nh_ptr + ihl_len);
-    const u16 doff_len = (sc->hdr.l4.tcp.doff & 0x0fU) * 4U;
-    const u16 dport = bpf_ntohs(sc->hdr.l4.tcp.dest);
-    if (doff_len < sizeof(struct tcphdr) || (target_port != 0 && dport != target_port))
-        return false;
-    key->saddr  = sc->hdr.l3.v4.saddr;
-    key->daddr  = sc->hdr.l3.v4.daddr;
-    key->sport  = bpf_ntohs(sc->hdr.l4.tcp.source);
+    *out_payload_len = (tot_len > (ihl_len + sizeof(struct udphdr)))
+                           ? (tot_len - ihl_len - sizeof(struct udphdr))
+                           : 0;
+    key->saddr  = saddr;
+    key->daddr  = daddr;
+    key->sport  = bpf_ntohs(udph.source);
     key->dport  = dport;
-    key->proto  = IPPROTO_TCP;
+    key->proto  = IPPROTO_UDP;
     key->family = AF_INET;
-    *out_payload_len = (tot_len > (ihl_len + doff_len)) ? (tot_len - ihl_len - doff_len) : 0;
-    *out_tflags = extract_tcp_flags(&sc->hdr.l4.tcp);
     return true;
+}
+
+static __always_inline void netif_strip_vlans(
+    unsigned char **nh_ptr_io, u16 *h_proto_io, u16 *vlan_id_out)
+{
+    u16 h_proto = *h_proto_io;
+    u16 vlan_id = 0;
+    unsigned char *nh_ptr = *nh_ptr_io;
+    if (h_proto == 0x8100 || h_proto == 0x88A8 || h_proto == 0x9100) {
+#ifdef __clang__
+#pragma unroll
+#endif
+        for (int i = 0; i < 2; i++) {
+            if (h_proto == 0x8100 || h_proto == 0x88A8 || h_proto == 0x9100) {
+                u16 vlan_hdr[2] = {0};
+                bpf_probe_read_kernel(vlan_hdr, sizeof(vlan_hdr), nh_ptr);
+                vlan_id = bpf_ntohs(vlan_hdr[0]) & 0x0FFFU;
+                h_proto = bpf_ntohs(vlan_hdr[1]);
+                nh_ptr += 4;
+            }
+        }
+    }
+    *nh_ptr_io = nh_ptr;
+    *h_proto_io = h_proto;
+    *vlan_id_out = vlan_id;
+}
+
+static __always_inline u16 netif_resolve_vlan_id(struct sk_buff *skb, u16 vlan_id)
+{
+    if (vlan_id != 0)
+        return vlan_id;
+    u16 vlan_tci = 0;
+    bpf_probe_read_kernel(&vlan_tci, sizeof(vlan_tci), &skb->vlan_tci);
+    return vlan_tci & 0x0FFFU;
 }
 
 #endif /* PROGS_L2_PARSE_HELPERS_H */

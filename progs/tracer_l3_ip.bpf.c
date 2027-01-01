@@ -20,6 +20,8 @@
 SEC("kprobe/ip_rcv")
 int kprobe__ip_rcv(struct pt_regs *ctx, struct sk_buff *skb)
 {
+    if (is_capture_paused())
+        return 0;
 #ifdef KRAY_BPF_CORE
     skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
 #endif
@@ -155,7 +157,19 @@ int kprobe__ip_output(struct pt_regs *ctx, struct net *net, struct sock *sk, str
     (void)sk;
     (void)skb;
     u64 skb_ptr = (u64)PT_REGS_PARM3(ctx);
+    struct sock *sk_arg = (struct sock *)PT_REGS_PARM2(ctx);
     struct sk_buff *skb_arg = (struct sk_buff *)PT_REGS_PARM3(ctx);
+
+    struct flow_key_t *ekey = skb_egress_map.lookup(&skb_ptr);
+    struct flow_state_t *estate = ekey ? egress_flow_map.lookup(ekey) : NULL;
+    const u16 target_port = get_target_port();
+    if (!ekey && target_port != 0 && sk_arg) {
+        u16 local_port = 0;
+        bpf_probe_read_kernel(&local_port, sizeof(local_port), &sk_arg->__sk_common.skc_num);
+        if (local_port != target_port)
+            return 0;
+    }
+
     u8 ttl_val = 64, ihl_bytes = 20, ip_proto = 0;
     struct iphdr iph = {0};
     unsigned char *head = NULL;
@@ -174,13 +188,10 @@ int kprobe__ip_output(struct pt_regs *ctx, struct net *net, struct sock *sk, str
     }
 
     struct flow_key_t fallback_key = {0};
-    struct flow_key_t *ekey = skb_egress_map.lookup(&skb_ptr);
-    struct flow_state_t *estate = ekey ? egress_flow_map.lookup(ekey) : NULL;
     if (!ekey) {
         const u8 sk_proto = ip_proto ? ip_proto : IPPROTO_TCP;
         estate = ip_output_lookup_fallback(
-            (struct sock *)PT_REGS_PARM2(ctx), skb_arg, head, net_off, &iph, sk_proto, ihl_bytes, &fallback_key);
-        const u16 target_port = get_target_port();
+            sk_arg, skb_arg, head, net_off, &iph, sk_proto, ihl_bytes, &fallback_key);
         if (!estate || (target_port != 0 && fallback_key.sport != target_port))
             return 0;
         ekey = &fallback_key;

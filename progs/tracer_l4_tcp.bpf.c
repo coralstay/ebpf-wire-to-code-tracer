@@ -25,6 +25,8 @@
 SEC("kprobe/tcp_v4_rcv")
 int kprobe__tcp_v4_rcv(struct pt_regs *ctx, struct sk_buff *skb)
 {
+    if (is_capture_paused())
+        return 0;
     if (kprobe_enter_guard() < 0)
         return 0;
 #ifdef KRAY_BPF_CORE
@@ -34,7 +36,6 @@ int kprobe__tcp_v4_rcv(struct pt_regs *ctx, struct sk_buff *skb)
     u16 net_off = 0, trans_off = 0;
     if (skb) {
         bpf_probe_read_kernel(&head, sizeof(head), &skb->head);
-        bpf_probe_read_kernel(&net_off, sizeof(net_off), &skb->network_header);
         bpf_probe_read_kernel(&trans_off, sizeof(trans_off), &skb->transport_header);
     }
     if (!head) {
@@ -49,13 +50,14 @@ int kprobe__tcp_v4_rcv(struct pt_regs *ctx, struct sk_buff *skb)
         } hdr;
         struct flow_state_t scratch_state;
     } sc = {0};
-    bpf_probe_read_kernel(&sc.hdr.iph, sizeof(sc.hdr.iph), head + net_off);
     bpf_probe_read_kernel(&sc.hdr.tcph, sizeof(sc.hdr.tcph), head + trans_off);
 
-    const u16 sport = bpf_ntohs(sc.hdr.tcph.source);
     const u16 dport = bpf_ntohs(sc.hdr.tcph.dest);
     const u16 target_port = get_target_port();
     if (target_port == 0 || dport == target_port) {
+        bpf_probe_read_kernel(&net_off, sizeof(net_off), &skb->network_header);
+        bpf_probe_read_kernel(&sc.hdr.iph, sizeof(sc.hdr.iph), head + net_off);
+        const u16 sport = bpf_ntohs(sc.hdr.tcph.source);
         struct flow_key_t key = {
             .saddr = sc.hdr.iph.saddr, .daddr = sc.hdr.iph.daddr,
             .sport = sport, .dport = dport,

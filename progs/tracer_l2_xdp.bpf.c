@@ -78,12 +78,14 @@ int xdp_ingress_filter(struct xdp_md *ctx)
 
 TRACEPOINT_PROBE(net, netif_receive_skb)
 {
+    if (is_capture_paused())
+        return 0;
     struct sk_buff *skb = (struct sk_buff *)args->skbaddr;
     if (!skb)
         return 0;
 
     unsigned char *data = NULL;
-    u16 proto = 0, vlan_tci = 0;
+    u16 proto = 0;
     bpf_probe_read_kernel(&data, sizeof(data), &skb->data);
     bpf_probe_read_kernel(&proto, sizeof(proto), &skb->protocol);
     if (!data)
@@ -91,28 +93,14 @@ TRACEPOINT_PROBE(net, netif_receive_skb)
 
     u16 h_proto = bpf_ntohs(proto);
     u16 vlan_id = 0;
-    bpf_probe_read_kernel(&vlan_tci, sizeof(vlan_tci), &skb->vlan_tci);
-    if ((vlan_tci & 0x0FFFU) != 0)
-        vlan_id = vlan_tci & 0x0FFFU;
-
     unsigned char *nh_ptr = data;
-#ifdef __clang__
-#pragma unroll
-#endif
-    for (int i = 0; i < 2; i++) {
-        if (h_proto == 0x8100 || h_proto == 0x88A8 || h_proto == 0x9100) {
-            u16 vlan_hdr[2] = {0};
-            bpf_probe_read_kernel(vlan_hdr, sizeof(vlan_hdr), nh_ptr);
-            vlan_id = bpf_ntohs(vlan_hdr[0]) & 0x0FFFU;
-            h_proto = bpf_ntohs(vlan_hdr[1]);
-            nh_ptr += 4;
-        }
-    }
+    netif_strip_vlans(&nh_ptr, &h_proto, &vlan_id);
 
     const u16 target_port = get_target_port();
     const u16 pkt_len = (u16)args->len;
     if (h_proto == ETH_P_ARP_HOST) {
         if (target_port == 0) {
+            vlan_id = netif_resolve_vlan_id(skb, vlan_id);
             const u64 arp_enc = encode_l2_ingress_ip(0, bpf_get_smp_processor_id(), vlan_id, pkt_len);
             emit_l2_ingress_event(
                 0ULL, arp_enc, bpf_ktime_get_ns(), 0ULL,
@@ -126,12 +114,14 @@ TRACEPOINT_PROBE(net, netif_receive_skb)
     u16 payload_len = 0;
     u8 tflags = FLAG_NONE;
     bool parsed = false;
-    if (h_proto == ETH_P_IPV6_HOST)
-        parsed = netif_parse_ipv6(nh_ptr, target_port, &sc, &key, &payload_len, &tflags);
-    else if (h_proto == ETH_P_IP_HOST)
+    if (h_proto == ETH_P_IP_HOST)
         parsed = netif_parse_ipv4(nh_ptr, target_port, &sc, &key, &payload_len, &tflags);
+    else if (h_proto == ETH_P_IPV6_HOST)
+        parsed = netif_parse_ipv6(nh_ptr, target_port, &sc, &key, &payload_len, &tflags);
     if (!parsed)
         return 0;
+
+    vlan_id = netif_resolve_vlan_id(skb, vlan_id);
 
     u8 netif_is_ret = 1;
     const u64 netif_req_id = record_l2_ingress_flow(
