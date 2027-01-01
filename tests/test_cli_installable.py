@@ -143,13 +143,22 @@ class TestInstallableKrayCliUnit(unittest.TestCase):
         self.assertEqual(rem2, ["version"])
 
         passthrough, host, daemon, demo, json_mode = split_kray_trace_wrapper_args(
-            ["--always-on", "--host", "node2", "--daemon=/bin/kd", "--demo", "-jv", "--", "--demo"]
+            ["--always-on", "--profile", "low-overhead", "--host", "node2", "--daemon=/bin/kd", "--demo", "-jv", "--", "--demo"]
         )
         self.assertEqual(host, "node2")
         self.assertEqual(daemon, "/bin/kd")
         self.assertTrue(demo)
         self.assertTrue(json_mode)
-        self.assertEqual(passthrough, ["--always-on", "-jv", "--", "--demo"])
+        self.assertEqual(passthrough, ["--always-on", "--profile", "low-overhead", "-jv", "--", "--demo"])
+
+        from kray.cli.trace_args import parse_trace_cli_options
+
+        prof_opts = parse_trace_cli_options(["--profile=low-overhead", "-p", "8080"])
+        self.assertEqual(prof_opts.daemon_args, ("--profile", "low-overhead", "-p", "8080"))
+        with self.assertRaises(ValueError):
+            parse_trace_cli_options(["--profile"])
+        with self.assertRaises(ValueError):
+            parse_trace_cli_options(["--profile="])
 
         with self.assertRaises(ValueError):
             split_kray_trace_wrapper_args(["--host"])

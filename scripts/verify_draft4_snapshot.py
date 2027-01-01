@@ -87,6 +87,18 @@ def _send_http_burst(port: int, count: int) -> int:
     return completed
 
 
+def _wait_daemon_pinned_ready(proc: subprocess.Popen[str], max_wait_sec: float = 15.0) -> None:
+    pinned_cfg = Path("/sys/fs/bpf/kray_runtime_config_map")
+    deadline = time.monotonic() + max_wait_sec
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return
+        if pinned_cfg.exists():
+            time.sleep(1.5)
+            return
+        time.sleep(0.1)
+
+
 def _capture_phase(
     daemon_path: str,
     *,
@@ -112,6 +124,7 @@ def _capture_phase(
     )
     server_thread.start()
 
+    Path("/sys/fs/bpf/kray_runtime_config_map").unlink(missing_ok=True)
     daemon_cmd = [daemon_path, "-p", str(port), "-d", str(duration_sec), "-j"]
     proc = subprocess.Popen(
         daemon_cmd,
@@ -120,9 +133,9 @@ def _capture_phase(
         text=True,
     )
     try:
-        time.sleep(1.0)
+        _wait_daemon_pinned_ready(proc)
         completed = _send_http_burst(port, request_count)
-        stdout_text, _stderr_text = proc.communicate(timeout=duration_sec + 10)
+        stdout_text, _stderr_text = proc.communicate(timeout=duration_sec + 20)
     finally:
         stop_event.set()
         listen_sock.close()
@@ -220,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
             args.daemon,
             request_count=12,
             recv_delay_sec=0.025,
-            duration_sec=6,
+            duration_sec=10,
             tau5_dwell_ns=15_000_000,
             tau6_runq_ns=10_000_000,
             extra_meta={"phase": "fault_injected", "netem_applied": netem_applied},

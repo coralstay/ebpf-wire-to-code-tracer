@@ -1290,6 +1290,7 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
         self.assertAlmostEqual(m_three["intended_p999_ms"], 19.99, places=4)
         self.assertAlmostEqual(m_three["intended_max_ms"], 20.0, places=4)
         self.assertAlmostEqual(m_three["service_mean_ms"], 15.0, places=4)
+        self.assertAlmostEqual(m_three["service_p95_ms"], 19.5, places=4)
         self.assertAlmostEqual(m_three["service_p99_ms"], 19.9, places=4)
         self.assertAlmostEqual(m_three["service_p999_ms"], 19.99, places=4)
         self.assertAlmostEqual(m_three["rfc5481_pdv_p50_ms"], 5.0, places=4)
@@ -1318,6 +1319,7 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
         self.assertEqual(m_nonint_min["intended_p999_ms"], 0.9867)
         self.assertEqual(m_nonint_min["intended_max_ms"], 0.9878)
         self.assertEqual(m_nonint_min["service_p50_ms"], 0.4444)
+        self.assertEqual(m_nonint_min["service_p95_ms"], 0.9334)
         self.assertEqual(m_nonint_min["service_p99_ms"], 0.9769)
         self.assertEqual(m_nonint_min["service_p999_ms"], 0.9867)
         self.assertEqual(m_nonint_min["rfc5481_pdv_p50_ms"], 0.321)
@@ -1879,10 +1881,14 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
         rows, tot_mem, rb_info = sla_pillars._summarize_bpf_maps(
             [
                 {"id": 1, "name": "cfg", "type": "array", "max_entries": 1, "bytes_memlock": 4096},
-                {"id": 2, "name": "__bpf_rb_events", "type": "ringbuf", "max_entries": 1048576, "bytes_memlock": 1052672},
+                {"id": 2, "name": "__bpf_rb_events", "type": "ringbuf", "max_entries": 4194304, "bytes_memlock": 4223256},
+                {"id": 3, "name": "__bpf_rb_pkt_ev", "type": "ringbuf", "max_entries": 1048576, "bytes_memlock": 1065240},
             ]
         )
-        self.assertEqual((rows[0]["name"], tot_mem, rb_info["max_entries_bytes"]), ("__bpf_rb_events", 1056768, 1048576))
+        self.assertEqual(
+            (rows[0]["name"], tot_mem, rb_info["name"], rb_info["max_entries_bytes"]),
+            ("__bpf_rb_events", 5292592, "__bpf_rb_events", 4194304),
+        )
 
         with mock.patch.object(sla_pillars.shutil, "which", return_value=None):
             self.assertIsNone(sla_pillars._run_veristat_if_available())
@@ -1967,6 +1973,7 @@ class TestSlaRunnerOpenloopScorecardAndIntrospect(unittest.TestCase):
             "intended_p99_ms": 0.5,
             "intended_p999_ms": 0.6,
             "service_p50_ms": 0.1,
+            "service_p95_ms": 0.15,
             "service_p99_ms": 0.2,
             "service_p999_ms": 0.3,
             "schedule_lag_p99_ms": 0.05,

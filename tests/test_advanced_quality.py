@@ -692,9 +692,9 @@ class TestStatefulModelBased(unittest.TestCase):
             def bounds_and_isolation(self) -> None:
                 assert len(self.corr._completed) <= self.max_comp
                 assert len(self.corr._buffers) <= self.max_act
-                for rid, evs in self.corr._completed.items():
+                for rid, evs in self.corr.snapshot_completed_traces().items():
                     assert all(int(e.req_id) == rid for e in evs)
-                    keys = [(int(e.layer_type), int(e.timestamp), int(e.is_return)) for e in evs]
+                    keys = [(int(e.timestamp), int(e.layer_type), int(e.is_return)) for e in evs]
                     assert keys == sorted(keys)
 
         run_state_machine_as_test(
