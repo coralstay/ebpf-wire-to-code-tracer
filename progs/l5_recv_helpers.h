@@ -14,6 +14,8 @@
 #include "kray_common.h"
 
 /* Forward declarations (top-down stepdown order) */
+static __always_inline void ensure_server_sock_role(u64 sk_k);
+static __always_inline void maybe_evict_prev_exemplar(u64 sk_k, u64 new_req_id);
 static __always_inline void consume_tcp_recvmsg_ingress(
     struct pt_regs *ctx, struct sock *sk, const struct flow_key_t *key, struct flow_state_t *state,
     struct tid_ctx_t *tctx, u32 tgid, u32 tid, u64 bind_now, u64 sreq_now, u64 payload_bytes);
@@ -32,6 +34,28 @@ static __always_inline u64 tcp_recvmsg_resolve_copy_enter_ts(
 static __always_inline struct tid_ctx_t *acquire_or_reset_tid_ctx(
     u32 tid, struct tid_ctx_t *existing_ctx);
 static __always_inline void reset_reusable_tid_ctx(struct tid_ctx_t *tctx);
+
+static __always_inline void ensure_server_sock_role(u64 sk_k)
+{
+    u8 *cur_role = sock_role_map.lookup(&sk_k);
+    if (cur_role && *cur_role == SOCK_ROLE_SERVER)
+        return;
+    const u8 role_s = SOCK_ROLE_SERVER;
+    sock_role_map.update(&sk_k, &role_s);
+}
+
+static __always_inline void maybe_evict_prev_exemplar(u64 sk_k, u64 new_req_id)
+{
+    u32 ao_zero = 0;
+    struct kray_always_on_cfg_t *ao_cfg = always_on_cfg_map.lookup(&ao_zero);
+    if (!ao_cfg || !ao_cfg->enabled)
+        return;
+    struct sock_req_state_t *prev_sreq = sock_req_map.lookup(&sk_k);
+    if (prev_sreq && prev_sreq->req_id != 0 && prev_sreq->req_id != new_req_id) {
+        const u64 old_rid = prev_sreq->req_id;
+        req_exemplar_map.delete(&old_rid);
+    }
+}
 
 static __always_inline void consume_tcp_recvmsg_ingress(
     struct pt_regs *ctx,
@@ -60,8 +84,7 @@ static __always_inline void consume_tcp_recvmsg_ingress(
     tctx->handoff_unconfirmed = 0;
 
     const u64 sk_k = (u64)sk;
-    const u8 role_s = SOCK_ROLE_SERVER;
-    sock_role_map.update(&sk_k, &role_s);
+    ensure_server_sock_role(sk_k);
 
     const u64 dwell_ns = kray_safe_delta_ns(bind_now, state->tcp_rcv_ts);
     if (tctx->call_depth == 0) {
@@ -74,11 +97,7 @@ static __always_inline void consume_tcp_recvmsg_ingress(
         tctx->handoff_state = 2;
     }
 
-    struct sock_req_state_t *prev_sreq = sock_req_map.lookup(&sk_k);
-    if (prev_sreq && prev_sreq->req_id != 0 && prev_sreq->req_id != state->req_id) {
-        const u64 old_rid = prev_sreq->req_id;
-        req_exemplar_map.delete(&old_rid);
-    }
+    maybe_evict_prev_exemplar(sk_k, state->req_id);
     record_sock_req(sk, state->req_id, sreq_now, tgid, tid, 0, tid, IPPROTO_TCP, key->family);
     kray_async_track_recv(sk_k, tid, state->req_id, bind_now);
     record_meta_maps(state->req_id, key->saddr, key->daddr, key->sport, key->dport, key->family, IPPROTO_TCP);

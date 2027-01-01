@@ -21,6 +21,8 @@ static __always_inline void record_tcp_sendmsg_egress(
     struct tid_ctx_t *tctx, u32 tgid, u32 tid, u64 now);
 static __always_inline void emit_tcp_sendmsg_completion_events(
     struct tid_ctx_t *tctx, u32 tgid, u32 tid, u64 now);
+static __always_inline void cleanup_peer_tid_ctx(
+    u32 peer_tid, u32 self_tid, u32 skip_tid, u64 completed_req_id);
 static __always_inline void cleanup_completed_tcp_sendmsg(
     struct tid_ctx_t *tctx, u32 tgid, u32 tid);
 static __always_inline void bind_tid_ctx_from_sock_req(
@@ -134,35 +136,37 @@ static __always_inline void emit_tcp_sendmsg_completion_events(
     }
 }
 
+static __always_inline void cleanup_peer_tid_ctx(
+    u32 peer_tid, u32 self_tid, u32 skip_tid, u64 completed_req_id)
+{
+    if (peer_tid == 0 || peer_tid == self_tid || peer_tid == skip_tid)
+        return;
+    struct tid_ctx_t *pctx = active_ctx_map.lookup(&peer_tid);
+    if (pctx && pctx->req_id == completed_req_id && pctx->call_depth == 0)
+        active_ctx_map.delete(&peer_tid);
+}
+
 static __always_inline void cleanup_completed_tcp_sendmsg(
     struct tid_ctx_t *tctx, u32 tgid, u32 tid)
 {
     const u64 completed_req_id = tctx->req_id;
     const u32 ptid = tctx->parent_tid;
     const u32 otid = tctx->origin_tid;
-    retire_handoff_slot(tgid, completed_req_id);
-    if (ptid != 0 && ptid != tid) {
-        struct tid_ctx_t *pctx = active_ctx_map.lookup(&ptid);
-        if (pctx && pctx->req_id == completed_req_id && pctx->call_depth == 0)
-            active_ctx_map.delete(&ptid);
-    }
-    if (otid != 0 && otid != tid && otid != ptid) {
-        struct tid_ctx_t *octx = active_ctx_map.lookup(&otid);
-        if (octx && octx->req_id == completed_req_id && octx->call_depth == 0)
-            active_ctx_map.delete(&otid);
-    }
+    if (tctx->handoff_state != 0)
+        retire_handoff_slot(tgid, completed_req_id);
+    cleanup_peer_tid_ctx(ptid, tid, 0, completed_req_id);
+    cleanup_peer_tid_ctx(otid, tid, ptid, completed_req_id);
     /* Retain egress_flow_map so qdisc-queued or split-write SKBs keep correlation through
      * __tcp_transmit_skb -> ip_output -> net_dev_queue -> net_dev_xmit; evicted on TCP_CLOSE/LRU. */
+    const u8 active_family = tctx->flow_family ? tctx->flow_family : AF_INET;
     struct flow_key_t ing_key = {
         .saddr  = tctx->daddr,
         .daddr  = tctx->saddr,
         .sport  = tctx->dport,
         .dport  = tctx->sport,
         .proto  = IPPROTO_TCP,
-        .family = AF_INET,
+        .family = active_family,
     };
-    ingress_flow_map.delete(&ing_key);
-    ing_key.family = AF_INET6;
     ingress_flow_map.delete(&ing_key);
 
     u64 surviving_sk = 0ULL;

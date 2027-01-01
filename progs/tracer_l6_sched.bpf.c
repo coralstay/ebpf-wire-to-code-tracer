@@ -19,24 +19,23 @@
 
 TRACEPOINT_PROBE(syscalls, sys_enter_futex)
 {
-    const u64 pid_tgid = bpf_get_current_pid_tgid();
-    const u32 tgid = (u32)(pid_tgid >> 32);
-    const u32 tid  = (u32)pid_tgid;
-    const u64 now  = bpf_ktime_get_ns();
-
 #ifdef KRAY_BPF_CORE
     const u32 cmd = ((u32)args->args[1]) & 0x7fU;
 #else
     const u32 raw_op = args->op ? (u32)args->op : (u32)args->args[1];
     const u32 cmd = raw_op & 0x7fU;
 #endif
-
     if (is_futex_wait_cmd(cmd)) {
-        futex_record_wait_enter(tgid, tid, now);
+        const u64 pid_tgid = bpf_get_current_pid_tgid();
+        futex_record_wait_enter((u32)(pid_tgid >> 32), (u32)pid_tgid);
     } else if (is_futex_wake_cmd(cmd)) {
+        const u64 pid_tgid = bpf_get_current_pid_tgid();
+        const u32 tgid = (u32)(pid_tgid >> 32);
+        const u32 tid  = (u32)pid_tgid;
         struct tid_ctx_t *wctx = active_ctx_map.lookup(&tid);
         if (wctx && wctx->req_id != 0 && wctx->call_depth == 0 &&
             wctx->parent_tid == 0 && wctx->handoff_state == 0) {
+            const u64 now = bpf_ktime_get_ns();
             publish_handoff_slot_ex(
                 tgid, wctx->req_id, now,
                 wctx->req_start_ts ? wctx->req_start_ts : now,
@@ -162,18 +161,22 @@ TRACEPOINT_PROBE(sched, sched_switch)
 {
     const u32 prev_tid = (u32)args->prev_pid;
     const u32 next_tid = (u32)args->next_pid;
-    const u64 now      = bpf_ktime_get_ns();
 
     struct tid_ctx_t *pctx = active_ctx_map.lookup(&prev_tid);
-    if (pctx && pctx->req_id != 0) {
+    struct tid_ctx_t *nctx = active_ctx_map.lookup(&next_tid);
+    const bool track_prev = (pctx != NULL && pctx->req_id != 0);
+    const bool track_next = (nctx != NULL && nctx->req_id != 0 &&
+                             !(nctx->in_target_sendmsg != 0 && nctx->call_depth == 0) &&
+                             (nctx->wakeup_ts != 0 || nctx->off_cpu_enter_ts != 0));
+    if (!track_prev && !track_next)
+        return 0;
+
+    const u64 now = bpf_ktime_get_ns();
+    if (track_prev) {
         pctx->off_cpu_enter_ts = now;
         pctx->prev_cpu_id      = (u8)bpf_get_smp_processor_id();
     }
-
-    struct tid_ctx_t *nctx = active_ctx_map.lookup(&next_tid);
-    if (nctx && nctx->req_id != 0 && !(nctx->in_target_sendmsg != 0 && nctx->call_depth == 0) &&
-        (nctx->wakeup_ts != 0 || nctx->off_cpu_enter_ts != 0)) {
+    if (track_next)
         sched_switch_emit_resume(nctx, next_tid, now);
-    }
     return 0;
 }

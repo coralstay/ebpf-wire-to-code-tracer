@@ -119,14 +119,16 @@ int kretprobe__tcp_recvmsg(struct pt_regs *ctx)
 TRACEPOINT_PROBE(syscalls, sys_enter_read)
 {
     const u64 pid_tgid = bpf_get_current_pid_tgid();
-    const u32 tgid = (u32)(pid_tgid >> 32);
-    const u32 tid  = (u32)pid_tgid;
-    const u32 target_pid = get_target_pid();
-    if (target_pid != 0 && tgid != target_pid)
-        return 0;
-
+    const u32 tid = (u32)pid_tgid;
     struct tid_ctx_t *tctx = active_ctx_map.lookup(&tid);
     if (!tctx) {
+        /* Only pre-allocate on explicit target_pid; in port-only mode (target_pid == 0),
+         * kprobe__tcp_recvmsg initializes active_ctx_map after matching target_port so
+         * unrelated host read() syscalls do not thrash active_ctx_map or kretprobe__skb_copy. */
+        const u32 target_pid = get_target_pid();
+        const u32 tgid = (u32)(pid_tgid >> 32);
+        if (target_pid == 0 || tgid != target_pid)
+            return 0;
         tctx = acquire_or_reset_tid_ctx(tid, NULL);
         if (tctx) {
             tctx->pid = tgid;
